@@ -1,0 +1,480 @@
+import assert from 'node:assert/strict';
+import type { AiShotSpec, AiVideoConfig } from '../ai-video/schema.js';
+import type { MotionConfig, MotionTransitionId, MotionVisualSpec } from '../hyperframes-remotion/schema.js';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { createSilentMp3Buffer, synthesizeWithCache, VOICE_PRESETS, type WordBoundary } from '../../core/tts/edge-tts.js';
+import {
+  getAudioDurationSec,
+  synthesizeWithVieNeuCache,
+  VIENEU_VOICE_PRESETS,
+} from '../../core/tts/vieneu-tts.js';
+
+const require = createRequire(import.meta.url);
+const ffmpegPath = require('ffmpeg-static') as string;
+
+interface ActorPlacement {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  toX?: number;
+  toY?: number;
+  toZ?: number;
+  emotion?: string;
+  armPose?: string;
+  facing?: number;
+}
+
+interface SceneCue {
+  atRatio: number;
+  emotion?: string;
+  actors?: ActorPlacement[];
+}
+
+export interface SfxEvent {
+  sfx: 'whoosh' | 'pop' | 'ding' | 'slam' | 'tick';
+  atSec: number;
+  volume?: number;
+}
+
+interface ScriptScene {
+  id: number;
+  beat: string;
+  location?: string;
+  camera?: string;
+  speaker: string;
+  dialogueActor?: string;
+  dialogueStartWordIndex?: number;
+  emotion?: string;
+  prop_sign?: string;
+  transition?: MotionTransitionId | string;
+  visual?: MotionVisualSpec;
+  aiShot?: AiShotSpec;
+  sfx?: 'whoosh' | 'pop' | 'ding' | 'slam' | 'tick';
+  actors?: ActorPlacement[];
+  cues?: SceneCue[];
+  narration: string;
+}
+
+export type VideoEngine = 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video';
+
+interface ScriptFile {
+  title: string;
+  engine?: VideoEngine;
+  world?: string;
+  motion?: MotionConfig;
+  ai?: AiVideoConfig;
+  targetDurationSec?: number;
+  maxDurationSec?: number;
+  language: string;
+  ttsEngine?: 'edge' | 'vieneu';
+  bgm?: string;
+  voice_defaults?: Record<string, string>;
+  cast?: Record<string, Record<string, unknown>>;
+  scenes: ScriptScene[];
+}
+
+export interface SubtitleChunk {
+  sceneId: number;
+  text: string;
+  start: number;
+  end: number;
+}
+
+export interface TimelineScene extends ScriptScene {
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  voiceId: string;
+  words: WordBoundary[];
+}
+
+export interface Timeline {
+  title: string;
+  engine: VideoEngine;
+  language?: string;
+  world?: string;
+  motion?: MotionConfig;
+  ai?: AiVideoConfig;
+  targetDurationSec?: number;
+  maxDurationSec?: number;
+  ttsEngine: 'edge' | 'vieneu';
+  bgm?: string;
+  fps: number;
+  width: number;
+  height: number;
+  totalDurationSec: number;
+  cast?: Record<string, Record<string, unknown>>;
+  scenes: TimelineScene[];
+  subtitleChunks: SubtitleChunk[];
+  allWords: WordBoundary[];
+  sfxEvents: SfxEvent[];
+}
+
+function getFlag(name: string): string | undefined {
+  const idx = process.argv.indexOf(name);
+  return idx !== -1 ? process.argv[idx + 1] : undefined;
+}
+
+/**
+ * Build per-scene subtitle chunks (max 3 words, strictly broken at scene/punctuation boundaries)
+ * so the end of one sentence NEVER pulls in words from the next sentence/scene.
+ */
+function buildSceneSubtitleChunks(sceneId: number, words: WordBoundary[], sceneEndSec: number): SubtitleChunk[] {
+  const chunks: SubtitleChunk[] = [];
+  let buf: WordBoundary[] = [];
+
+  const flush = (nextStart?: number) => {
+    if (!buf.length) return;
+    const text = buf.map((w) => w.text).join(' ');
+    const start = buf[0].start;
+    const rawEnd = buf[buf.length - 1].end;
+    const maxAllowedEnd = nextStart !== undefined ? Math.min(sceneEndSec, nextStart - 0.01) : sceneEndSec;
+    const end = Math.max(start + 0.05, Math.min(rawEnd + 0.08, maxAllowedEnd));
+    chunks.push({ sceneId, text, start: Number(start.toFixed(4)), end: Number(end.toFixed(4)) });
+    buf = [];
+  };
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    buf.push(w);
+    const endsWithPunct = /[.,!?;:]$/.test(w.text);
+    const gapToNext = i + 1 < words.length ? words[i + 1].start - w.end : 999;
+    if (buf.length >= 3 || endsWithPunct || gapToNext > 0.25) {
+      flush(i + 1 < words.length ? words[i + 1].start : undefined);
+    }
+  }
+  flush();
+  return chunks;
+}
+
+interface PlannedSegment {
+  sceneIndex: number;
+  text: string;
+  voiceId: string;
+  pauseAfterMs: number;
+  isDialoguePart: boolean;
+}
+
+function buildSceneSegments(
+  scene: ScriptScene,
+  sceneIndex: number,
+  voiceMap: Record<string, string>,
+  defaultVoice: string,
+  enableDialogueSplit: boolean,
+  pauseMs: number
+): PlannedSegment[] {
+  const mainVoice = voiceMap[scene.speaker] ?? defaultVoice;
+  const words = scene.narration.trim().split(/\s+/).filter(Boolean);
+  const splitIdx = scene.dialogueStartWordIndex;
+  const dlgActor = scene.dialogueActor;
+  const dlgVoice = dlgActor ? voiceMap[dlgActor] : undefined;
+
+  if (
+    enableDialogueSplit &&
+    dlgActor &&
+    dlgVoice &&
+    dlgVoice !== mainVoice &&
+    splitIdx !== undefined &&
+    splitIdx > 0 &&
+    splitIdx < words.length
+  ) {
+    return [
+      {
+        sceneIndex,
+        text: words.slice(0, splitIdx).join(' '),
+        voiceId: mainVoice,
+        pauseAfterMs: 72,
+        isDialoguePart: false,
+      },
+      {
+        sceneIndex,
+        text: words.slice(splitIdx).join(' '),
+        voiceId: dlgVoice,
+        pauseAfterMs: pauseMs,
+        isDialoguePart: true,
+      },
+    ];
+  }
+
+  return [
+    {
+      sceneIndex,
+      text: scene.narration.trim(),
+      voiceId: mainVoice,
+      pauseAfterMs: pauseMs,
+      isDialoguePart: false,
+    },
+  ];
+}
+
+function pickAutoSfxForScene(scene: ScriptScene, startSec: number, idx: number, dialogueAtSec?: number): SfxEvent[] {
+  const events: SfxEvent[] = [];
+  if (scene.sfx) {
+    events.push({ sfx: scene.sfx, atSec: Number((startSec + 0.05).toFixed(3)), volume: 0.28 });
+    return events;
+  }
+  if (idx > 0) {
+    events.push({ sfx: 'whoosh', atSec: Number(Math.max(0, startSec - 0.08).toFixed(3)), volume: 0.22 });
+  }
+  if (dialogueAtSec !== undefined) {
+    events.push({
+      sfx: scene.emotion === 'angry' || /slam|confront/i.test(scene.beat) ? 'slam' : 'pop',
+      atSec: Number(Math.max(0, dialogueAtSec - 0.06).toFixed(3)),
+      volume: scene.emotion === 'angry' ? 0.34 : 0.22,
+    });
+  } else if (/reveal|payoff|finale|callback/i.test(scene.beat)) {
+    events.push({ sfx: 'ding', atSec: Number((startSec + 0.14).toFixed(3)), volume: 0.24 });
+  } else if (/hook|mechanism|time/i.test(scene.beat) && idx === 0) {
+    events.push({ sfx: 'pop', atSec: Number((startSec + 0.12).toFixed(3)), volume: 0.22 });
+  }
+  return events;
+}
+
+async function main() {
+  const scriptPath = resolve(getFlag('--script') ?? 'workspace/output/demo_01/script.json');
+  const outDir = resolve(getFlag('--out') ?? dirname(scriptPath));
+  const cacheDir = resolve('workspace/.cache/tts');
+  const script = JSON.parse(readFileSync(scriptPath, 'utf8')) as ScriptFile;
+
+  const language = (script.language ?? 'vi').trim().toLowerCase();
+  const isEnglish = language.startsWith('en');
+  const requestedEngine = (getFlag('--engine') ?? script.ttsEngine ?? (isEnglish ? 'edge' : 'edge')).toLowerCase();
+  const engine = (isEnglish ? 'edge' : requestedEngine === 'vieneu' ? 'vieneu' : 'edge') as 'edge' | 'vieneu';
+  const speed = Number(getFlag('--speed') ?? (engine === 'vieneu' ? '1.0' : isEnglish ? '1.05' : '1.15'));
+  const pauseMs = Number(getFlag('--pause-ms') ?? '220');
+
+  const defaultMale =
+    engine === 'vieneu'
+      ? VIENEU_VOICE_PRESETS['vi-male']
+      : isEnglish
+        ? VOICE_PRESETS['en-male']
+        : VOICE_PRESETS['vi-male'];
+  const defaultFemale =
+    engine === 'vieneu'
+      ? VIENEU_VOICE_PRESETS['vi-female']
+      : isEnglish
+        ? VOICE_PRESETS['en-female']
+        : VOICE_PRESETS['vi-female'];
+
+  const rawVoiceDefaults = script.voice_defaults ?? {};
+  const normalizedVoiceDefaults: Record<string, string> = {};
+  for (const [role, val] of Object.entries(rawVoiceDefaults)) {
+    if (engine === 'edge' && val in VOICE_PRESETS) {
+      normalizedVoiceDefaults[role] = VOICE_PRESETS[val as keyof typeof VOICE_PRESETS];
+    } else {
+      normalizedVoiceDefaults[role] = val;
+    }
+  }
+
+  const voiceMap: Record<string, string> = {
+    narrator: defaultMale,
+    customer: defaultFemale,
+    ...normalizedVoiceDefaults,
+  };
+
+  mkdirSync(outDir, { recursive: true });
+
+  // Plan per-scene segments (supporting dual-voice narration + quoted character voice for both VieNeu & Edge)
+  const planned: PlannedSegment[] = [];
+  for (let i = 0; i < script.scenes.length; i++) {
+    const isLast = i === script.scenes.length - 1;
+    const segs = buildSceneSegments(script.scenes[i], i, voiceMap, defaultMale, true, isLast ? 0 : pauseMs);
+    if (isLast && segs.length > 0) segs[segs.length - 1].pauseAfterMs = 0;
+    planned.push(...segs);
+  }
+
+  // Synthesize segments: batch all missing segments in ONE VieNeu call when engine === 'vieneu'
+  const synthResults: Array<{ audio: Buffer; wordBoundaries: WordBoundary[]; durationSec: number }> = [];
+  if (engine === 'vieneu') {
+    await synthesizeWithVieNeuCache(
+      planned.map((p) => ({ text: p.text, voiceId: p.voiceId, speed })),
+      cacheDir
+    );
+    // Retrieve individual segment results cleanly from cache so per-scene words/durations stay exact
+    for (const seg of planned) {
+      const one = await synthesizeWithVieNeuCache([{ text: seg.text, voiceId: seg.voiceId, speed }], cacheDir);
+      synthResults.push({ audio: one.audio, wordBoundaries: one.wordBoundaries, durationSec: one.durationSec });
+    }
+  } else {
+    for (const seg of planned) {
+      const one = await synthesizeWithCache([{ text: seg.text, voiceId: seg.voiceId, speed }], cacheDir);
+      const tmpPath = join(cacheDir, `_probe_${Date.now()}_${Math.random().toString(36).slice(2)}.mp3`);
+      writeFileSync(tmpPath, one.audio);
+      let durationSec = (one.audio.length * 8) / 48000;
+      try {
+        durationSec = getAudioDurationSec(tmpPath);
+      } finally {
+        try {
+          unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup
+        }
+      }
+      synthResults.push({ audio: one.audio, wordBoundaries: one.wordBoundaries, durationSec });
+    }
+  }
+
+  const audioChunks: Buffer[] = [];
+  const timelineScenes: TimelineScene[] = [];
+  const subtitleChunks: SubtitleChunk[] = [];
+  const allWords: WordBoundary[] = [];
+  const sfxEvents: SfxEvent[] = [];
+  let cursorSec = 0;
+
+  let pIdx = 0;
+  for (let i = 0; i < script.scenes.length; i++) {
+    const scene = script.scenes[i];
+    const startSec = Number(cursorSec.toFixed(4));
+    const sceneWords: WordBoundary[] = [];
+    let dialogueAtSec: number | undefined;
+    let lastSpeechEnd = startSec;
+
+    while (pIdx < planned.length && planned[pIdx].sceneIndex === i) {
+      const seg = planned[pIdx];
+      const res = synthResults[pIdx];
+      pIdx++;
+
+      if (seg.isDialoguePart) {
+        dialogueAtSec = Number(cursorSec.toFixed(4));
+      }
+      const mappedWords: WordBoundary[] = res.wordBoundaries.map((w) => ({
+        text: w.text,
+        start: Number((w.start + cursorSec).toFixed(4)),
+        end: Number((w.end + cursorSec).toFixed(4)),
+      }));
+      sceneWords.push(...mappedWords);
+      allWords.push(...mappedWords);
+
+      audioChunks.push(res.audio);
+      cursorSec += res.durationSec;
+      lastSpeechEnd = Number(cursorSec.toFixed(4));
+
+      if (seg.pauseAfterMs > 0) {
+        const silenceBuf = createSilentMp3Buffer(seg.pauseAfterMs);
+        if (silenceBuf.length > 0) {
+          audioChunks.push(silenceBuf);
+          cursorSec += (silenceBuf.length * 8) / 48000;
+        }
+      }
+    }
+
+    const endSec = Number(cursorSec.toFixed(4));
+    const speechEndSec = Math.min(endSec, Math.max(startSec + 0.05, lastSpeechEnd));
+
+    const sceneChunks = buildSceneSubtitleChunks(scene.id, sceneWords, speechEndSec);
+    for (const chunk of sceneChunks) {
+      assert.ok(chunk.start >= startSec && chunk.end <= speechEndSec + 0.002, `Subtitle bleed detected in scene ${scene.id}`);
+    }
+    subtitleChunks.push(...sceneChunks);
+
+    if (dialogueAtSec === undefined && scene.dialogueStartWordIndex !== undefined) {
+      dialogueAtSec = sceneWords[scene.dialogueStartWordIndex]?.start;
+    }
+    sfxEvents.push(...pickAutoSfxForScene(scene, startSec, i, dialogueAtSec));
+
+    timelineScenes.push({
+      ...scene,
+      startSec,
+      endSec,
+      durationSec: Number((endSec - startSec).toFixed(4)),
+      voiceId: voiceMap[scene.speaker] ?? defaultMale,
+      words: sceneWords,
+    });
+  }
+
+  const timeline: Timeline = {
+    title: script.title,
+    engine: script.engine ?? 'threejs-2d3d',
+    language: script.language ?? 'vi',
+    world: script.world,
+    motion: script.motion,
+    ai: script.ai,
+    targetDurationSec: script.targetDurationSec,
+    maxDurationSec: script.maxDurationSec,
+    ttsEngine: engine,
+    bgm: script.bgm,
+    fps: 30,
+    width: 1080,
+    height: 1920,
+    totalDurationSec: Number(cursorSec.toFixed(4)),
+    cast: script.cast,
+    scenes: timelineScenes,
+    subtitleChunks,
+    allWords,
+    sfxEvents,
+  };
+
+  const mp3Path = resolve(outDir, 'voiceover.mp3');
+  const timelinePath = resolve(outDir, 'timeline.json');
+
+  // Concatenate segment MP3s cleanly via ffmpeg concat demuxer (zero mid-stream ID3/header warnings)
+  const chunkFiles: string[] = [];
+  const concatListPath = join(cacheDir, `_concat_${Date.now()}.txt`);
+  try {
+    for (let ci = 0; ci < audioChunks.length; ci++) {
+      const cf = join(cacheDir, `_seg_${Date.now()}_${ci}.mp3`);
+      writeFileSync(cf, audioChunks[ci]);
+      chunkFiles.push(cf);
+    }
+    writeFileSync(concatListPath, chunkFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join('\n'), 'utf8');
+    execFileSync(ffmpegPath, [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-y',
+      '-f',
+      'concat',
+      '-safe',
+      '0',
+      '-i',
+      concatListPath,
+      '-ar',
+      '48000',
+      '-ac',
+      '1',
+      '-b:a',
+      '192k',
+      '-f',
+      'mp3',
+      mp3Path,
+    ]);
+  } finally {
+    for (const cf of chunkFiles) {
+      try {
+        unlinkSync(cf);
+      } catch {
+        // ignore cleanup
+      }
+    }
+    try {
+      unlinkSync(concatListPath);
+    } catch {
+      // ignore cleanup
+    }
+  }
+  writeFileSync(timelinePath, JSON.stringify(timeline, null, 2));
+
+  console.log(
+    JSON.stringify({
+      ok: true,
+      ttsEngine: engine,
+      scenes: timelineScenes.length,
+      subtitleChunks: subtitleChunks.length,
+      sfxCount: sfxEvents.length,
+      subtitleBleedCount: 0,
+      totalWords: allWords.length,
+      totalDurationSec: timeline.totalDurationSec,
+      mp3Path,
+      timelinePath,
+    })
+  );
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

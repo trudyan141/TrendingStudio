@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2 Motion Graphics Stage</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 1080px;
+      height: 1920px;
+      overflow: hidden;
+      background: #080d18;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    #stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; }
+    canvas#bg-canvas { position: absolute; inset: 0; width: 1080px; height: 1920px; display: block; }
+
+    #chrome-top {
+      position: absolute;
+      top: 56px;
+      left: 56px;
+      right: 56px;
+      height: 74px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      z-index: 5;
+    }
+    .chrome-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .chrome-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 22px;
+      border-radius: 999px;
+      font-size: 23px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill { height: 100%; border-radius: 999px; }
+
+    #scene-viewport {
+      position: absolute;
+      top: 158px;
+      left: 56px;
+      right: 56px;
+      height: 1244px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      z-index: 4;
+    }
+    #scene-root {
+      width: 100%;
+      max-height: 1220px;
+    }
+
+    .tpl-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+      width: 100%;
+    }
+    .scene-header {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .kicker-pill {
+      align-self: flex-start;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 20px;
+      border-radius: 999px;
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .kicker-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .headline {
+      font-size: 56px;
+      line-height: 1.16;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+    }
+    .subheadline {
+      font-size: 29px;
+      line-height: 1.35;
+      font-weight: 600;
+    }
+    .glass-card {
+      border-radius: 30px;
+      padding: 36px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+    }
+
+    /* Hook Stat */
+    .hero-stat-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      padding: 40px 36px 32px;
+    }
+    .ring-stage {
+      position: relative;
+      width: 350px;
+      height: 350px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ring-center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px;
+    }
+    .hero-number {
+      font-size: 104px;
+      line-height: 1.12;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.03em;
+    }
+    .hero-label {
+      margin-top: 10px;
+      font-size: 25px;
+      font-weight: 700;
+    }
+    .delta-badge {
+      padding: 12px 26px;
+      border-radius: 999px;
+      font-size: 26px;
+      font-weight: 800;
+    }
+    .spark-box { width: 100%; height: 110px; }
+
+    /* Charts */
+    .chart-card { display: flex; flex-direction: column; gap: 20px; }
+    .chart-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .chart-title { font-size: 25px; font-weight: 700; }
+    .unit-pill, .live-pill {
+      padding: 8px 20px;
+      border-radius: 999px;
+      font-size: 24px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Comparison Split */
+    .split-stack { display: flex; flex-direction: column; gap: 16px; }
+    .split-card { display: flex; flex-direction: column; gap: 10px; padding: 30px 34px; }
+    .split-tag {
+      align-self: flex-start;
+      padding: 6px 16px;
+      border-radius: 999px;
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .split-title { font-size: 31px; font-weight: 800; }
+    .split-value { font-size: 56px; font-weight: 900; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .split-sub { font-size: 25px; font-weight: 600; }
+    .split-points { list-style: none; display: flex; flex-direction: column; gap: 6px; margin-top: 4px; font-size: 23px; font-weight: 600; }
+    .vs-pill-wrap { display: flex; justify-content: center; margin: -6px 0; z-index: 2; }
+    .vs-pill {
+      padding: 8px 26px;
+      border-radius: 999px;
+      font-size: 24px;
+      font-weight: 900;
+      letter-spacing: 0.08em;
+    }
+    .delta-banner {
+      padding: 20px 28px;
+      border-radius: 22px;
+      font-size: 28px;
+      font-weight: 800;
+      text-align: center;
+    }
+
+    /* Timeline Steps */
+    .tl-list { position: relative; display: flex; flex-direction: column; gap: 22px; padding-left: 78px; }
+    .tl-rail-bg {
+      position: absolute;
+      left: 26px;
+      top: 24px;
+      bottom: 24px;
+      width: 6px;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .tl-rail-fill { width: 100%; border-radius: 999px; }
+    .tl-step { position: relative; display: flex; align-items: center; }
+    .tl-node {
+      position: absolute;
+      left: -78px;
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      font-weight: 900;
+      z-index: 2;
+    }
+    .tl-card { width: 100%; padding: 24px 30px; display: flex; flex-direction: column; gap: 6px; }
+    .tl-title { font-size: 31px; font-weight: 800; }
+    .tl-detail { font-size: 24px; line-height: 1.35; font-weight: 500; }
+
+    /* News Card */
+    .news-card { display: flex; flex-direction: column; gap: 28px; }
+    .news-masthead { display: flex; align-items: center; justify-content: space-between; padding-bottom: 20px; }
+    .news-source { display: inline-flex; align-items: center; gap: 12px; font-size: 26px; font-weight: 900; letter-spacing: 0.04em; }
+    .live-dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+    .news-date { font-size: 22px; font-weight: 700; }
+    .news-highlight-box { font-size: 40px; line-height: 1.36; font-weight: 800; }
+    .hl-wrap { position: relative; display: inline; }
+    .hl-bg { position: absolute; left: 0; bottom: 2px; top: 4px; border-radius: 8px; z-index: 0; }
+    .hl-fg { position: relative; z-index: 1; }
+    .news-quote { padding-left: 22px; font-size: 28px; line-height: 1.4; font-weight: 600; font-style: italic; }
+    .news-badge-row { display: flex; }
+
+    /* Donut */
+    .donut-card { display: flex; flex-direction: column; align-items: center; gap: 26px; }
+    .donut-stage { position: relative; width: 460px; height: 460px; display: flex; align-items: center; justify-content: center; }
+    .donut-center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 60px;
+    }
+    .donut-val { font-size: 64px; font-weight: 900; font-variant-numeric: tabular-nums; }
+    .donut-lbl { font-size: 24px; font-weight: 700; margin-top: 6px; }
+    .legend-grid { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .legend-item { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-radius: 18px; }
+    .legend-dot { width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0; }
+    .legend-label { flex: 1; font-size: 23px; font-weight: 700; }
+    .legend-pct { font-size: 25px; font-weight: 900; font-variant-numeric: tabular-nums; }
+
+    /* Takeaway CTA */
+    .cta-card { display: flex; flex-direction: column; gap: 24px; }
+    .formula-box {
+      padding: 26px 28px;
+      border-radius: 22px;
+      font-size: 38px;
+      line-height: 1.25;
+      font-weight: 900;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+    .bullets-stack { display: flex; flex-direction: column; gap: 16px; }
+    .bullet-pill {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      padding: 20px 24px;
+      border-radius: 20px;
+      font-size: 28px;
+      font-weight: 700;
+    }
+    .bullet-num {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      font-weight: 900;
+      flex-shrink: 0;
+    }
+    .cta-pill {
+      align-self: center;
+      padding: 16px 36px;
+      border-radius: 999px;
+      font-size: 28px;
+      font-weight: 900;
+      text-align: center;
+    }
+
+    /* Shared Footer Strip */
+    .footer-note {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      padding: 20px 26px;
+      border-radius: 20px;
+      font-size: 26px;
+      font-weight: 700;
+      line-height: 1.32;
+    }
+    .footer-bar { width: 8px; height: 34px; border-radius: 999px; flex-shrink: 0; }
+
+    /* Subtitle Dock */
+    #subtitle-dock {
+      position: absolute;
+      top: 1456px;
+      left: 56px;
+      right: 56px;
+      height: 180px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 10;
+      pointer-events: none;
+    }
+    .sub-pill {
+      display: inline-flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px 14px;
+      padding: 16px 30px;
+      border-radius: 24px;
+      background: rgba(6, 10, 20, 0.84);
+      border: 2px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+      max-width: 940px;
+    }
+    .sub-word {
+      font-size: 46px;
+      line-height: 1.18;
+      font-weight: 900;
+      color: #f8fafc;
+    }
+    .sub-word.active { transform: scale(1.06); }
+    .sub-classic {
+      font-size: 50px;
+      font-weight: 900;
+      color: #ffffff;
+      text-align: center;
+      text-shadow: 0 4px 12px rgba(0,0,0,0.9), -3px -3px 0 #000, 3px -3px 0 #000, -3px 3px 0 #000, 3px 3px 0 #000;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="bg-canvas" width="1080" height="1920"></canvas>
+
+    <div id="chrome-top">
+      <div class="chrome-row">
+        <div id="chrome-kicker" class="chrome-pill"></div>
+        <div id="chrome-shot" class="chrome-pill"></div>
+      </div>
+      <div id="progress-track" class="progress-track">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+    </div>
+
+    <div id="scene-viewport">
+      <div id="scene-root" data-qa-content></div>
+    </div>
+
+    <div id="subtitle-dock" data-qa-subtitle></div>
+  </div>
+
+  <script type="module">
+    import { clamp01, easeOutCubic, escapeHtml, lerp } from './easing.js';
+    import { resolveTheme } from './themes.js';
+    import { renderTemplateScene } from './templates.js';
+
+    const bgCanvas = document.getElementById('bg-canvas');
+    const bgCtx = bgCanvas.getContext('2d');
+    const chromeKicker = document.getElementById('chrome-kicker');
+    const chromeShot = document.getElementById('chrome-shot');
+    const progressTrack = document.getElementById('progress-track');
+    const progressFill = document.getElementById('progress-fill');
+    const sceneRoot = document.getElementById('scene-root');
+    const subtitleDock = document.getElementById('subtitle-dock');
+
+    let timelineData = null;
+    let theme = resolveTheme({});
+    let customRenderer = null;
+
+    window.initTimeline = async (tl) => {
+      timelineData = tl;
+      theme = resolveTheme(tl.motion);
+      document.body.style.background = theme.bgTop;
+
+      if (tl.motion?.customModule) {
+        const mod = await import(`/compositions/${tl.motion.customModule}.js`);
+        customRenderer = mod.renderCustomScene || mod.default || null;
+      } else {
+        customRenderer = null;
+      }
+
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+    };
+
+    function getActiveSceneIndex(t) {
+      if (!timelineData || !timelineData.scenes.length) return 0;
+      const idx = timelineData.scenes.findIndex((s) => t >= s.startSec && t < s.endSec);
+      return idx !== -1 ? idx : timelineData.scenes.length - 1;
+    }
+
+    function drawBackground(t) {
+      const w = 1080;
+      const h = 1920;
+      const grad = bgCtx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, theme.bgTop);
+      grad.addColorStop(1, theme.bgBottom);
+      bgCtx.fillStyle = grad;
+      bgCtx.fillRect(0, 0, w, h);
+
+      // Softly orbiting radial glow orbs (purely deterministic in t)
+      const orb1X = 240 + Math.sin(t * 0.45) * 140;
+      const orb1Y = 380 + Math.cos(t * 0.35) * 110;
+      const g1 = bgCtx.createRadialGradient(orb1X, orb1Y, 10, orb1X, orb1Y, 540);
+      g1.addColorStop(0, theme.orb1);
+      g1.addColorStop(1, 'rgba(0,0,0,0)');
+      bgCtx.fillStyle = g1;
+      bgCtx.fillRect(0, 0, w, h);
+
+      const orb2X = 820 + Math.cos(t * 0.38) * 140;
+      const orb2Y = 1360 + Math.sin(t * 0.42) * 130;
+      const g2 = bgCtx.createRadialGradient(orb2X, orb2Y, 10, orb2X, orb2Y, 560);
+      g2.addColorStop(0, theme.orb2);
+      g2.addColorStop(1, 'rgba(0,0,0,0)');
+      bgCtx.fillStyle = g2;
+      bgCtx.fillRect(0, 0, w, h);
+
+      // Slowly drifting subtle engineering grid
+      const step = 68;
+      const shiftX = (t * 14) % step;
+      const shiftY = (t * 10) % step;
+      bgCtx.strokeStyle = theme.grid;
+      bgCtx.lineWidth = 1.5;
+      bgCtx.beginPath();
+      for (let x = -step + shiftX; x < w + step; x += step) {
+        bgCtx.moveTo(x, 0);
+        bgCtx.lineTo(x, h);
+      }
+      for (let y = -step + shiftY; y < h + step; y += step) {
+        bgCtx.moveTo(0, y);
+        bgCtx.lineTo(w, y);
+      }
+      bgCtx.stroke();
+    }
+
+    function renderSubtitles(t) {
+      const chunks = timelineData?.subtitleChunks || [];
+      const activeChunk = chunks.find((c) => t >= c.start && t <= c.end);
+      if (!activeChunk) {
+        subtitleDock.innerHTML = '';
+        return;
+      }
+
+      const styleMode = timelineData?.motion?.subtitleStyle || 'kinetic_pill';
+      if (styleMode === 'classic_stroke') {
+        subtitleDock.innerHTML = `<div class="sub-classic">${escapeHtml(activeChunk.text)}</div>`;
+        return;
+      }
+
+      const activeWords = (timelineData?.allWords || []).filter(
+        (w) => w.start >= activeChunk.start - 0.05 && w.end <= activeChunk.end + 0.05
+      );
+
+      if (activeWords.length > 0) {
+        const wordsHtml = activeWords.map((w) => {
+          const isCur = t >= w.start && t <= w.end + 0.03;
+          return `<span class="sub-word${isCur ? ' active' : ''}" style="color:${isCur ? theme.accent : '#f8fafc'};">${escapeHtml(w.text)}</span>`;
+        }).join('');
+        subtitleDock.innerHTML = `<div class="sub-pill">${wordsHtml}</div>`;
+      } else {
+        subtitleDock.innerHTML = `<div class="sub-pill"><span class="sub-word">${escapeHtml(activeChunk.text)}</span></div>`;
+      }
+    }
+
+    window.renderFrame = (t) => {
+      if (!timelineData) return;
+      drawBackground(t);
+
+      const idx = getActiveSceneIndex(t);
+      const activeScene = timelineData.scenes[idx];
+      const p = clamp01((t - activeScene.startSec) / Math.max(activeScene.durationSec, 0.1));
+
+      // Top Chrome + Progress
+      const kickerText = timelineData.motion?.kicker || timelineData.title || 'EXPLAINER';
+      chromeKicker.style.background = theme.card;
+      chromeKicker.style.border = `1px solid ${theme.border}`;
+      chromeKicker.style.color = theme.text;
+      chromeKicker.innerHTML = `<span style="width:10px;height:10px;border-radius:50%;background:${theme.accent};display:inline-block;"></span><span>${escapeHtml(kickerText)}</span>`;
+
+      chromeShot.style.background = theme.card;
+      chromeShot.style.border = `1px solid ${theme.border}`;
+      chromeShot.style.color = theme.muted;
+      chromeShot.textContent = `${String(idx + 1).padStart(2, '0')} / ${String(timelineData.scenes.length).padStart(2, '0')}`;
+
+      const showBar = timelineData.motion?.showProgressBar !== false;
+      progressTrack.style.display = showBar ? 'block' : 'none';
+      progressTrack.style.background = theme.border;
+      progressFill.style.background = theme.accent;
+      progressFill.style.width = `${(clamp01(t / Math.max(0.1, timelineData.totalDurationSec)) * 100).toFixed(2)}%`;
+
+      // Scene Content
+      const ctx = {
+        scene: activeScene,
+        visual: activeScene.visual || {},
+        p,
+        t,
+        theme,
+        timeline: timelineData,
+      };
+      if (activeScene.visual?.template === 'custom' && typeof customRenderer === 'function') {
+        sceneRoot.innerHTML = customRenderer(ctx);
+      } else {
+        sceneRoot.innerHTML = renderTemplateScene(ctx);
+      }
+
+      // Deterministic entrance transition (first 0.22s of shot)
+      const tr = activeScene.transition || 'slide_up';
+      const tp = easeOutCubic(clamp01((t - activeScene.startSec) / 0.22));
+      if (tr === 'none') {
+        sceneRoot.style.opacity = '1';
+        sceneRoot.style.transform = 'none';
+        sceneRoot.style.clipPath = 'none';
+      } else if (tr === 'fade') {
+        sceneRoot.style.opacity = tp.toFixed(3);
+        sceneRoot.style.transform = 'none';
+        sceneRoot.style.clipPath = 'none';
+      } else if (tr === 'zoom_in') {
+        sceneRoot.style.opacity = tp.toFixed(3);
+        sceneRoot.style.transform = `scale(${lerp(0.92, 1, tp).toFixed(4)})`;
+        sceneRoot.style.clipPath = 'none';
+      } else if (tr === 'wipe') {
+        sceneRoot.style.opacity = '1';
+        sceneRoot.style.transform = 'none';
+        sceneRoot.style.clipPath = `inset(0 ${(100 - tp * 100).toFixed(1)}% 0 0)`;
+      } else {
+        sceneRoot.style.opacity = tp.toFixed(3);
+        sceneRoot.style.transform = `translateY(${lerp(36, 0, tp).toFixed(2)}px)`;
+        sceneRoot.style.clipPath = 'none';
+      }
+
+      renderSubtitles(t);
+      void sceneRoot.offsetHeight;
+    };
+
+    window.inspectFrameMetrics = (t) => {
+      window.renderFrame(t);
+      const activeIdx = getActiveSceneIndex(t);
+      const activeScene = timelineData?.scenes?.[activeIdx];
+      const shot = activeScene?.id ?? 0;
+      const issues = [];
+
+      const contentRect = sceneRoot.getBoundingClientRect();
+      if (sceneRoot.children.length === 0 || contentRect.height < 40) {
+        issues.push({ shot, type: 'EMPTY_STAGE', detail: `Scene root rendered empty or tiny (h=${Math.round(contentRect.height)}px)` });
+      }
+
+      const qaBoxes = sceneRoot.querySelectorAll('[data-qa-box]');
+      qaBoxes.forEach((el, i) => {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) return;
+        if (r.left < 32 || r.right > 1048 || r.top < 40 || r.bottom > 1440) {
+          issues.push({
+            shot,
+            type: 'OUT_OF_SAFE_BOUNDS',
+            detail: `Box #${i} out of safe bounds [${Math.round(r.left)}, ${Math.round(r.top)}, ${Math.round(r.right)}, ${Math.round(r.bottom)}]`,
+          });
+        }
+      });
+
+      const subChild = subtitleDock.firstElementChild;
+      if (subChild) {
+        const sr = subChild.getBoundingClientRect();
+        if (contentRect.bottom > sr.top - 8) {
+          issues.push({
+            shot,
+            type: 'SUBTITLE_CONTENT_OVERLAP',
+            detail: `Content bottom (${Math.round(contentRect.bottom)}px) overlaps subtitle top (${Math.round(sr.top)}px)`,
+          });
+        }
+      }
+
+      const qaTexts = sceneRoot.querySelectorAll('[data-qa-text]');
+      qaTexts.forEach((el, i) => {
+        if (el.clientWidth > 0 && (el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 5)) {
+          issues.push({
+            shot,
+            type: 'TEXT_OVERFLOW',
+            detail: `Text #${i} overflow (${el.scrollWidth}x${el.scrollHeight} > ${el.clientWidth}x${el.clientHeight}): "${(el.textContent || '').trim().slice(0, 30)}"`,
+          });
+        }
+      });
+
+      const itemsByParent = new Map();
+      sceneRoot.querySelectorAll('[data-qa-item]').forEach((el) => {
+        const pEl = el.parentElement;
+        if (!pEl) return;
+        if (!itemsByParent.has(pEl)) itemsByParent.set(pEl, []);
+        itemsByParent.get(pEl).push(el);
+      });
+      for (const siblings of itemsByParent.values()) {
+        for (let i = 0; i < siblings.length; i++) {
+          const a = siblings[i].getBoundingClientRect();
+          for (let j = i + 1; j < siblings.length; j++) {
+            const b = siblings[j].getBoundingClientRect();
+            const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (overlapX > 6 && overlapY > 6) {
+              issues.push({
+                shot,
+                type: 'ELEMENT_OVERLAP',
+                detail: `Sibling items overlap by ${Math.round(overlapX)}x${Math.round(overlapY)}px`,
+              });
+            }
+          }
+        }
+      }
+
+      return { ok: issues.length === 0, t: Number(t.toFixed(2)), shot, issues };
+    };
+  </script>
+</body>
+</html>

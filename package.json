@@ -1,0 +1,40 @@
+{
+  "name": "make-video-trending",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Option C Hybrid Agentic Video Production Studio for Antigravity & Claude Code",
+  "scripts": {
+    "tts": "tsx core/tts/cli.ts",
+    "test:tts": "tsx core/tts/smoke-test.ts",
+    "build:tts": "tsx engines/postprocess/tts_pipeline.ts",
+    "audio:preview": "tsx engines/postprocess/audio_preview.ts",
+    "sheet": "tsx engines/threejs-2d3d/generate_sheet.ts",
+    "render:2d3d": "tsx engines/threejs-2d3d/render.ts",
+    "render:motion": "tsx engines/hyperframes-remotion/render.ts",
+    "test:motion": "tsx engines/hyperframes-remotion/verify_templates.ts",
+    "render:ai": "tsx engines/ai-video/render.ts",
+    "ai:anchors": "tsx engines/ai-video/anchors.ts",
+    "test:ai": "tsx engines/ai-video/verify_ai_engine.ts",
+    "bgm:fetch": "tsx core/audio/bgm_fetch.ts",
+    "studio": "tsx studio/server.ts",
+    "master": "tsx engines/postprocess/master.ts",
+    "remux": "tsx engines/postprocess/remux.ts",
+    "validate": "tsx core/analyze/validate_script.ts",
+    "qa:gate": "tsx core/qa/qa_gate.ts"
+  },
+  "dependencies": {
+    "@types/three": "^0.187.0",
+    "playwright-core": "^1.65.1",
+    "three": "^0.187.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/ws": "^8.18.0",
+    "ffmpeg-static": "^5.3.0",
+    "ffprobe-static": "^3.1.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  }
+}

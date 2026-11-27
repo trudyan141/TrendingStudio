@@ -1,0 +1,1 @@
+../../.agents/agents/script-architect.md

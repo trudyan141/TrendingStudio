@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Studio làm video</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 data-i18n="topbarTitle">Studio làm video</h1>
+    <div class="topbar-right">
+      <div class="ui-lang-switch" id="ui-lang-switch" role="group" aria-label="Interface language">
+        <button type="button" data-ui-lang="vi" aria-pressed="true">VI</button>
+        <button type="button" data-ui-lang="en" aria-pressed="false">EN</button>
+      </div>
+      <button type="button" id="topbar-telemetry-badge" class="telemetry-mini" data-live="false" data-i18n-title="badgeTitle" title="Mở tab theo dõi Agent &amp; Token Live">
+        <span class="mini-dot" aria-hidden="true"></span><strong>IDLE</strong><span data-i18n="badgeLoading">Đang tải telemetry…</span>
+      </button>
+      <button type="button" id="topbar-popout-btn" class="btn btn-sm" data-i18n="topbarPopout" data-i18n-title="topbarPopoutTitle" title="Mở cửa sổ theo dõi gọn để đặt cạnh Antigravity">Cửa sổ gọn ↗</button>
+      <p class="bridge-state" id="bridge-state" data-i18n="bridgeChecking">Đang kiểm tra kết nối Antigravity…</p>
+    </div>
+  </header>
+
+  <main>
+    <div class="tabs">
+      <div class="tablist" focusgroup="tablist nomemory" aria-label="Khu vực làm việc">
+        <button type="button" id="tab-style" aria-selected="true" focusgroupstart data-i18n="tabStyle">Chọn phong cách</button>
+        <button type="button" id="tab-new" data-i18n="tabNew">Tạo tập mới</button>
+        <button type="button" id="tab-manage" data-i18n="tabManage">Quản lý và render</button>
+        <button type="button" id="tab-monitor" data-i18n="tabMonitor">Agent &amp; Token Live</button>
+      </div>
+
+      <!-- Tab 1 -->
+      <div role="tabpanel" aria-labelledby="tab-style" tabindex="0" id="panel-style">
+        <div class="panel-body style-layout">
+          <section class="col-main" aria-labelledby="h-engine">
+            <h2 id="h-engine" data-i18n="hEngine">Chọn kiểu video</h2>
+            <div class="engine-pick">
+              <button type="button" class="engine-card" data-engine="hyperframes-remotion" aria-pressed="true">
+                <strong data-i18n="e2Title">Motion graphics và số liệu</strong>
+                <span data-i18n="e2Desc">Biểu đồ, con số, bản tin, công thức. Hợp với tài chính, kinh tế, tin tức, giải thích.</span>
+                <em data-i18n="e2Cost">Phase 2 · chi phí 0 đồng</em>
+              </button>
+              <button type="button" class="engine-card" data-engine="threejs-2d3d" aria-pressed="false">
+                <strong data-i18n="e1Title">Hoạt hình 2D trong cảnh 3D</strong>
+                <span data-i18n="e1Desc">Nhân vật nói chuyện, kể tình huống, nhiều giọng, bối cảnh 3D có camera chuyển động.</span>
+                <em data-i18n="e1Cost">Phase 1 · chi phí 0 đồng</em>
+              </button>
+              <button type="button" class="engine-card" data-engine="ai-video" aria-pressed="false">
+                <strong data-i18n="e3Title">Video AI điện ảnh (Veo / Flow)</strong>
+                <span data-i18n="e3Desc">Tạo cảnh AI qua Google Flow Credit, Veo 3.1 API hoặc Kling rồi ghép VieNeu + phụ đề.</span>
+                <em data-i18n="e3Cost">Phase 3 · Google Flow Credit</em>
+              </button>
+            </div>
+
+            <div id="phase2-picker">
+              <h2 id="h-template" data-i18n="hTemplate">Mẫu cảnh</h2>
+              <div class="template-grid" id="template-grid" role="group" aria-labelledby="h-template"></div>
+
+              <h2 id="h-theme" data-i18n="hTheme">Bảng màu</h2>
+              <div class="theme-row" id="theme-row" role="group" aria-labelledby="h-theme"></div>
+
+              <label class="field-inline" for="transition-select"><span data-i18n="lblTransition">Hiệu ứng vào cảnh</span>
+                <select id="transition-select"></select>
+              </label>
+            </div>
+
+            <div id="phase1-picker" hidden>
+              <h2 id="h-samples" data-i18n="hSamples">Tập mẫu đã làm</h2>
+              <p class="hint" data-i18n="samplesHint">Bấm một tập để xem lại video ngay ở khung bên phải.</p>
+              <div class="sample-list" id="phase1-samples"></div>
+            </div>
+
+            <div id="phase3-picker" hidden>
+              <h2 id="h-p3-provider" data-i18n="hP3Provider">Nguồn tạo clip AI (Phase 3)</h2>
+              <div class="provider-grid" id="p3-provider-grid" role="group" aria-labelledby="h-p3-provider"></div>
+
+              <div class="p3-controls-grid">
+                <label for="p3-model"><span data-i18n="lblP3Model">Model / Mức chất lượng</span>
+                  <select id="p3-model"></select>
+                </label>
+                <label for="p3-flow-plan" id="p3-plan-wrap"><span data-i18n="lblP3Plan">Gói Google Flow của bạn</span>
+                  <select id="p3-flow-plan">
+                    <option value="pro" data-i18n="planProOpt">Google AI Pro / Free (20 credit / clip Fast)</option>
+                    <option value="ultra" data-i18n="planUltraOpt">Google AI Ultra (10 credit / clip Fast)</option>
+                    <option value="free" data-i18n="planFreeOpt">Tài khoản Free (50 credit / ngày)</option>
+                  </select>
+                </label>
+              </div>
+
+              <h2 id="h-p3-style" data-i18n="hP3Style">Phong cách hình ảnh</h2>
+              <div class="template-grid" id="p3-style-grid" role="group" aria-labelledby="h-p3-style"></div>
+
+              <div class="cost-box" id="p3-cost-box"></div>
+            </div>
+
+            <h2 id="h-lang" data-i18n="hLang">Ngôn ngữ (Âm thanh &amp; Phụ đề)</h2>
+            <div class="dur-row" id="style-lang-row" role="group" aria-labelledby="h-lang">
+              <button type="button" class="dur-btn lang-btn" data-lang="vi" aria-pressed="true" data-i18n="langViBtn">Tiếng Việt (VI)</button>
+              <button type="button" class="dur-btn lang-btn" data-lang="en" aria-pressed="false" data-i18n="langEnBtn">English (EN)</button>
+            </div>
+
+            <h2 id="h-dur" data-i18n="hDur">Thời lượng video</h2>
+            <div class="dur-row" id="style-dur-row" role="group" aria-labelledby="h-dur"></div>
+            <p class="hint" id="style-dur-hint"></p>
+
+            <div class="action-row">
+              <button type="button" class="btn primary" id="use-config" data-i18n="btnUseConfig">Dùng cấu hình này tạo tập mới</button>
+              <button type="button" class="btn" id="go-auto" data-i18n="btnGoAuto">Để Antigravity tự sáng tạo A–Z</button>
+            </div>
+          </section>
+
+          <aside class="monitor" aria-label="Màn hình xem trước">
+            <div class="monitor-screen">
+              <div class="frame-wrap" id="frame-wrap">
+                <iframe id="preview-frame" title="Xem trước mẫu cảnh" src="/motion/stage.html" width="1080" height="1920"></iframe>
+              </div>
+              <div id="phase3-preview-card" class="p3-monitor-card" hidden></div>
+              <video id="preview-video" controls width="324" height="576" hidden></video>
+            </div>
+            <div class="transport" id="transport">
+              <button type="button" class="btn" id="play-btn" data-i18n="play">Phát</button>
+              <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Tua cảnh xem trước">
+            </div>
+            <p class="hint" id="monitor-caption" data-i18n="monitorCaptionDefault">Đang xem trước mẫu cảnh</p>
+          </aside>
+        </div>
+      </div>
+
+      <!-- Tab 2 -->
+      <div role="tabpanel" aria-labelledby="tab-new" id="panel-new" hidden="until-found">
+        <div class="panel-body new-layout">
+          <section aria-labelledby="h-brief">
+            <h2 id="h-brief" data-i18n="hBrief">Brief cho tập mới</h2>
+            <div class="mode-switch" role="group" aria-label="Chế độ tạo tập">
+              <button type="button" class="mode-btn" data-mode="auto" aria-pressed="false">
+                <strong data-i18n="modeAutoTitle">Tự động A–Z</strong>
+                <span data-i18n="modeAutoDesc">Chọn kiểu video và chủ đề — Antigravity tự lo thời lượng, bảng màu/bối cảnh, mẫu cảnh, giọng đọc và tải nhạc nền phù hợp.</span>
+              </button>
+              <button type="button" class="mode-btn" data-mode="manual" aria-pressed="true">
+                <strong data-i18n="modeManualTitle">Tự chọn chi tiết</strong>
+                <span data-i18n="modeManualDesc">Chủ động chọn Phase 1/2/3, thời lượng, bảng màu, mẫu cảnh, giọng đọc và nhạc nền.</span>
+              </button>
+            </div>
+
+            <form id="brief-form" class="form-grid">
+              <label for="f-id"><span data-i18n="lblEpId">Mã tập</span>
+                <input id="f-id" name="episodeId" type="text" pattern="[a-zA-Z0-9_\-]+" required>
+              </label>
+              <label for="f-engine"><span data-i18n="lblEngine">Kiểu video</span>
+                <select id="f-engine" name="engine">
+                  <option value="hyperframes-remotion" data-i18n="optEngine2">Motion graphics và số liệu (Phase 2)</option>
+                  <option value="threejs-2d3d" data-i18n="optEngine1">Hoạt hình 2D trong cảnh 3D (Phase 1)</option>
+                  <option value="ai-video" data-i18n="optEngine3">Video AI điện ảnh — Google Flow / Veo / Kling (Phase 3)</option>
+                </select>
+              </label>
+              <label for="f-language" class="wide"><span data-i18n="lblFormLang">Ngôn ngữ (Âm thanh &amp; Phụ đề)</span>
+                <select id="f-language" name="language">
+                  <option value="vi" data-i18n="optLangVi">Tiếng Việt (VI · VieNeu / Edge)</option>
+                  <option value="en" data-i18n="optLangEn">English (EN · Edge Neural)</option>
+                </select>
+              </label>
+
+              <label for="f-topic" class="wide"><span data-i18n="lblTopic">Chủ đề hoặc ý tưởng</span>
+                <span class="hint" id="topic-hint">Chọn từ gợi ý hoặc gõ ý tưởng bất kỳ.</span>
+                <textarea id="f-topic" name="topic" rows="3" data-i18n-placeholder="topicPlaceholder" placeholder="Ví dụ: Vì sao lạm phát làm tiền gửi tiết kiệm mất giá"></textarea>
+              </label>
+              <div class="wide starters" id="starters"></div>
+
+              <div class="wide auto-box" id="auto-options" hidden>
+                <div class="field-block">
+                  <label data-i18n="lblAutoDur">Thời lượng (Tự động A–Z)</label>
+                  <div class="dur-row" id="auto-dur-row" role="group" aria-label="Thời lượng cho chế độ tự động">
+                    <button type="button" class="dur-btn auto-dur-btn" data-sec="0" aria-pressed="true" data-i18n="autoDur0">Tự động (AI chọn)</button>
+                    <button type="button" class="dur-btn auto-dur-btn" data-sec="30" aria-pressed="false" data-i18n="dur30">30 giây</button>
+                    <button type="button" class="dur-btn auto-dur-btn" data-sec="60" aria-pressed="false" data-i18n="dur60">60 giây</button>
+                    <button type="button" class="dur-btn auto-dur-btn" data-sec="90" aria-pressed="false" data-i18n="dur90">90 giây</button>
+                  </div>
+                </div>
+                <div id="auto-p3-row" hidden>
+                  <label for="f-auto-provider"><span data-i18n="lblAutoProv">Nguồn tạo video AI (Phase 3)</span>
+                    <select id="f-auto-provider">
+                      <option value="google-flow" data-i18n="autoProvFlow">Google Flow Credit (0 USD API — khuyến nghị)</option>
+                      <option value="veo-api" data-i18n="autoProvVeo">Google Veo 3.1 API (Gemini Key)</option>
+                      <option value="kling-api" data-i18n="autoProvKling">Kling AI API (AK/SK)</option>
+                      <option value="mock" data-i18n="autoProvMock">Mock Test 0đ (chỉ dựng thử)</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="check-row">
+                  <input id="f-auto-bgm" type="checkbox" checked>
+                  <span data-i18n="chkAutoBgm">Cho phép Antigravity tự tìm và tải thêm nhạc nền CC0 mới hợp với nội dung</span>
+                </label>
+                <p class="hint" data-i18n="autoNote">Antigravity sẽ giữ đúng kiểu video bạn chọn, tự quyết định thời lượng tối ưu, bảng màu/bối cảnh, mẫu cảnh, giọng đọc và chạy trọn quy trình tới final.mp4.</p>
+              </div>
+
+              <div class="wide form-grid" id="manual-fields">
+
+                <div class="wide field-block">
+                  <label for="f-duration" data-i18n="lblDurTarget">Thời lượng mục tiêu (giây)</label>
+                  <span id="dur-hint" class="hint" data-i18n="durHint">Từ 15 đến 300 giây (tối đa 5 phút). Shorts chuẩn ≤ 60 giây, Shorts dài ≤ 180 giây.</span>
+                  <div class="dur-row" id="form-dur-row" role="group" aria-label="Chọn nhanh thời lượng"></div>
+                  <input id="f-duration" name="targetDurationSec" type="number" min="15" max="300" step="5" value="60" required aria-describedby="dur-hint" data-error="dur-error">
+                  <div id="dur-error" class="error-msg">
+                    <span role="img" aria-label="Error">!</span> <span data-i18n="durError">Nhập thời lượng từ 15 đến 300 giây.</span>
+                  </div>
+                  <p class="hint" id="form-dur-estimate"></p>
+                </div>
+
+                <fieldset class="wide" id="phase2-fields">
+                  <legend data-i18n="legPhase2">Tuỳ chọn Motion graphics</legend>
+                  <label for="f-theme"><span data-i18n="lblTheme">Bảng màu</span>
+                    <select id="f-theme" name="theme"></select>
+                  </label>
+                  <label for="f-kicker"><span data-i18n="lblKicker">Nhãn góc trên</span>
+                    <input id="f-kicker" name="kicker" type="text" value="TÀI CHÍNH 60S">
+                  </label>
+                  <div class="chips" id="f-templates" role="group" aria-label="Mẫu cảnh được dùng"></div>
+                </fieldset>
+
+                <fieldset class="wide" id="phase3-fields" hidden>
+                  <legend data-i18n="legPhase3">Tuỳ chọn Video AI (Phase 3)</legend>
+                  <label for="f-ai-provider"><span data-i18n="lblAiProv">Nguồn tạo clip</span>
+                    <select id="f-ai-provider" name="aiProvider"></select>
+                  </label>
+                  <label for="f-ai-model"><span data-i18n="lblAiModel">Model / Flow Tier</span>
+                    <select id="f-ai-model" name="aiModel"></select>
+                  </label>
+                  <label for="f-ai-plan"><span data-i18n="lblAiPlan">Gói Google Flow</span>
+                    <select id="f-ai-plan" name="aiFlowPlan">
+                      <option value="pro" data-i18n="planProOpt">Google AI Pro (20 credit / clip Fast)</option>
+                      <option value="ultra" data-i18n="planUltraOpt">Google AI Ultra (10 credit / clip Fast)</option>
+                      <option value="free" data-i18n="planFreeOpt">Free (50 credit / ngày)</option>
+                    </select>
+                  </label>
+                  <label for="f-ai-style"><span data-i18n="lblAiStyle">Phong cách hình ảnh</span>
+                    <select id="f-ai-style" name="aiStyle"></select>
+                  </label>
+                  <label for="f-ai-sub"><span data-i18n="lblAiSub">Kiểu phụ đề ASS</span>
+                    <select id="f-ai-sub" name="aiSubtitleStyle">
+                      <option value="karaoke_gold" data-i18n="subKaraoke">Karaoke chữ vàng nổi bật</option>
+                      <option value="clean_pill" data-i18n="subPill">Hộp nền tối sắc nét</option>
+                      <option value="none" data-i18n="subNone">Không chèn phụ đề</option>
+                    </select>
+                  </label>
+                  <label for="f-ai-bible" class="wide"><span data-i18n="lblAiBible">Mô tả phong cách nhất quán (Style Bible — tuỳ chọn)</span>
+                    <input id="f-ai-bible" name="aiStyleBible" type="text" data-i18n-placeholder="aiBiblePlaceholder" placeholder="Ví dụ: Golden hour lighting, warm amber palette, 35mm lens">
+                  </label>
+                </fieldset>
+
+                <label for="f-voice"><span data-i18n="lblVoice">Giọng đọc chính</span>
+                  <select id="f-voice" name="voice"></select>
+                </label>
+                <label for="f-bgm"><span data-i18n="lblBgm">Nhạc nền</span>
+                  <select id="f-bgm" name="bgm"></select>
+                </label>
+                <audio id="bgm-audio" controls class="wide"></audio>
+
+                <details class="wide bgm-finder" id="bgm-finder">
+                  <summary data-i18n="bgmFinderSummary">Tìm và tải thêm nhạc nền CC0 miễn phí bản quyền</summary>
+                  <div class="bgm-search-row">
+                    <input id="bgm-q" type="text" data-i18n-placeholder="bgmSearchPlaceholder" placeholder="Nhập mood tiếng Anh: lofi chill, corporate piano, upbeat marimba">
+                    <button type="button" class="btn" id="bgm-search-btn" data-i18n="bgmSearchBtn">Tìm nhạc</button>
+                  </div>
+                  <div class="bgm-results" id="bgm-results"></div>
+                </details>
+              </div>
+
+              <label for="f-notes" class="wide"><span data-i18n="lblNotes">Ghi chú thêm</span>
+                <textarea id="f-notes" name="notes" rows="2"></textarea>
+              </label>
+            </form>
+          </section>
+
+          <aside class="send-panel" aria-labelledby="h-send">
+            <h2 id="h-send" data-i18n="hSend">Gửi cho Antigravity</h2>
+            <p class="hint" id="send-hint"></p>
+            <div class="btn-col">
+              <button type="button" class="btn" id="save-brief" data-i18n="btnSaveBrief">Lưu brief</button>
+              <button type="button" class="btn primary" id="send-ag" data-i18n="btnSendAg">Gửi thẳng sang Antigravity</button>
+              <button type="button" class="btn" id="copy-prompt" data-i18n="btnCopyPrompt">Sao chép lệnh dán vào chat</button>
+            </div>
+            <h3 id="h-preview" data-i18n="hPromptPreview">Lệnh sẽ gửi</h3>
+            <pre class="prompt-box" id="prompt-preview" role="region" aria-labelledby="h-preview" tabindex="0"></pre>
+          </aside>
+        </div>
+      </div>
+
+      <!-- Tab 3 -->
+      <div role="tabpanel" aria-labelledby="tab-manage" id="panel-manage" hidden="until-found">
+        <div class="panel-body manage-layout">
+          <aside aria-labelledby="h-eps">
+            <h2 id="h-eps" data-i18n="hEpisodes">Các tập</h2>
+            <ul class="episode-list" id="episode-list"></ul>
+          </aside>
+
+          <section aria-labelledby="h-stage" id="episode-stage">
+            <h2 id="h-stage" data-i18n="hStageDefault">Chọn một tập</h2>
+            <div class="media-bay">
+              <video id="ep-video" controls width="270" height="480" hidden></video>
+              <div class="media-side">
+                <audio id="ep-audio" controls hidden></audio>
+                <div class="thumb-row" id="ep-thumbs"></div>
+              </div>
+            </div>
+            <div class="pipeline" id="pipeline" role="group" aria-label="Pipeline steps"></div>
+            <section class="ai-workbench" id="ai-workbench" hidden aria-labelledby="h-ai-wb">
+              <div class="ai-wb-head">
+                <div>
+                  <h3 id="h-ai-wb" data-i18n="hAiWb">Bàn làm việc Video AI &amp; Google Flow</h3>
+                  <p class="hint" id="ai-wb-summary"></p>
+                </div>
+                <div class="ai-wb-actions">
+                  <a id="ai-open-flow" class="btn primary" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer" data-i18n="btnOpenFlow">Mở Google Flow ↗</a>
+                  <button type="button" class="btn" id="ai-extract-chains-btn" data-i18n="btnExtractChains">Trích khung cuối (Chain)</button>
+                  <button type="button" class="btn" id="ai-refresh-btn" data-i18n="btnRefreshDownloads">Quét ~/Downloads</button>
+                  <button type="button" class="btn" id="ai-placeholder-btn" data-i18n="btnMockDraft">Dựng nháp Mock</button>
+                </div>
+              </div>
+              <div class="ai-wb-controls">
+                <label for="wb-provider"><span data-i18n="lblWbProv">Provider</span>
+                  <select id="wb-provider"></select>
+                </label>
+                <label for="wb-model"><span data-i18n="lblWbModel">Model / Tier</span>
+                  <select id="wb-model"></select>
+                </label>
+                <label for="wb-plan"><span data-i18n="lblWbPlan">Gói Flow</span>
+                  <select id="wb-plan">
+                    <option value="pro">AI Pro (20 cr)</option>
+                    <option value="ultra">AI Ultra (10 cr)</option>
+                    <option value="free">Free (50/day)</option>
+                  </select>
+                </label>
+                <label for="wb-sub"><span data-i18n="lblWbSub">Phụ đề</span>
+                  <select id="wb-sub">
+                    <option value="karaoke_gold" data-i18n="subKaraoke">Karaoke vàng</option>
+                    <option value="clean_pill" data-i18n="subPill">Hộp tối</option>
+                    <option value="none" data-i18n="subNone">Tắt phụ đề</option>
+                  </select>
+                </label>
+              </div>
+              <div class="ai-progress-row">
+                <label for="ai-clips-progress" id="ai-progress-label" data-i18n="lblClipsProgress">Tiến độ clip</label>
+                <progress id="ai-clips-progress" max="1" value="0" aria-labelledby="ai-progress-label"></progress>
+                <span id="ai-progress-count">0/0</span>
+              </div>
+              <div class="ai-anchors-box" id="ai-anchors-box" hidden>
+                <h4 data-i18n="hAnchors">Ảnh neo đồng nhất (Ingredients &amp; Chain Frames)</h4>
+                <div class="ai-anchors-list" id="ai-anchors-list"></div>
+              </div>
+              <div class="ai-shots-list" id="ai-shots-list"></div>
+            </section>
+            <h3 id="h-log" data-i18n="hLog">Nhật ký chạy lệnh</h3>
+            <pre class="log" id="log" role="region" aria-labelledby="h-log" tabindex="0"><code data-i18n="logEmpty">Chưa chạy lệnh nào.</code></pre>
+          </section>
+        </div>
+      </div>
+
+      <!-- Tab 4: Live Agent Graph & Token Telemetry -->
+      <div role="tabpanel" aria-labelledby="tab-monitor" id="panel-monitor" hidden="until-found">
+        <div class="panel-body monitor-tab-body">
+          <div class="monitor-toolbar">
+            <label class="monitor-session-pick" for="ag-session-select"><span data-i18n="lblSessionPick">Phiên Antigravity</span>
+              <select id="ag-session-select"></select>
+            </label>
+            <div class="monitor-toolbar-actions">
+              <span class="ag-live-pill" id="ag-live-pill" data-state="idle" data-i18n="pillWaiting">Chờ dữ liệu</span>
+              <button type="button" class="btn btn-sm" id="ag-replay-btn" data-i18n="btnReplay">Phát lại luồng</button>
+              <button type="button" class="btn btn-sm" id="ag-pause-btn" data-i18n="btnPauseAnim">Tạm dừng hiệu ứng</button>
+              <button type="button" class="btn btn-sm" id="ag-refresh-btn" data-i18n="btnRefresh">Làm mới</button>
+              <button type="button" class="btn btn-sm primary" id="ag-popout-btn" data-i18n="btnPopout">Mở cửa sổ gọn ↗</button>
+            </div>
+          </div>
+
+          <div class="monitor-layout">
+            <section class="ag-graph-panel" aria-labelledby="h-ag-graph">
+              <div class="ag-panel-head">
+                <h2 id="h-ag-graph" data-i18n="hAgGraph">Luồng phân phối công việc giữa các Agent</h2>
+                <span class="hint" data-i18n="agGraphHint">Bấm vào từng nút để lọc thao tác &amp; token của Agent đó</span>
+              </div>
+              <div class="ag-svg-wrap">
+                <svg id="ag-svg" viewBox="0 0 928 500" role="img" aria-label="Agent delegation graph"></svg>
+              </div>
+              <div class="ag-legend" aria-label="Legend">
+                <span><i class="lg-dot lg-idle"></i><em style="font-style:normal" data-i18n="lgIdle">Chờ việc</em></span>
+                <span><i class="lg-dot lg-working"></i><em style="font-style:normal" data-i18n="lgWorking">Đang chạy</em></span>
+                <span><i class="lg-dot lg-returning"></i><em style="font-style:normal" data-i18n="lgReturning">Trả kết quả</em></span>
+                <span><i class="lg-dot lg-done"></i><em style="font-style:normal" data-i18n="lgDone">Hoàn tất</em></span>
+                <span><i class="lg-dot lg-warn"></i><em style="font-style:normal" data-i18n="lgWarn">Vỡ cache / Lỗi</em></span>
+                <span><i class="lg-dot lg-cli"></i><em style="font-style:normal" data-i18n="lgCli">CLI 0-Token</em></span>
+              </div>
+            </section>
+
+            <aside class="ag-hud-panel" aria-label="Token and operations telemetry">
+              <div class="ag-kpi" id="ag-kpi"></div>
+
+              <div class="ag-section-head">
+                <h3 id="ag-table-caption" data-i18n="agTableCaption">Phân bổ token theo từng Agent</h3>
+              </div>
+              <div tabindex="0" role="region" aria-labelledby="ag-table-caption" class="table-wrapper">
+                <table class="ag-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" data-i18n="thAgent">Agent</th>
+                      <th scope="col" data-i18n="thModel">Model</th>
+                      <th scope="col" data-i18n="thUncached">Uncached</th>
+                      <th scope="col" data-i18n="thCache">Cache</th>
+                      <th scope="col" data-i18n="thOutput">Output</th>
+                      <th scope="col" data-i18n="thUsd">Ước tính</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ag-agent-tbody"></tbody>
+                </table>
+              </div>
+
+              <div class="ag-section-head">
+                <h3 data-i18n="hRecentOps">Thao tác gần nhất</h3>
+                <div id="ag-feed-filter" class="ag-feed-filter" hidden></div>
+              </div>
+              <div class="ag-op-feed" id="ag-op-feed" aria-live="off"></div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="media-dialog" closedby="any" aria-labelledby="media-dialog-title">
+    <h1 id="media-dialog-title" data-i18n="dlgMediaTitle">Xem ảnh</h1>
+    <img id="media-dialog-img" alt="">
+    <form method="dialog"><button class="btn" autofocus data-i18n="dlgClose">Đóng</button></form>
+  </dialog>
+
+  <dialog id="cost-dialog" aria-labelledby="cost-dialog-title">
+    <h1 id="cost-dialog-title" data-i18n="dlgCostTitle">Xác nhận chi phí gọi API trả phí</h1>
+    <p id="cost-dialog-body" class="hint"></p>
+    <form method="dialog" class="dialog-actions">
+      <button class="btn" value="cancel" autofocus data-i18n="dlgCancel">Huỷ</button>
+      <button class="btn primary" value="confirm" data-i18n="dlgConfirm">Xác nhận và Render</button>
+    </form>
+  </dialog>
+
+  <div id="toast-region" role="region" aria-label="Thông báo"></div>
+  <div id="sr-live" class="sr-only" aria-live="polite"></div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

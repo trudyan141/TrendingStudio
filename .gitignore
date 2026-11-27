@@ -1,0 +1,17 @@
+node_modules/
+.venv/
+.venv-vieneu/
+dist/
+workspace/.cache/
+workspace/output/
+workspace/references/
+workspace/STUDIO_BRIEF.json
+*.mp3
+*.mp4
+*.wav
+*.mov
+*.webm
+*.log
+.env
+.env.*
+.DS_Store

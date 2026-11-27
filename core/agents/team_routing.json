@@ -1,0 +1,60 @@
+{
+  "version": "1.0.0",
+  "description": "Option C Hybrid Agent Team Routing & Model/Effort Governance for makeVideoTrending",
+  "notes": {
+    "antigravity": "define_subagent does not accept model/effort fields; Coordinator MUST pass `Model` explicitly on invoke_subagent (`inherit` inherits active UI model+thinking level, e.g., Gemini 4 Hydrogen High).",
+    "claude_code": "YAML frontmatter in .claude/agents/*.md natively enforces `model`, `effort`, `maxTurns`, and `disallowedTools`."
+  },
+  "agents": {
+    "channel-analyst": {
+      "role": "Channel Style & Formula Analyst",
+      "antigravityModel": "flash",
+      "claudeModel": "sonnet",
+      "claudeEffort": "medium",
+      "maxTurns": 8,
+      "writeAccess": false,
+      "inputs": ["workspace/references/<channel>/transcripts/*", "workspace/references/<channel>/frames/*"],
+      "outputs": ["STYLE_SPEC.md", "SCRIPT_FORMULA.md", "ASSET_SPEC.json"]
+    },
+    "script-architect": {
+      "role": "Story Script & Cast Architect",
+      "antigravityModel": "inherit",
+      "claudeModel": "opus",
+      "claudeEffort": "medium",
+      "maxTurns": 5,
+      "writeAccess": true,
+      "inputs": ["topic", "SCRIPT_FORMULA.md", "STYLE_SPEC.md"],
+      "outputs": ["CONTENT_PROPOSAL.md", "script.json"]
+    },
+    "scene-builder": {
+      "role": "3D World & Camera Engineer",
+      "antigravityModel": "inherit",
+      "claudeModel": "sonnet",
+      "claudeEffort": "high",
+      "maxTurns": 12,
+      "writeAccess": true,
+      "inputs": ["script.json", "engines/threejs-2d3d/prefabs.js", "director-qa JSON issues (if retrying)"],
+      "outputs": ["engines/threejs-2d3d/worlds/<world>.js", "stills_qa.jpg", "qa_metrics.json"]
+    },
+    "director-qa": {
+      "role": "Blind Film Director QA",
+      "antigravityModel": "inherit",
+      "claudeModel": "opus",
+      "claudeEffort": "high",
+      "maxTurns": 4,
+      "writeAccess": false,
+      "inputs": ["stills_qa.jpg", "script.json", "qa_metrics.json", "bang_nhan_vat.png"],
+      "outputs": ["Strict JSON verdict (max 3 CRITICAL/MAJOR issues)"]
+    },
+    "pipeline-runner": {
+      "role": "Render & Audio Master Runner",
+      "antigravityModel": "flash_lite",
+      "claudeModel": "haiku",
+      "claudeEffort": "low",
+      "maxTurns": 6,
+      "writeAccess": true,
+      "inputs": ["timeline.json", "qa_state.json"],
+      "outputs": ["final.mp4", "qa_grid.jpg", "LUFS & frame summary"]
+    }
+  }
+}
