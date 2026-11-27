@@ -32,7 +32,13 @@ import {
 } from '../engines/ai-video/schema.js';
 import { MOTION_TEMPLATES, MOTION_THEMES, MOTION_TRANSITIONS } from '../engines/hyperframes-remotion/schema.js';
 import type { Timeline } from '../engines/postprocess/tts_pipeline.js';
-import { buildSessionSnapshot, listTelemetrySessions, type CliJobRef } from './telemetry.js';
+import {
+  buildSessionSnapshot,
+  listTelemetrySessions,
+  probeAntigravityRunState,
+  resolveTargetSessionId,
+  type CliJobRef,
+} from './telemetry.js';
 
 const ROOT = resolve('.');
 const STUDIO_DIR = resolve(ROOT, 'studio');
@@ -767,8 +773,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
   if (method === 'GET' && path === '/api/telemetry/snapshot') {
     const rawCid = (url.searchParams.get('cid') ?? '').trim();
-    const cid = rawCid && rawCid !== 'auto' ? rawCid : pinnedConversationId;
-    const snapshot = buildSessionSnapshot(cid, [...jobs.values()] as CliJobRef[]);
+    const cid = resolveTargetSessionId(rawCid && rawCid !== 'auto' ? rawCid : pinnedConversationId);
+    const forceRunning = await probeAntigravityRunState(cid);
+    const snapshot = buildSessionSnapshot(cid, [...jobs.values()] as CliJobRef[], { forceRunning });
     return sendJson(res, 200, { ok: true, snapshot });
   }
 
@@ -782,24 +789,32 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     });
     res.flushHeaders?.();
 
-    const getCid = () => (rawCid && rawCid !== 'auto' ? rawCid : pinnedConversationId);
+    const getCid = () => resolveTargetSessionId(rawCid && rawCid !== 'auto' ? rawCid : pinnedConversationId);
     let lastRev = '';
     let tickCount = 0;
+    let inFlight = false;
 
-    const pushIfChanged = (force = false) => {
-      if (res.writableEnded) return;
-      const snap = buildSessionSnapshot(getCid(), [...jobs.values()] as CliJobRef[]);
-      if (force || snap.revision !== lastRev) {
-        lastRev = snap.revision;
-        res.write(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`);
-      } else if (tickCount % 30 === 0) {
-        res.write(': ping\n\n');
+    const pushIfChanged = async (force = false) => {
+      if (res.writableEnded || inFlight) return;
+      inFlight = true;
+      try {
+        const targetCid = getCid();
+        const forceRunning = await probeAntigravityRunState(targetCid);
+        const snap = buildSessionSnapshot(targetCid, [...jobs.values()] as CliJobRef[], { forceRunning });
+        if (force || snap.revision !== lastRev) {
+          lastRev = snap.revision;
+          res.write(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`);
+        } else if (tickCount % 30 === 0) {
+          res.write(': ping\n\n');
+        }
+        tickCount += 1;
+      } finally {
+        inFlight = false;
       }
-      tickCount += 1;
     };
 
-    pushIfChanged(true);
-    const timer = setInterval(() => pushIfChanged(false), 500);
+    void pushIfChanged(true);
+    const timer = setInterval(() => void pushIfChanged(false), 500);
     req.on('close', () => clearInterval(timer));
     return;
   }

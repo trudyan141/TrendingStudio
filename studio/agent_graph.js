@@ -3,39 +3,39 @@ import { getStatusText, getUiLang, onUiLangChange, t } from '/i18n.js';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const NODE_LAYOUT = {
-  user: { x: 14, y: 198, w: 146, h: 92 },
-  coordinator: { x: 200, y: 184, w: 196, h: 120 },
-  'channel-analyst': { x: 454, y: 14, w: 204, h: 82 },
-  'script-architect': { x: 454, y: 118, w: 204, h: 82 },
-  'scene-builder': { x: 454, y: 222, w: 204, h: 82 },
-  'director-qa': { x: 454, y: 326, w: 204, h: 82 },
-  browser: { x: 200, y: 384, w: 196, h: 92 },
-  'cli-audio': { x: 716, y: 118, w: 198, h: 82 },
-  'cli-qa': { x: 716, y: 222, w: 198, h: 82 },
-  'pipeline-runner': { x: 716, y: 326, w: 198, h: 82 },
-  'cli-master': { x: 716, y: 422, w: 198, h: 66 },
+  user: { x: 14, y: 184, w: 144, h: 90 },
+  coordinator: { x: 198, y: 168, w: 204, h: 124 },
+  'tool-plan': { x: 14, y: 344, w: 168, h: 74 },
+  'tool-files': { x: 198, y: 344, w: 196, h: 74 },
+  'tool-web': { x: 14, y: 444, w: 168, h: 74 },
+  'tool-shell': { x: 198, y: 444, w: 196, h: 74 },
+  'channel-analyst': { x: 468, y: 14, w: 204, h: 78 },
+  'script-architect': { x: 468, y: 110, w: 204, h: 78 },
+  'scene-builder': { x: 468, y: 206, w: 204, h: 78 },
+  'director-qa': { x: 468, y: 302, w: 204, h: 78 },
+  browser: { x: 468, y: 398, w: 204, h: 78 },
+  'pipeline-runner': { x: 468, y: 494, w: 204, h: 78 },
+  'cli-audio': { x: 734, y: 110, w: 208, h: 82 },
+  'cli-qa': { x: 734, y: 230, w: 208, h: 82 },
+  'cli-master': { x: 734, y: 350, w: 208, h: 82 },
 };
 
 const EDGE_PATHS = {
-  'user->coord': 'M 160 244 L 200 244',
-  'coord->channel-analyst': 'M 396 204 C 428 204, 426 55, 454 55',
-  'coord->script-architect': 'M 396 226 C 426 226, 428 159, 454 159',
-  'coord->scene-builder': 'M 396 248 C 426 248, 428 263, 454 263',
-  'coord->director-qa': 'M 396 272 C 426 272, 428 367, 454 367',
-  'coord->browser': 'M 298 304 L 298 384',
-  'coord->cli-audio': 'M 396 210 C 420 140, 430 108, 454 108 L 664 108 C 686 108, 694 134, 716 156',
-  'coord->cli-qa': 'M 396 236 C 420 218, 430 212, 454 212 L 664 212 C 686 212, 694 238, 716 260',
-  'coord->pipeline-runner': 'M 396 262 C 420 300, 430 316, 454 316 L 664 316 C 686 316, 694 342, 716 364',
-  'coord->cli-master': 'M 396 292 C 426 448, 646 455, 716 455',
-  'qa->builder': 'M 658 355 C 694 355, 694 274, 658 274',
-};
-
-const STATUS_TEXT = {
-  idle: 'Chờ việc',
-  working: 'Đang chạy',
-  returning: 'Trả kết quả',
-  done: 'Hoàn tất',
-  warning: 'Cảnh báo',
+  'user->coord': 'M 158 229 L 198 229',
+  'coord->tool-plan': 'M 232 292 C 216 324, 152 324, 118 344',
+  'coord->tool-files': 'M 296 292 L 296 344',
+  'coord->tool-web': 'M 212 292 C 190 365, 186 426, 98 444',
+  'coord->tool-shell': 'M 366 292 C 424 345, 424 440, 394 481',
+  'coord->channel-analyst': 'M 402 192 C 434 192, 434 53, 468 53',
+  'coord->script-architect': 'M 402 212 C 434 212, 434 149, 468 149',
+  'coord->scene-builder': 'M 402 232 C 434 232, 434 245, 468 245',
+  'coord->director-qa': 'M 402 252 C 434 252, 434 341, 468 341',
+  'coord->browser': 'M 402 268 C 434 282, 434 437, 468 437',
+  'coord->pipeline-runner': 'M 402 282 C 430 330, 426 533, 468 533',
+  'coord->cli-audio': 'M 402 196 C 430 120, 442 100, 468 100 L 682 100 C 704 100, 712 128, 734 150',
+  'coord->cli-qa': 'M 402 224 C 428 200, 442 196, 468 196 L 682 196 C 704 196, 712 246, 734 270',
+  'coord->cli-master': 'M 402 244 C 432 292, 444 292, 468 292 L 684 292 C 706 292, 714 362, 734 390',
+  'qa->builder': 'M 672 332 C 708 332, 708 254, 672 254',
 };
 
 function fmtTok(n) {
@@ -78,12 +78,13 @@ export function initAgentMonitor({ onOpenTab } = {}) {
     replayIndex: -1,
     replayOverlay: null,
     eventSource: null,
+    lastGraphKey: '',
     isPopout,
   };
 
   if (isPopout) {
     document.body.classList.add('monitor-popout');
-    document.title = 'Agent & Token Monitor · Studio';
+    document.title = t('monitorPageTitle');
     const panel = document.getElementById('panel-monitor');
     if (panel) {
       panel.hidden = false;
@@ -94,6 +95,9 @@ export function initAgentMonitor({ onOpenTab } = {}) {
   const svg = document.getElementById('ag-svg');
   const sessionSelect = document.getElementById('ag-session-select');
   const livePill = document.getElementById('ag-live-pill');
+  const liveStrip = document.getElementById('ag-live-strip');
+  const liveStripBadge = document.getElementById('ag-live-strip-badge');
+  const liveStripText = document.getElementById('ag-live-strip-text');
   const replayBtn = document.getElementById('ag-replay-btn');
   const pauseBtn = document.getElementById('ag-pause-btn');
   const popoutBtn = document.getElementById('ag-popout-btn');
@@ -130,7 +134,17 @@ export function initAgentMonitor({ onOpenTab } = {}) {
     const ov = monitor.replayOverlay;
     const nodes = base.nodes.map((n) => {
       const rn = ov.nodeMap.get(n.id);
-      if (!rn) return { ...n, status: 'idle', totalTokens: 0, uncachedInput: 0, cacheRead: 0, outputTokens: 0, lastAction: t('waitingAction') };
+      if (!rn) {
+        return {
+          ...n,
+          status: 'idle',
+          totalTokens: 0,
+          uncachedInput: 0,
+          cacheRead: 0,
+          outputTokens: 0,
+          lastAction: t('waitingAction'),
+        };
+      }
       return {
         ...n,
         status: rn.id === ov.activeNodeId ? (ov.returning ? 'returning' : 'working') : 'done',
@@ -153,6 +167,7 @@ export function initAgentMonitor({ onOpenTab } = {}) {
     return {
       ...base,
       isLive: false,
+      liveAction: ov.lastLabel || base.liveAction,
       totals: {
         ...base.totals,
         uncachedInput: ov.uncached,
@@ -178,15 +193,95 @@ export function initAgentMonitor({ onOpenTab } = {}) {
     topbarBadge.innerHTML = `<span class="mini-dot" aria-hidden="true"></span><strong>${dot}</strong><span>${who} · ${fmtTok(snap.totals.totalTokens)} tok</span>`;
   }
 
+  function renderLiveStrip(snap) {
+    if (!liveStrip || !liveStripBadge || !liveStripText) return;
+    if (monitor.replayOverlay) {
+      liveStrip.dataset.live = 'replay';
+      liveStripBadge.textContent = `REPLAY ${monitor.replayIndex + 1}/${monitor.snapshot.replayEvents.length}`;
+      liveStripText.textContent = monitor.replayOverlay.lastLabel || snap.title;
+      return;
+    }
+    if (snap.isLive) {
+      liveStrip.dataset.live = 'true';
+      const coord = snap.nodes.find((n) => n.id === 'coordinator');
+      liveStripBadge.textContent = `LIVE · ${coord?.model || 'Agent'}`;
+      liveStripText.textContent = snap.liveAction || snap.title;
+      return;
+    }
+    liveStrip.dataset.live = 'false';
+    liveStripBadge.textContent = 'IDLE';
+    liveStripText.textContent = t('liveIdleStrip');
+  }
+
+  function buildNodeTextParts(node, box, statusTxt) {
+    if (box.h >= 100) {
+      const meta = `${statusTxt[node.status] ?? node.status} · ${fmtTok(node.totalTokens)} tok`;
+      const third = node.cacheMissSpikes > 0
+        ? `⚠ ${node.cacheMissSpikes} ${getUiLang() === 'en' ? 'cache spikes' : 'lần vỡ cache'}`
+        : node.totalTokens > 0
+          ? `In: ${fmtTok(node.uncachedInput)} · Out: ${fmtTok(node.outputTokens)}`
+          : '';
+      return { meta, action: node.lastAction, third };
+    }
+    if (node.kind === 'cli' || node.kind === 'tool') {
+      return {
+        meta: `${node.callCount} ${t('runsUnit')} · ${statusTxt[node.status] ?? ''}`,
+        action: node.lastAction,
+        third: '',
+      };
+    }
+    return {
+      meta: `${statusTxt[node.status] ?? node.status} · ${fmtTok(node.totalTokens)} tok`,
+      action: node.lastAction,
+      third: '',
+    };
+  }
+
   function renderGraph(snap) {
+    const statusTxt = getStatusText();
+    const graphKey = [
+      snap.edges.map((e) => `${e.id}:${e.active ? 1 : 0}${e.returning ? 1 : 0}${e.done ? 1 : 0}`).join('|'),
+      snap.nodes.map((n) => `${n.id}:${n.status}:${n.cacheMissSpikes > 0 ? 1 : 0}`).join('|'),
+      monitor.filterNodeId ?? '',
+      monitor.animationsPaused ? 1 : 0,
+      getUiLang(),
+    ].join('||');
+
+    if (graphKey === monitor.lastGraphKey && svg.children.length > 0) {
+      // Update node texts in-place so running SVG <animateMotion> energy orbs never restart/stutter
+      for (const node of snap.nodes) {
+        const box = NODE_LAYOUT[node.id];
+        const g = svg.querySelector(`.ag-node[data-node-id="${node.id}"]`);
+        if (!box || !g) continue;
+        const parts = buildNodeTextParts(node, box, statusTxt);
+        const metaEl = g.querySelector('.ag-node-meta');
+        const actEl = g.querySelector('.ag-node-action');
+        const thirdEl = g.querySelector('.ag-node-third');
+        const modelEl = g.querySelector('.ag-model-text');
+        if (metaEl) metaEl.textContent = trunc(parts.meta, 25);
+        if (actEl) actEl.textContent = trunc(parts.action, 24);
+        if (thirdEl) thirdEl.textContent = parts.third;
+        if (modelEl) modelEl.textContent = trunc(node.model, 11);
+      }
+      return;
+    }
+    monitor.lastGraphKey = graphKey;
     svg.replaceChildren();
 
     const defs = svgEl('defs');
+    const glow = svgEl('filter', { id: 'ag-glow', x: '-30%', y: '-30%', width: '160%', height: '160%' });
+    glow.append(svgEl('feGaussianBlur', { stdDeviation: '3.2', result: 'blur' }));
+    const merge = svgEl('feMerge');
+    merge.append(svgEl('feMergeNode', { in: 'blur' }), svgEl('feMergeNode', { in: 'SourceGraphic' }));
+    glow.append(merge);
+    defs.append(glow);
+
     const markers = [
       ['arrow-idle', '#475569'],
       ['arrow-active', '#f09436'],
       ['arrow-return', '#38bdf8'],
       ['arrow-ok', '#22c55e'],
+      ['arrow-tool', '#60a5fa'],
       ['arrow-warn', '#ef4444'],
     ];
     for (const [id, color] of markers) {
@@ -221,10 +316,18 @@ export function initAgentMonitor({ onOpenTab } = {}) {
         markerId = 'arrow-return';
       } else if (edge.done) {
         stateClass = 'done';
-        markerId = 'arrow-ok';
+        markerId = edge.kind === 'tool' ? 'arrow-tool' : 'arrow-ok';
       }
 
       const pathId = `ag-path-${edge.id.replace(/[^a-z0-9]/gi, '-')}`;
+      if (edge.active || edge.returning) {
+        edgesGroup.append(svgEl('path', {
+          d,
+          class: `ag-edge-glow ${edge.returning ? 'returning' : 'active'}`,
+          filter: 'url(#ag-glow)',
+        }));
+      }
+
       const path = svgEl('path', {
         id: pathId,
         d,
@@ -234,34 +337,38 @@ export function initAgentMonitor({ onOpenTab } = {}) {
       edgesGroup.append(path);
 
       if ((edge.active || edge.returning) && !monitor.animationsPaused) {
-        const packet = svgEl('circle', {
-          r: '4.5',
-          class: `ag-packet ${edge.returning ? 'returning' : 'active'}`,
-        });
-        const animAttrs = {
-          dur: '1.4s',
-          repeatCount: 'indefinite',
-          rotate: 'auto',
-        };
-        if (edge.returning) {
-          animAttrs.keyPoints = '1;0';
-          animAttrs.keyTimes = '0;1';
-          animAttrs.calcMode = 'linear';
+        for (const begin of ['0s', '0.46s', '0.92s']) {
+          const packet = svgEl('circle', {
+            r: '4.8',
+            class: `ag-packet ${edge.returning ? 'returning' : 'active'}`,
+            filter: 'url(#ag-glow)',
+          });
+          const animAttrs = {
+            dur: '1.4s',
+            begin,
+            repeatCount: 'indefinite',
+            rotate: 'auto',
+          };
+          if (edge.returning) {
+            animAttrs.keyPoints = '1;0';
+            animAttrs.keyTimes = '0;1';
+            animAttrs.calcMode = 'linear';
+          }
+          const anim = svgEl('animateMotion', animAttrs);
+          anim.append(svgEl('mpath', { href: `#${pathId}` }));
+          packet.append(anim);
+          edgesGroup.append(packet);
         }
-        const anim = svgEl('animateMotion', animAttrs);
-        anim.append(svgEl('mpath', { href: `#${pathId}` }));
-        packet.append(anim);
-        edgesGroup.append(packet);
       }
     }
 
-    const statusTxt = getStatusText();
     for (const node of snap.nodes) {
       const box = NODE_LAYOUT[node.id];
       if (!box) continue;
 
       const selected = monitor.filterNodeId === node.id;
       const g = svgEl('g', {
+        'data-node-id': node.id,
         class: `ag-node ag-status-${node.status} ag-kind-${node.kind}${selected ? ' is-selected' : ''}`,
         transform: `translate(${box.x}, ${box.y})`,
         tabindex: '0',
@@ -272,12 +379,21 @@ export function initAgentMonitor({ onOpenTab } = {}) {
 
       if (node.status === 'working' || node.status === 'returning') {
         g.append(svgEl('rect', {
-          x: '-4',
-          y: '-4',
-          width: box.w + 8,
-          height: box.h + 8,
-          rx: '12',
+          x: '-7',
+          y: '-7',
+          width: box.w + 14,
+          height: box.h + 14,
+          rx: '14',
+          class: `ag-node-pulse-outer ${node.status}`,
+        }));
+        g.append(svgEl('rect', {
+          x: '-3.5',
+          y: '-3.5',
+          width: box.w + 7,
+          height: box.h + 7,
+          rx: '11',
           class: `ag-node-pulse ${node.status}`,
+          filter: 'url(#ag-glow)',
         }));
       }
 
@@ -290,7 +406,6 @@ export function initAgentMonitor({ onOpenTab } = {}) {
         class: 'ag-node-box',
       }));
 
-      // Top status bar accent
       g.append(svgEl('rect', {
         x: '0',
         y: '0',
@@ -302,7 +417,6 @@ export function initAgentMonitor({ onOpenTab } = {}) {
 
       g.append(svgEl('text', { x: '11', y: '21', class: 'ag-node-title' }, trunc(node.label, 19)));
 
-      // Model badge pill top-right
       const modelTxt = trunc(node.model, 11);
       const pillW = Math.max(40, modelTxt.length * 5.8 + 10);
       g.append(svgEl('rect', {
@@ -320,20 +434,15 @@ export function initAgentMonitor({ onOpenTab } = {}) {
         class: 'ag-model-text',
       }, modelTxt));
 
-      if (box.h >= 78) {
-        const subText = node.kind === 'cli'
-          ? `${node.callCount} ${t('runsUnit')}`
-          : `${statusTxt[node.status] ?? node.status} · ${fmtTok(node.totalTokens)} tok`;
-        g.append(svgEl('text', { x: '12', y: '41', class: 'ag-node-meta' }, trunc(subText, 24)));
-        g.append(svgEl('text', { x: '12', y: '60', class: 'ag-node-action' }, trunc(node.lastAction, 23)));
-        if (box.h >= 100 && node.cacheMissSpikes > 0) {
-          g.append(svgEl('text', { x: '12', y: '82', class: 'ag-node-warn' }, `⚠ ${node.cacheMissSpikes} ${getUiLang() === 'en' ? 'cache spikes' : 'lần vỡ cache'}`));
-        } else if (box.h >= 100 && node.totalTokens > 0) {
-          g.append(svgEl('text', { x: '12', y: '82', class: 'ag-node-meta' }, `In: ${fmtTok(node.uncachedInput)} · Out: ${fmtTok(node.outputTokens)}`));
-        }
-      } else {
-        g.append(svgEl('text', { x: '12', y: '41', class: 'ag-node-meta' }, `${node.callCount} ${t('runsUnit')} · ${statusTxt[node.status] ?? ''}`));
-        g.append(svgEl('text', { x: '12', y: '57', class: 'ag-node-action' }, trunc(node.lastAction, 21)));
+      const parts = buildNodeTextParts(node, box, statusTxt);
+      g.append(svgEl('text', { x: '11', y: '40', class: 'ag-node-meta' }, trunc(parts.meta, 25)));
+      g.append(svgEl('text', { x: '11', y: '58', class: 'ag-node-action' }, trunc(parts.action, 24)));
+      if (box.h >= 100 && parts.third) {
+        g.append(svgEl('text', {
+          x: '11',
+          y: '82',
+          class: `ag-node-third ${node.cacheMissSpikes > 0 ? 'ag-node-warn' : 'ag-node-meta'}`,
+        }, parts.third));
       }
 
       const toggleFilter = () => {
@@ -368,6 +477,15 @@ export function initAgentMonitor({ onOpenTab } = {}) {
       ? `<span class="badge bad">⚠ ${totals.cacheMissSpikes} ${t('kpiSpike')}</span>`
       : `<span class="badge ok">${t('kpiCacheOk')}</span>`;
 
+    const bd = totals.cacheMissBreakdown ?? { modelSwitch: 0, ttlExpired: 0, prefixInvalidated: 0 };
+    const parts = [];
+    if (bd.modelSwitch > 0) parts.push(`${bd.modelSwitch}x ${t('cacheModelSwitch')}`);
+    if (bd.ttlExpired > 0) parts.push(`${bd.ttlExpired}x ${t('cacheTtlExpired')}`);
+    if (bd.prefixInvalidated > 0) parts.push(`${bd.prefixInvalidated}x ${t('cachePrefixInvalidated')}`);
+    const breakdownHtml = totals.cacheMissSpikes > 0 && parts.length > 0
+      ? `<div class="ag-cache-breakdown">${t('cacheBreakTitle')} ${parts.join(' · ')}</div>`
+      : '';
+
     kpi.innerHTML = `
       <div class="ag-kpi-head">
         <div>
@@ -380,6 +498,7 @@ export function initAgentMonitor({ onOpenTab } = {}) {
           ${spikeHtml}
         </div>
       </div>
+      ${breakdownHtml}
       <div class="ag-stack-bar" role="img" aria-label="Token ratio">
         <span class="bar-uncached" style="width:${pUn}%"></span>
         <span class="bar-cache" style="width:${pCa}%"></span>
@@ -427,16 +546,16 @@ export function initAgentMonitor({ onOpenTab } = {}) {
       cModel.textContent = n.model;
 
       const cIn = document.createElement('td');
-      cIn.textContent = n.kind === 'cli' ? '0' : fmtTok(n.uncachedInput);
+      cIn.textContent = n.kind === 'cli' || n.kind === 'tool' ? `${n.callCount}x` : fmtTok(n.uncachedInput);
 
       const cCache = document.createElement('td');
-      cCache.textContent = n.kind === 'cli' ? '0' : fmtTok(n.cacheRead);
+      cCache.textContent = n.kind === 'cli' || n.kind === 'tool' ? '—' : fmtTok(n.cacheRead);
 
       const cOut = document.createElement('td');
-      cOut.textContent = n.kind === 'cli' ? '0' : fmtTok(n.outputTokens);
+      cOut.textContent = n.kind === 'cli' || n.kind === 'tool' ? '—' : fmtTok(n.outputTokens);
 
       const cUsd = document.createElement('td');
-      cUsd.textContent = n.kind === 'cli' ? '0đ' : fmtUsd(n.estimatedUsd);
+      cUsd.textContent = n.kind === 'cli' ? '0đ' : n.kind === 'tool' ? 'Tool' : fmtUsd(n.estimatedUsd);
 
       tr.append(th, cModel, cIn, cCache, cOut, cUsd);
       const toggle = () => {
@@ -513,8 +632,15 @@ export function initAgentMonitor({ onOpenTab } = {}) {
       const sum = document.createElement('div');
       sum.className = 'ag-op-summary';
       sum.textContent = op.summary;
-
       card.append(top, sum);
+
+      if (op.cacheMissReason) {
+        const reasonEl = document.createElement('div');
+        reasonEl.className = 'ag-spike-reason';
+        reasonEl.textContent = `⚠ ${op.cacheMissReason}`;
+        card.append(reasonEl);
+      }
+
       feed.append(card);
     }
   }
@@ -537,6 +663,7 @@ export function initAgentMonitor({ onOpenTab } = {}) {
     }
 
     renderTopbarBadge(snap);
+    renderLiveStrip(snap);
     renderGraph(snap);
     renderKpi(snap);
     renderAgentTable(snap);
@@ -562,10 +689,11 @@ export function initAgentMonitor({ onOpenTab } = {}) {
       return;
     }
 
-    const state = {
+    const ovState = {
       activeNodeId: 'user',
       activeEdgeId: 'user->coord',
       returning: false,
+      lastLabel: '',
       seenEdges: new Set(),
       nodeMap: new Map(),
       uncached: 0,
@@ -574,7 +702,7 @@ export function initAgentMonitor({ onOpenTab } = {}) {
       usd: 0,
       spikes: 0,
     };
-    monitor.replayOverlay = state;
+    monitor.replayOverlay = ovState;
     monitor.replayIndex = -1;
     if (replayBtn) replayBtn.textContent = t('btnStopReplay');
 
@@ -584,30 +712,31 @@ export function initAgentMonitor({ onOpenTab } = {}) {
         clearInterval(monitor.replayTimer);
         monitor.replayTimer = null;
         if (replayBtn) replayBtn.textContent = t('btnReplay');
-        state.activeNodeId = null;
-        state.activeEdgeId = null;
+        ovState.activeNodeId = null;
+        ovState.activeEdgeId = null;
         renderAll();
         return;
       }
       const ev = events[monitor.replayIndex];
-      state.activeNodeId = ev.nodeId;
-      state.activeEdgeId = ev.edgeId;
-      state.returning = ev.returning;
-      if (ev.edgeId) state.seenEdges.add(ev.edgeId);
+      ovState.activeNodeId = ev.nodeId;
+      ovState.activeEdgeId = ev.edgeId;
+      ovState.returning = ev.returning;
+      ovState.lastLabel = ev.label;
+      if (ev.edgeId) ovState.seenEdges.add(ev.edgeId);
 
-      const prev = state.nodeMap.get(ev.nodeId) ?? { id: ev.nodeId, uncached: 0, cache: 0, out: 0, usd: 0, lastAction: '' };
+      const prev = ovState.nodeMap.get(ev.nodeId) ?? { id: ev.nodeId, uncached: 0, cache: 0, out: 0, usd: 0, lastAction: '' };
       prev.uncached += ev.uncachedDelta;
       prev.cache += ev.cacheDelta;
       prev.out += ev.outDelta;
       prev.usd += ev.usdDelta;
       prev.lastAction = ev.label;
-      state.nodeMap.set(ev.nodeId, prev);
+      ovState.nodeMap.set(ev.nodeId, prev);
 
-      state.uncached += ev.uncachedDelta;
-      state.cache += ev.cacheDelta;
-      state.out += ev.outDelta;
-      state.usd += ev.usdDelta;
-      if (ev.isCacheMissSpike) state.spikes += 1;
+      ovState.uncached += ev.uncachedDelta;
+      ovState.cache += ev.cacheDelta;
+      ovState.out += ev.outDelta;
+      ovState.usd += ev.usdDelta;
+      if (ev.isCacheMissSpike) ovState.spikes += 1;
       renderAll();
     };
 
@@ -680,7 +809,7 @@ export function initAgentMonitor({ onOpenTab } = {}) {
     window.open(
       `/monitor?cid=${encodeURIComponent(targetCid)}`,
       'studio-agent-monitor',
-      'width=1120,height=760,menubar=no,toolbar=no,location=no'
+      'width=1140,height=800,menubar=no,toolbar=no,location=no'
     );
   }
 

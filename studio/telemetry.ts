@@ -25,7 +25,7 @@ export interface NodeSummary {
   id: string;
   label: string;
   subtitle: string;
-  kind: 'user' | 'coordinator' | 'subagent' | 'cli';
+  kind: 'user' | 'coordinator' | 'subagent' | 'cli' | 'tool';
   status: NodeStatus;
   model: string;
   uncachedInput: number;
@@ -45,7 +45,7 @@ export interface EdgeSummary {
   from: string;
   to: string;
   label: string;
-  kind: 'delegate' | 'cli' | 'qa_loop' | 'output';
+  kind: 'delegate' | 'cli' | 'qa_loop' | 'output' | 'tool';
   active: boolean;
   returning: boolean;
   done: boolean;
@@ -67,6 +67,7 @@ export interface OperationItem {
   totalTokens: number;
   isZeroToken: boolean;
   isCacheMissSpike: boolean;
+  cacheMissReason?: string;
   isError: boolean;
 }
 
@@ -109,6 +110,7 @@ export interface TelemetrySnapshot {
   isLive: boolean;
   updatedAtMs: number;
   revision: string;
+  liveAction: string;
   totals: {
     uncachedInput: number;
     cacheRead: number;
@@ -118,6 +120,11 @@ export interface TelemetrySnapshot {
     estimatedUsd: number;
     stepCount: number;
     cacheMissSpikes: number;
+    cacheMissBreakdown: {
+      modelSwitch: number;
+      ttlExpired: number;
+      prefixInvalidated: number;
+    };
     errorCount: number;
     subagentCalls: number;
   };
@@ -152,6 +159,12 @@ interface CliHit {
   label: string;
 }
 
+interface ToolHit {
+  nodeId: 'tool-files' | 'tool-shell' | 'tool-web' | 'tool-plan';
+  tsMs: number;
+  label: string;
+}
+
 interface ParsedTranscript {
   cid: string;
   filePath: string;
@@ -169,13 +182,16 @@ interface ParsedTranscript {
   estimatedUsd: number;
   stepCount: number;
   cacheMissSpikes: number;
+  cacheMissBreakdown: { modelSwitch: number; ttlExpired: number; prefixInvalidated: number };
   errorCount: number;
   models: Set<string>;
   lastModel: string;
+  prevPlannerTsMs: number;
   lastAction: string;
   pendingInvocations: PendingInvocation[];
   spawnedSubagents: Map<string, SpawnedSubagent>;
   cliHits: CliHit[];
+  toolHits: ToolHit[];
   ops: Array<Omit<OperationItem, 'nodeId' | 'nodeLabel'> & { subNodeHint?: string }>;
 }
 
@@ -252,6 +268,14 @@ function classifyCliCommand(cmd: string): 'cli-audio' | 'cli-qa' | 'cli-master' 
   return null;
 }
 
+function classifyToolNode(name: string, cmd: string): 'cli-audio' | 'cli-qa' | 'cli-master' | 'tool-files' | 'tool-shell' | 'tool-web' | 'tool-plan' | null {
+  if (name === 'read_file' || name === 'edit_file' || name === 'write_file') return 'tool-files';
+  if (name === 'search_web') return 'tool-web';
+  if (name === 'exit_plan_mode' || name === 'enter_plan_mode' || name === 'update_steps' || name === 'update_focus') return 'tool-plan';
+  if (name === 'run_command') return classifyCliCommand(cmd) ?? 'tool-shell';
+  return null;
+}
+
 function summarizeToolCall(name: string, args: Record<string, unknown>): string {
   switch (name) {
     case 'run_command': {
@@ -305,13 +329,16 @@ function createEmptyParsed(cid: string, filePath: string): ParsedTranscript {
     estimatedUsd: 0,
     stepCount: 0,
     cacheMissSpikes: 0,
+    cacheMissBreakdown: { modelSwitch: 0, ttlExpired: 0, prefixInvalidated: 0 },
     errorCount: 0,
     models: new Set<string>(),
     lastModel: '',
+    prevPlannerTsMs: 0,
     lastAction: 'Chờ thao tác...',
     pendingInvocations: [],
     spawnedSubagents: new Map<string, SpawnedSubagent>(),
     cliHits: [],
+    toolHits: [],
     ops: [],
   };
 }
@@ -347,10 +374,13 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
     const uCache = Number(d.cache_read_tokens ?? 0) || 0;
     const uOut = Number(d.output_tokens ?? 0) || 0;
     const model = String(d.model ?? '');
+    const prevModel = state.lastModel;
+    const prevTs = state.prevPlannerTsMs;
     if (model) {
       state.models.add(model);
       state.lastModel = model;
     }
+    if (tsMs > 0) state.prevPlannerTsMs = tsMs;
 
     state.uncachedInput += uIn;
     state.cacheRead += uCache;
@@ -359,7 +389,21 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
     state.stepCount += 1;
 
     const isSpike = uIn >= 50_000;
-    if (isSpike) state.cacheMissSpikes += 1;
+    let cacheMissReason: string | undefined;
+    if (isSpike) {
+      state.cacheMissSpikes += 1;
+      if (prevModel && model && prevModel !== model) {
+        state.cacheMissBreakdown.modelSwitch += 1;
+        cacheMissReason = `Đổi model: ${shortModelName(prevModel)} → ${shortModelName(model)}`;
+      } else if (prevTs > 0 && tsMs > 0 && tsMs - prevTs >= 5 * 60_000) {
+        state.cacheMissBreakdown.ttlExpired += 1;
+        const mins = Math.round((tsMs - prevTs) / 60_000);
+        cacheMissReason = `Hết TTL cache (nghỉ ${mins}p)`;
+      } else {
+        state.cacheMissBreakdown.prefixInvalidated += 1;
+        cacheMissReason = 'Vỡ prefix cache (ảnh / context mới)';
+      }
+    }
 
     const toolCalls = Array.isArray(d.tool_calls) ? (d.tool_calls as Array<Record<string, unknown>>) : [];
     if (toolCalls.length === 0) {
@@ -379,6 +423,7 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
         totalTokens: uIn + uCache + uOut,
         isZeroToken: false,
         isCacheMissSpike: isSpike,
+        cacheMissReason,
         isError: false,
       });
     } else {
@@ -404,17 +449,20 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
           });
         }
 
-        let cliTarget: 'cli-audio' | 'cli-qa' | 'cli-master' | null = null;
-        if (name === 'run_command') {
-          const cmd = unquoteArg(args.CommandLine);
-          cliTarget = classifyCliCommand(cmd);
-          if (cliTarget) {
-            state.cliHits.push({
-              nodeId: cliTarget,
-              tsMs: tsMs || state.lastUpdatedMs,
-              label: summary,
-            });
-          }
+        const cmd = name === 'run_command' ? unquoteArg(args.CommandLine) : '';
+        const targetNode = classifyToolNode(name, cmd);
+        if (targetNode === 'cli-audio' || targetNode === 'cli-qa' || targetNode === 'cli-master') {
+          state.cliHits.push({
+            nodeId: targetNode,
+            tsMs: tsMs || state.lastUpdatedMs,
+            label: summary,
+          });
+        } else if (targetNode) {
+          state.toolHits.push({
+            nodeId: targetNode,
+            tsMs: tsMs || state.lastUpdatedMs,
+            label: summary,
+          });
         }
 
         state.ops.push({
@@ -430,8 +478,9 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
           totalTokens: stepIn + stepCache + stepOut,
           isZeroToken: false,
           isCacheMissSpike: idx === 0 && isSpike,
+          cacheMissReason: idx === 0 ? cacheMissReason : undefined,
           isError: false,
-          subNodeHint: cliTarget ?? undefined,
+          subNodeHint: targetNode ?? undefined,
         });
       });
     }
@@ -642,8 +691,12 @@ export function listTelemetrySessions(limit = 30): SessionListItem[] {
 }
 
 const CANONICAL_NODE_DEFS: Array<{ id: string; label: string; subtitle: string; kind: NodeSummary['kind'] }> = [
-  { id: 'user', label: 'User Brief', subtitle: 'Yêu cầu tập mới', kind: 'user' },
+  { id: 'user', label: 'User Brief', subtitle: 'Yêu cầu người dùng', kind: 'user' },
   { id: 'coordinator', label: 'Coordinator', subtitle: 'Nhạc trưởng điều phối', kind: 'coordinator' },
+  { id: 'tool-plan', label: 'Plan ↔ Execute', subtitle: 'Lập kế hoạch & bước', kind: 'tool' },
+  { id: 'tool-files', label: 'Code & Files', subtitle: 'read / edit / write', kind: 'tool' },
+  { id: 'tool-shell', label: 'Terminal & Git', subtitle: 'shell / tsc / git / gh', kind: 'tool' },
+  { id: 'tool-web', label: 'Web Search', subtitle: 'search_web / docs', kind: 'tool' },
   { id: 'channel-analyst', label: 'channel-analyst', subtitle: 'Phân tích kênh mẫu', kind: 'subagent' },
   { id: 'script-architect', label: 'script-architect', subtitle: 'Biên kịch & Cast', kind: 'subagent' },
   { id: 'scene-builder', label: 'scene-builder', subtitle: 'Dựng cảnh 3D / Motion', kind: 'subagent' },
@@ -655,15 +708,50 @@ const CANONICAL_NODE_DEFS: Array<{ id: string; label: string; subtitle: string; 
   { id: 'cli-master', label: 'CLI Render/Master', subtitle: '0-Token · MP4 -14 LUFS', kind: 'cli' },
 ];
 
+const runStateCache = new Map<string, { running: boolean; checkedAt: number }>();
+
+export async function probeAntigravityRunState(cid: string | null): Promise<boolean | null> {
+  if (!cid || !UUID_RE.test(cid)) return null;
+  const cached = runStateCache.get(cid);
+  if (cached && Date.now() - cached.checkedAt < 1500) return cached.running;
+
+  const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const token = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!addr || !token) return null;
+
+  try {
+    const resp = await fetch(`http://${addr}/product.v1.ConversationService/GetConversation`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': token,
+      },
+      body: JSON.stringify({ conversationId: cid }),
+      signal: AbortSignal.timeout(800),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { state?: { runState?: string } };
+    const running = data.state?.runState === 'RUN_STATE_RUNNING';
+    runStateCache.set(cid, { running, checkedAt: Date.now() });
+    return running;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveTargetSessionId(cid: string | null): string | null {
+  if (cid && UUID_RE.test(cid)) return cid;
+  const sessions = listTelemetrySessions(5);
+  return sessions[0]?.id ?? null;
+}
+
 export function buildSessionSnapshot(
   cid: string | null,
-  studioJobs: CliJobRef[] = []
+  studioJobs: CliJobRef[] = [],
+  opts?: { forceRunning?: boolean | null }
 ): TelemetrySnapshot {
-  let targetCid = cid && UUID_RE.test(cid) ? cid : null;
-  if (!targetCid) {
-    const sessions = listTelemetrySessions(5);
-    targetCid = sessions[0]?.id ?? null;
-  }
+  const targetCid = resolveTargetSessionId(cid);
 
   const nodeMap = new Map<string, NodeSummary>();
   for (const def of CANONICAL_NODE_DEFS) {
@@ -673,7 +761,7 @@ export function buildSessionSnapshot(
       subtitle: def.subtitle,
       kind: def.kind,
       status: 'idle',
-      model: def.kind === 'cli' ? '0-Token' : '—',
+      model: def.kind === 'cli' ? '0-Token' : def.kind === 'tool' ? 'Tool' : '—',
       uncachedInput: 0,
       cacheRead: 0,
       outputTokens: 0,
@@ -739,8 +827,8 @@ export function buildSessionSnapshot(
         id: op.id,
         tsMs: op.tsMs,
         tsLabel: op.tsLabel,
-        nodeId: 'coordinator',
-        nodeLabel: 'Coordinator',
+        nodeId: op.subNodeHint ?? 'coordinator',
+        nodeLabel: op.subNodeHint ? (nodeMap.get(op.subNodeHint)?.label ?? 'Coordinator') : 'Coordinator',
         tool: op.tool,
         summary: op.summary,
         model: shortModelName(op.model),
@@ -750,6 +838,7 @@ export function buildSessionSnapshot(
         totalTokens: op.totalTokens,
         isZeroToken: false,
         isCacheMissSpike: op.isCacheMissSpike,
+        cacheMissReason: op.cacheMissReason,
         isError: op.isError,
       });
 
@@ -767,6 +856,16 @@ export function buildSessionSnapshot(
         isZeroToken: false,
         isCacheMissSpike: op.isCacheMissSpike,
       });
+    }
+
+    for (const hit of root.toolHits) {
+      const tNode = nodeMap.get(hit.nodeId)!;
+      tNode.callCount += 1;
+      tNode.status = 'done';
+      if (hit.tsMs >= tNode.lastUpdatedMs) {
+        tNode.lastUpdatedMs = hit.tsMs;
+        tNode.lastAction = hit.label;
+      }
     }
 
     for (const hit of root.cliHits) {
@@ -951,12 +1050,25 @@ export function buildSessionSnapshot(
     });
   }
 
-  const isLive = (latestUpdateMs > 0 && now - latestUpdateMs < 18_000) || anyJobRunning;
+  const isLive =
+    opts?.forceRunning === true ||
+    (opts?.forceRunning !== false && latestUpdateMs > 0 && now - latestUpdateMs < 45_000) ||
+    anyJobRunning;
+
   if (root) {
     const anySubWorking = [...nodeMap.values()].some((n) => n.kind === 'subagent' && n.status === 'working');
     const latestOp = allOps.slice().sort((a, b) => b.tsMs - a.tsMs)[0];
-    if (isLive && (!anySubWorking || now - (root.lastUpdatedMs || root.mtimeMs) < 12_000)) {
+    if (isLive) {
       coordNode.status = latestOp?.isError ? 'warning' : 'working';
+      if (!anySubWorking) {
+        // Highlight the latest tool/CLI node actively being driven by Coordinator
+        const latestToolNode = [...nodeMap.values()]
+          .filter((n) => (n.kind === 'tool' || n.kind === 'cli') && n.lastUpdatedMs > 0)
+          .sort((a, b) => b.lastUpdatedMs - a.lastUpdatedMs)[0];
+        if (latestToolNode && now - latestToolNode.lastUpdatedMs < 60_000) {
+          latestToolNode.status = 'working';
+        }
+      }
     } else if (root.stepCount > 0) {
       coordNode.status = latestOp?.isError ? 'warning' : 'done';
     }
@@ -987,11 +1099,15 @@ export function buildSessionSnapshot(
       to: 'coordinator',
       label: 'Brief',
       kind: 'delegate',
-      active: isLive && coordNode.stepCount <= 1,
+      active: isLive,
       returning: false,
       done: coordNode.stepCount > 0,
       count: userNode.callCount,
     },
+    subEdge('tool-plan', 'Plan / Steps', 'tool'),
+    subEdge('tool-files', 'Code / Files', 'tool'),
+    subEdge('tool-shell', 'Shell / Git', 'tool'),
+    subEdge('tool-web', 'Web Search', 'tool'),
     subEdge('channel-analyst', 'Phân tích mẫu'),
     subEdge('script-architect', 'Kịch bản'),
     subEdge('scene-builder', 'Dựng cảnh'),
@@ -1077,12 +1193,14 @@ export function buildSessionSnapshot(
   }
 
   const activeNode = nodes.find((n) => n.status === 'working' && n.kind === 'subagent')
-    ?? nodes.find((n) => n.status === 'working' && n.kind === 'cli')
+    ?? nodes.find((n) => n.status === 'working' && (n.kind === 'cli' || n.kind === 'tool'))
     ?? nodes.find((n) => n.status === 'working')
     ?? null;
 
   const jobsSig = studioJobs.map((j) => `${j.id}:${j.status}:${j.finishedAt ?? 0}`).join(',');
-  const revision = `${targetCid ?? 'none'}:${latestUpdateMs}:${totalTokens}:${totalSteps}:${jobsSig}:${isLive ? 1 : 0}`;
+  const activeSig = nodes.filter((n) => n.status === 'working' || n.status === 'returning').map((n) => n.id).join('+');
+  const revision = `${targetCid ?? 'none'}:${latestUpdateMs}:${totalTokens}:${totalSteps}:${jobsSig}:${isLive ? 1 : 0}:${activeSig}`;
+  const liveAction = activeNode ? `${activeNode.label}: ${activeNode.lastAction}` : coordNode.lastAction;
 
   return {
     ok: true,
@@ -1091,6 +1209,7 @@ export function buildSessionSnapshot(
     isLive,
     updatedAtMs: latestUpdateMs,
     revision,
+    liveAction,
     totals: {
       uncachedInput: totalUncached,
       cacheRead: totalCache,
@@ -1100,6 +1219,7 @@ export function buildSessionSnapshot(
       estimatedUsd: Number(totalUsd.toFixed(2)),
       stepCount: totalSteps,
       cacheMissSpikes: totalSpikes,
+      cacheMissBreakdown: root?.cacheMissBreakdown ?? { modelSwitch: 0, ttlExpired: 0, prefixInvalidated: 0 },
       errorCount: totalErrors,
       subagentCalls,
     },

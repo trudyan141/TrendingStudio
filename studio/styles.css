@@ -396,14 +396,43 @@ progress#ai-clips-progress::-moz-progress-bar {
 }
 .ag-svg-wrap svg { display: block; inline-size: 100%; block-size: auto; }
 
+/* Live Activity Strip */
+.ag-live-strip {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+  border-radius: var(--radius); border: 1px solid var(--hairline); background: #131720;
+  font-size: 13px; color: var(--muted); overflow: hidden;
+}
+.ag-live-strip strong { font-size: 11px; letter-spacing: 0.05em; flex: none; }
+.ag-live-strip span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag-live-strip-dot { inline-size: 9px; block-size: 9px; border-radius: 50%; background: #64748b; flex: none; }
+.ag-live-strip[data-live="true"] {
+  border-color: rgb(240 148 54 / 0.7); background: rgb(240 148 54 / 0.1); color: #fde68a;
+}
+.ag-live-strip[data-live="true"] strong { color: var(--accent); }
+.ag-live-strip[data-live="true"] .ag-live-strip-dot {
+  background: var(--accent);
+  @media (prefers-reduced-motion: no-preference) {
+    animation: agPulseOpacity 1.4s ease-in-out infinite;
+  }
+}
+.ag-live-strip[data-live="replay"] {
+  border-color: rgb(56 189 248 / 0.7); background: rgb(56 189 248 / 0.1); color: #bae6fd;
+}
+.ag-live-strip[data-live="replay"] strong { color: #38bdf8; }
+.ag-live-strip[data-live="replay"] .ag-live-strip-dot { background: #38bdf8; }
+
 /* SVG Edges */
 .ag-edge { fill: none; stroke-width: 2; stroke-linecap: round; transition: stroke 0.2s, opacity 0.2s; }
-.ag-edge-idle { stroke: #374151; opacity: 0.72; }
-.ag-edge-done { stroke: #22c55e; opacity: 0.72; }
-.ag-edge-active { stroke: #f09436; stroke-width: 2.6; stroke-dasharray: 7 5; }
-.ag-edge-returning { stroke: #38bdf8; stroke-width: 2.6; stroke-dasharray: 7 5; }
+.ag-edge-idle { stroke: #374151; opacity: 0.6; }
+.ag-edge-done { stroke: #22c55e; opacity: 0.76; }
+.ag-edge-active { stroke: #f09436; stroke-width: 2.8; stroke-dasharray: 8 6; }
+.ag-edge-returning { stroke: #38bdf8; stroke-width: 2.8; stroke-dasharray: 8 6; }
+.ag-edge-glow { fill: none; stroke-width: 7; stroke-linecap: round; opacity: 0.28; }
+.ag-edge-glow.active { stroke: #f09436; }
+.ag-edge-glow.returning { stroke: #38bdf8; }
 .ag-kind-qa_loop.ag-edge-idle { stroke-dasharray: 4 4; }
 .ag-kind-cli.ag-edge-idle { stroke-dasharray: 3 4; }
+.ag-kind-tool.ag-edge-done { stroke: #60a5fa; opacity: 0.72; }
 
 .ag-svg-wrap:not(.animations-paused) .ag-edge-active {
   @media (prefers-reduced-motion: no-preference) {
@@ -415,8 +444,8 @@ progress#ai-clips-progress::-moz-progress-bar {
     animation: agDashReverse 1.4s linear infinite;
   }
 }
-.ag-packet.active { fill: #ffd099; }
-.ag-packet.returning { fill: #7dd3fc; }
+.ag-packet.active { fill: #fff3c4; stroke: #f09436; stroke-width: 1.5; }
+.ag-packet.returning { fill: #e0f2fe; stroke: #38bdf8; stroke-width: 1.5; }
 
 /* SVG Nodes */
 .ag-node { cursor: pointer; outline: none; }
@@ -426,9 +455,12 @@ progress#ai-clips-progress::-moz-progress-bar {
 .ag-node.is-selected .ag-node-box { stroke: #38bdf8; stroke-width: 2.4; fill: #1b2432; }
 
 .ag-node-stripe { fill: #475569; }
-.ag-status-working .ag-node-box { stroke: #f09436; fill: #211c17; }
+.ag-kind-tool.ag-status-done .ag-node-box { stroke: #3b82f6; }
+.ag-kind-tool.ag-status-done .ag-node-stripe { fill: #60a5fa; }
+.ag-kind-tool.ag-status-idle .ag-node-stripe { fill: #60a5fa; opacity: 0.45; }
+.ag-status-working .ag-node-box { stroke: #f09436; stroke-width: 2.2; fill: #261d14; }
 .ag-status-working .ag-node-stripe { fill: #f09436; }
-.ag-status-returning .ag-node-box { stroke: #38bdf8; fill: #15212d; }
+.ag-status-returning .ag-node-box { stroke: #38bdf8; stroke-width: 2.2; fill: #142230; }
 .ag-status-returning .ag-node-stripe { fill: #38bdf8; }
 .ag-status-done .ag-node-box { stroke: #22c55e; }
 .ag-status-done .ag-node-stripe { fill: #22c55e; }
@@ -436,11 +468,18 @@ progress#ai-clips-progress::-moz-progress-bar {
 .ag-status-warning .ag-node-stripe { fill: #ef4444; }
 .ag-kind-cli.ag-status-idle .ag-node-stripe { fill: #10b981; opacity: 0.55; }
 
-.ag-node-pulse { fill: none; stroke: #f09436; stroke-width: 2; opacity: 0.45; }
+.ag-node-pulse { fill: none; stroke: #f09436; stroke-width: 2.2; opacity: 0.55; transform-box: fill-box; transform-origin: center; }
 .ag-node-pulse.returning { stroke: #38bdf8; }
+.ag-node-pulse-outer { fill: none; stroke: #f09436; stroke-width: 1.5; opacity: 0.25; transform-box: fill-box; transform-origin: center; }
+.ag-node-pulse-outer.returning { stroke: #38bdf8; }
 .ag-svg-wrap:not(.animations-paused) .ag-node-pulse {
   @media (prefers-reduced-motion: no-preference) {
-    animation: agPulseOpacity 1.8s ease-in-out infinite;
+    animation: agPulseRing 1.6s ease-in-out infinite;
+  }
+}
+.ag-svg-wrap:not(.animations-paused) .ag-node-pulse-outer {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: agPulseScale 1.8s ease-out infinite;
   }
 }
 
@@ -459,7 +498,14 @@ progress#ai-clips-progress::-moz-progress-bar {
 .lg-returning { background: #38bdf8; }
 .lg-done { background: #22c55e; }
 .lg-warn { background: #ef4444; }
+.lg-tool { background: #60a5fa; }
 .lg-cli { background: #10b981; }
+
+.ag-cache-breakdown {
+  font-size: 12px; color: #fca5a5; background: rgb(239 68 68 / 0.1);
+  border: 1px solid rgb(239 68 68 / 0.35); border-radius: var(--radius); padding: 6px 10px;
+}
+.ag-spike-reason { font-size: 11.5px; color: #fca5a5; font-weight: 600; }
 
 /* Right HUD */
 .ag-hud-panel { display: grid; gap: 14px; align-content: start; }
@@ -557,12 +603,20 @@ body.monitor-popout #bridge-state { display: none !important; }
 body.monitor-popout .monitor-tab-body { padding: 14px 18px 24px; }
 
 @keyframes agDashFlow {
-  to { stroke-dashoffset: -24; }
+  to { stroke-dashoffset: -28; }
 }
 @keyframes agDashReverse {
-  to { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 28; }
 }
 @keyframes agPulseOpacity {
   0%, 100% { opacity: 0.35; }
-  50% { opacity: 0.9; }
+  50% { opacity: 0.95; }
+}
+@keyframes agPulseRing {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+@keyframes agPulseScale {
+  0% { opacity: 0.55; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.06); }
 }

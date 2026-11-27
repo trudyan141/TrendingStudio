@@ -379,8 +379,13 @@
                 <h2 id="h-ag-graph" data-i18n="hAgGraph">Luồng phân phối công việc giữa các Agent</h2>
                 <span class="hint" data-i18n="agGraphHint">Bấm vào từng nút để lọc thao tác &amp; token của Agent đó</span>
               </div>
+              <div class="ag-live-strip" id="ag-live-strip" data-live="false">
+                <span class="ag-live-strip-dot" aria-hidden="true"></span>
+                <strong id="ag-live-strip-badge">IDLE</strong>
+                <span id="ag-live-strip-text">Sẵn sàng theo dõi tác vụ</span>
+              </div>
               <div class="ag-svg-wrap">
-                <svg id="ag-svg" viewBox="0 0 928 500" role="img" aria-label="Agent delegation graph"></svg>
+                <svg id="ag-svg" viewBox="0 0 960 590" role="img" aria-label="Agent delegation graph"></svg>
               </div>
               <div class="ag-legend" aria-label="Legend">
                 <span><i class="lg-dot lg-idle"></i><em style="font-style:normal" data-i18n="lgIdle">Chờ việc</em></span>
@@ -388,6 +393,7 @@
                 <span><i class="lg-dot lg-returning"></i><em style="font-style:normal" data-i18n="lgReturning">Trả kết quả</em></span>
                 <span><i class="lg-dot lg-done"></i><em style="font-style:normal" data-i18n="lgDone">Hoàn tất</em></span>
                 <span><i class="lg-dot lg-warn"></i><em style="font-style:normal" data-i18n="lgWarn">Vỡ cache / Lỗi</em></span>
+                <span><i class="lg-dot lg-tool"></i><em style="font-style:normal" data-i18n="lgTool">Code / Shell / Web</em></span>
                 <span><i class="lg-dot lg-cli"></i><em style="font-style:normal" data-i18n="lgCli">CLI 0-Token</em></span>
               </div>
             </section>
