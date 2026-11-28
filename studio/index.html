@@ -408,6 +408,7 @@
                 <button type="button" class="btn" id="save-brief" data-i18n="btnSaveBrief">Lưu brief</button>
                 <button type="button" class="btn" id="copy-prompt" data-i18n="btnCopyPrompt">Sao chép lệnh dán vào chat</button>
               </div>
+              <div id="brief-action-receipt" class="action-receipt" hidden></div>
               <h3 id="h-preview" data-i18n="hPromptPreview">Lệnh sẽ gửi</h3>
               <pre class="prompt-box" id="prompt-preview" role="region" aria-labelledby="h-preview" tabindex="0"></pre>
             </div>
@@ -438,6 +439,7 @@
             </div>
 
             <div id="job-progress-card" class="job-progress-slot" hidden></div>
+            <div id="job-result-card" class="job-result-slot" hidden></div>
 
             <div class="stepper-panel" id="stepper-panel">
               <div class="stepper-head">
@@ -498,8 +500,12 @@
               <div class="ai-shots-list" id="ai-shots-list"></div>
             </section>
 
-            <h3 id="h-log" data-i18n="hLog">Nhật ký chạy lệnh</h3>
-            <pre class="log" id="log" role="region" aria-labelledby="h-log" tabindex="0"><code data-i18n="logEmpty">Chưa chạy lệnh nào.</code></pre>
+            <details class="report-collapse" id="log-collapse">
+              <summary id="h-log" data-i18n="hLog">Nhật ký chạy lệnh (bấm để mở/đóng)</summary>
+              <div class="report-collapse-body">
+                <pre class="log" id="log" role="region" aria-labelledby="h-log" tabindex="0"><code data-i18n="logEmpty">Chưa chạy lệnh nào.</code></pre>
+              </div>
+            </details>
           </section>
         </div>
       </div>

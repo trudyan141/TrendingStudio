@@ -391,10 +391,23 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     inspected: null,
     inspecting: null,
     activeInspectProg: null,
+    stepFeedback: {},
     selectedTopicIdx: 0,
     customTopicText: '',
     lastDnaPrompt: '',
   };
+
+  function getStepFeedback(id) {
+    if (!id) return {};
+    return st.stepFeedback[id] || {};
+  }
+
+  function setStepFeedback(id, stepKey, data) {
+    if (!id) return;
+    if (!st.stepFeedback[id]) st.stepFeedback[id] = {};
+    if (data == null) delete st.stepFeedback[id][stepKey];
+    else st.stepFeedback[id][stepKey] = { ...data, at: Date.now() };
+  }
 
   async function postJson(url, body) {
     const r = await fetch(url, {
@@ -592,11 +605,15 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       st.activeInspectProg?.update({ pct: p.pct, detail: p.message, indeterminate: false });
     });
 
+    const fbTargetId = itemId || st.selectedItemId || '__url__';
+    setStepFeedback(fbTargetId, 'step1', null);
     toast(en ? 'Downloading & extracting transcript + 4x4 grid (0 tokens)…' : 'Đang tải & bóc tách transcript + lưới 4x4 (0 tokens)…');
     try {
       const res = await postJson('/api/trends/inspect', { opId, url, itemId });
       if (!res.ok) {
-        toast(res.error || 'Không bóc tách được video này', 'error');
+        const errMsg = res.error || 'Không bóc tách được video này';
+        setStepFeedback(fbTargetId, 'step1', { status: 'error', message: errMsg });
+        toast(errMsg, 'error');
         return;
       }
       st.selectedItemId = res.item.id;
@@ -607,10 +624,16 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
         gridUrl: res.gridUrl,
         outDirRel: res.outDirRel,
       };
+      setStepFeedback(res.item.id, 'step1', {
+        status: 'ok',
+        message: en ? 'Extraction complete (0 Token)' : 'Bóc tách hoàn tất (0 Token)',
+      });
       await refreshCachedList();
       toast(en ? 'Inspection done (0 tokens)! Ready for DNA analysis.' : 'Đã bóc tách thô xong (0 tokens)! Có thể bấm Phân tích DNA.');
     } catch (err) {
-      toast(`Lỗi bóc tách: ${err.message}`, 'error');
+      const errMsg = `Lỗi bóc tách: ${err.message}`;
+      setStepFeedback(fbTargetId, 'step1', { status: 'error', message: errMsg });
+      toast(errMsg, 'error');
     } finally {
       stopPoll();
       st.inspecting = null;
@@ -885,10 +908,17 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
             defaults: { targetDurationSec: Math.min(90, Math.max(30, item.durationSec || 60)) },
           });
           if (!out.ok) {
-            toast(out.error || 'Không lưu được dạng video mới', 'error');
+            const errMsg = out.error || 'Không lưu được dạng video mới';
+            setStepFeedback(item.id, 'step3', { status: 'error', message: errMsg });
+            renderInspector();
+            toast(errMsg, 'error');
             return;
           }
           dlg.close();
+          setStepFeedback(item.id, 'step3', {
+            status: 'ok',
+            message: `Đã lưu Dạng Video Mới: "${out.format.name}" (Engine: ${out.format.baseEngine}). Các lần quét trend sau sẽ tự gắn nhãn dạng này.`,
+          });
           await onFormatsUpdated?.();
           await refreshCachedList();
           renderInspector();
@@ -1009,6 +1039,43 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       metrics.append(box);
     }
 
+    // Guided Next-Step Banner
+    const fb = getStepFeedback(item.id);
+    const isThisInspecting = Boolean(
+      st.inspecting && (st.inspecting.itemId === item.id || st.inspecting.url === item.url)
+    );
+    const nextBanner = document.createElement('div');
+    nextBanner.className = 'next-step-banner';
+    const nbTitle = document.createElement('strong');
+    const nbSub = document.createElement('span');
+    if (isThisInspecting) {
+      nbTitle.textContent = en ? '⏳ Step 1/3 Running: Extracting video…' : '⏳ Bước 1/3 đang chạy: Đang tải & bóc tách video…';
+      nbSub.textContent = st.inspecting?.detail || '';
+    } else if (fb.step1?.status === 'error' && !insp) {
+      nextBanner.classList.add('is-error');
+      nbTitle.textContent = en ? '❌ Step 1 Failed' : '❌ Bước 1 gặp lỗi — xem chi tiết ở thẻ Bước 1 bên dưới';
+      nbSub.textContent = fb.step1.message;
+    } else if (fb.step2?.status === 'error' && !dna) {
+      nextBanner.classList.add('is-error');
+      nbTitle.textContent = en ? '❌ Step 2 Failed' : '❌ Bước 2 gặp lỗi khi phân tích DNA';
+      nbSub.textContent = fb.step2.message;
+    } else if (dna) {
+      nextBanner.classList.add('is-ready');
+      nbTitle.textContent = en ? '✅ DNA Ready — Next: Step 3 (Create Video or Save Format)' : '✅ Đã giải mã xong DNA · Bước tiếp theo: Tạo video mới hoặc Lưu dạng mới ở Bước 3';
+      nbSub.textContent = en ? 'Pick 1 of 3 original topic ideas below, or type your own topic.' : 'Chọn 1 trong 3 ý tưởng mới bên dưới hoặc tự nhập chủ đề rồi bấm Tạo video mới.';
+    } else if (insp) {
+      nbTitle.textContent = en ? '✅ Step 1/3 Done — Next: Run Step 2 "Analyze DNA (Flash)"' : '✅ Bước 1/3 đã xong · Bước tiếp theo: Bấm "Phân tích DNA (Flash)" ở Bước 2';
+      nbSub.textContent = `${insp.width}×${insp.height} · ${insp.durationSec}s · ${insp.totalShots} cảnh · ${insp.wordCount} từ`;
+    } else if (item.isTopicRadarOnly) {
+      nextBanner.classList.add('is-ready');
+      nbTitle.textContent = en ? '📌 Topic Radar Item — Skip Steps 1–2, Jump to Step 3' : '📌 Chủ đề Radar Nóng — Bỏ qua Bước 1–2, bấm tạo video ngay ở Bước 3';
+      nbSub.textContent = en ? 'This trending topic has no direct video file; go straight to Step 3.' : 'Nguồn này là chủ đề nóng (không có file video), bạn có thể tạo video mới ngay.';
+    } else {
+      nbTitle.textContent = en ? '🔵 Step 1/3 Ready — Click "Run Extract (0 Tok)" below' : '🔵 Chưa bóc tách · Bước tiếp theo: Bấm "Tải & Bóc tách (0 Tok)" ở Bước 1';
+      nbSub.textContent = en ? 'Downloads video locally, extracts 4×4 contact sheet & transcript (0 AI tokens).' : 'Tải video về máy, xuất lưới 4×4 và bóc tách lời thoại bằng 0 token AI.';
+    }
+    nextBanner.append(nbTitle, nbSub);
+
     // AI + Studio + Monetization Card
     const auditBox = document.createElement('div');
     auditBox.className = 'insp-card';
@@ -1036,15 +1103,35 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     auditBox.append(pStudio, pMoney);
 
     // Step 1: 0-Token Inspection
-    const isThisInspecting = Boolean(
-      st.inspecting && (st.inspecting.itemId === item.id || st.inspecting.url === item.url)
-    );
     const step1 = document.createElement('div');
-    step1.className = 'insp-card';
+    const s1Failed = !isThisInspecting && fb.step1?.status === 'error';
+    const s1StateClass = isThisInspecting ? ' is-running' : s1Failed ? ' is-error' : insp ? ' is-done' : (!item.isTopicRadarOnly ? ' is-next' : '');
+    step1.className = `insp-card${s1StateClass}`;
     const s1Head = document.createElement('div');
     s1Head.className = 'insp-step-head';
+    const s1Wrap = document.createElement('div');
+    s1Wrap.className = 'step-title-wrap';
     const s1Title = document.createElement('strong');
     s1Title.textContent = en ? '1. Download & Local Extract (0 Token)' : '1. Tải & Bóc tách thô (0 Token)';
+    const s1Pill = document.createElement('span');
+    if (isThisInspecting) {
+      s1Pill.className = 'step-status-pill is-running';
+      s1Pill.textContent = en ? '⏳ Running' : '⏳ Đang chạy';
+    } else if (s1Failed) {
+      s1Pill.className = 'step-status-pill is-error';
+      s1Pill.textContent = en ? '❌ Error' : '❌ Lỗi';
+    } else if (insp) {
+      s1Pill.className = 'step-status-pill is-done';
+      s1Pill.textContent = en ? '✅ Done' : '✅ Đã xong';
+    } else if (item.isTopicRadarOnly) {
+      s1Pill.className = 'step-status-pill is-locked';
+      s1Pill.textContent = en ? '⏭ Skipped (Topic)' : '⏭ Bỏ qua (Topic)';
+    } else {
+      s1Pill.className = 'step-status-pill is-ready';
+      s1Pill.textContent = en ? '⚪ Not run' : '⚪ Chưa chạy';
+    }
+    s1Wrap.append(s1Title, s1Pill);
+
     const s1Btn = document.createElement('button');
     s1Btn.type = 'button';
     s1Btn.className = `btn btn-sm${insp ? '' : ' primary'}${isThisInspecting ? ' is-loading' : ''}`;
@@ -1056,7 +1143,7 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     s1Btn.disabled = Boolean(item.isTopicRadarOnly) || Boolean(st.inspecting);
     if (isThisInspecting) s1Btn.setAttribute('aria-busy', 'true');
     s1Btn.addEventListener('click', () => inspectUrl(item.url, item.id, s1Btn));
-    s1Head.append(s1Title, s1Btn);
+    s1Head.append(s1Wrap, s1Btn);
     step1.append(s1Head);
 
     st.activeInspectProg = null;
@@ -1072,6 +1159,22 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       step1.append(prog.el);
     }
 
+    if (s1Failed) {
+      const errBox = document.createElement('div');
+      errBox.className = 'step-error-box';
+      const ts = new Date(fb.step1.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const errTitle = document.createElement('strong');
+      errTitle.textContent = en ? `Extraction failed (${ts}):` : `Bóc tách thất bại lúc ${ts}:`;
+      const errMsg = document.createElement('span');
+      errMsg.textContent = fb.step1.message;
+      const errTip = document.createElement('small');
+      errTip.textContent = en
+        ? 'Tip: Try clicking Re-extract once (downloaded video stays cached), or paste a shorter clip link.'
+        : 'Mẹo: Bấm thử lại 1 lần (video đã tải vẫn còn trong cache máy) hoặc chọn video ngắn hơn.';
+      errBox.append(errTitle, errMsg, errTip);
+      step1.append(errBox);
+    }
+
     if (item.isTopicRadarOnly && !insp) {
       const note = document.createElement('p');
       note.className = 'hint';
@@ -1082,37 +1185,123 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     }
 
     if (insp) {
-      const tech = document.createElement('p');
-      tech.className = 'hint';
-      tech.textContent = `${insp.width}x${insp.height} · ${insp.durationSec}s · ${insp.totalShots} cảnh (~${insp.avgShotSec}s/cảnh) · ${insp.wordCount} từ (${insp.wordsPerSec} từ/s)`;
-      step1.append(tech);
+      const kv = document.createElement('div');
+      kv.className = 'report-kv-chips';
+      const analyzedNote = insp.analyzedDurationSec && insp.durationSec > insp.analyzedDurationSec
+        ? ` (soi ${insp.analyzedDurationSec}s đầu)`
+        : '';
+      const chipTexts = [
+        `📐 ${insp.width || '?'}×${insp.height || '?'}`,
+        `⏱ ${insp.durationSec ?? '?'}s${analyzedNote}`,
+        `🎬 ${insp.totalShots ?? '?'} cảnh (~${insp.avgShotSec ?? '?'}s/cảnh)`,
+        `🗣 ${insp.wordCount ?? 0} từ · ${String(insp.language || '?').toUpperCase()}`,
+      ];
+      for (const txt of chipTexts) {
+        const sp = document.createElement('span');
+        sp.className = 'report-kv-chip';
+        sp.textContent = txt;
+        kv.append(sp);
+      }
+      step1.append(kv);
+
+      const det = document.createElement('details');
+      det.className = 'report-collapse';
+      det.open = !dna;
+      const sum = document.createElement('summary');
+      sum.textContent = en
+        ? '📊 Extraction Report (4×4 Grid · Shot Cuts · Transcript)'
+        : '📊 Báo cáo bóc tách chi tiết (Lưới 4×4 · Mốc cắt cảnh · Lời thoại)';
+      const repBody = document.createElement('div');
+      repBody.className = 'report-collapse-body';
+
       if (st.inspected?.gridUrl) {
         const gridImg = document.createElement('img');
         gridImg.className = 'insp-grid-img';
         gridImg.src = `${st.inspected.gridUrl}?t=${Date.now()}`;
         gridImg.alt = '4x4 Contact Sheet';
         gridImg.addEventListener('click', () => openImage(gridImg.src, `${item.title} · 4x4 Grid`));
-        step1.append(gridImg);
+        repBody.append(gridImg);
       }
-      if (insp.fullText) {
-        const det = document.createElement('details');
-        const sum = document.createElement('summary');
-        sum.textContent = en ? 'View Transcript (faster-whisper)' : 'Xem lời thoại bóc tách (faster-whisper)';
-        const pre = document.createElement('pre');
-        pre.className = 'prompt-box';
-        pre.textContent = String(insp.fullText);
-        det.append(sum, pre);
-        step1.append(det);
+
+      const cutsArr = Array.isArray(insp.cutTimestamps) ? insp.cutTimestamps : [];
+      const cutsLine = document.createElement('p');
+      cutsLine.className = 'hint';
+      cutsLine.style.margin = '0';
+      cutsLine.textContent = cutsArr.length > 0
+        ? `Mốc cắt cảnh (${cutsArr.length}): ${cutsArr.slice(0, 14).map((c) => `${c}s`).join(', ')}${cutsArr.length > 14 ? '…' : ''}`
+        : 'Mốc cắt cảnh: 1 cảnh liền mạch (không phát hiện cut lớn).';
+      repBody.append(cutsLine);
+
+      const trPre = document.createElement('pre');
+      trPre.className = 'prompt-box';
+      trPre.textContent = insp.fullText
+        ? String(insp.fullText)
+        : (en ? '(No speech detected / music-only video)' : '(Không phát hiện lời thoại / video nhạc nền hoặc ít thoại)');
+      repBody.append(trPre);
+
+      if (st.inspected?.outDirRel) {
+        const pathP = document.createElement('p');
+        pathP.className = 'hint';
+        pathP.style.margin = '0';
+        pathP.textContent = `📂 Đã lưu tại: ${st.inspected.outDirRel}/inspection.json`;
+        repBody.append(pathP);
+      }
+
+      det.append(sum, repBody);
+      step1.append(det);
+
+      if (!dna) {
+        const next1 = document.createElement('p');
+        next1.className = 'step-next-hint';
+        next1.textContent = en
+          ? '→ Next step: Click "Analyze DNA (Flash)" in Step 2 below.'
+          : '→ Bước tiếp theo: Bấm "Phân tích DNA (Flash)" ở Bước 2 bên dưới.';
+        step1.append(next1);
       }
     }
 
     // Step 2: Antigravity Flash DNA Analysis
     const step2 = document.createElement('div');
-    step2.className = 'insp-card';
+    const s2Status = dna
+      ? 'done'
+      : fb.step2?.status === 'error'
+        ? 'error'
+        : fb.step2?.status === 'pending'
+          ? 'running'
+          : fb.step2?.status === 'prompt' || st.lastDnaPrompt
+            ? 'prompt'
+            : insp
+              ? 'ready'
+              : 'locked';
+    step2.className = `insp-card${s2Status === 'done' ? ' is-done' : s2Status === 'error' ? ' is-error' : s2Status === 'running' ? ' is-running' : s2Status === 'ready' ? ' is-next' : ''}`;
     const s2Head = document.createElement('div');
     s2Head.className = 'insp-step-head';
+    const s2Wrap = document.createElement('div');
+    s2Wrap.className = 'step-title-wrap';
     const s2Title = document.createElement('strong');
     s2Title.textContent = en ? '2. Decode Viral DNA (Flash · Low Token)' : '2. Phân tích DNA bằng Antigravity (Flash)';
+    const s2Pill = document.createElement('span');
+    if (s2Status === 'done') {
+      s2Pill.className = 'step-status-pill is-done';
+      s2Pill.textContent = en ? '✅ DNA Decoded' : '✅ Đã giải mã DNA';
+    } else if (s2Status === 'running') {
+      s2Pill.className = 'step-status-pill is-running';
+      s2Pill.textContent = en ? '⏳ Waiting Antigravity' : '⏳ Chờ Antigravity';
+    } else if (s2Status === 'prompt') {
+      s2Pill.className = 'step-status-pill is-ready';
+      s2Pill.textContent = en ? '📋 Prompt Ready' : '📋 Đã tạo lệnh';
+    } else if (s2Status === 'error') {
+      s2Pill.className = 'step-status-pill is-error';
+      s2Pill.textContent = en ? '❌ Error' : '❌ Lỗi';
+    } else if (s2Status === 'ready') {
+      s2Pill.className = 'step-status-pill is-ready';
+      s2Pill.textContent = en ? '⚪ Ready' : '⚪ Sẵn sàng';
+    } else {
+      s2Pill.className = 'step-status-pill is-locked';
+      s2Pill.textContent = en ? '🔒 Need Step 1' : '🔒 Chờ Bước 1';
+    }
+    s2Wrap.append(s2Title, s2Pill);
+
     const s2Btns = document.createElement('div');
     s2Btns.className = 'insp-btn-row';
     const s2Btn = document.createElement('button');
@@ -1134,19 +1323,40 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
           });
           if (out.ok && out.dna) {
             st.inspected.dna = out.dna;
+            setStepFeedback(item.id, 'step2', { status: 'ok', message: 'Đã nạp DNA từ cache (0 token).' });
             renderInspector();
             toast('Đã nạp DNA từ cache (0 token)!');
             return;
           }
           if (out.ok) {
             if (out.conversationId) onPinnedSession?.(out.conversationId);
+            setStepFeedback(item.id, 'step2', {
+              status: 'pending',
+              conversationId: out.conversationId || null,
+              message: `Đã gửi lệnh phân tích DNA sang Antigravity (Flash). Theo dõi ở Tab Agent Live rồi bấm "Tải lại DNA".`,
+            });
+            renderInspector();
             toast('Đã gửi Antigravity (Flash) phân tích DNA — đang chuyển sang Tab Agent Live!');
             onSwitchTab?.('#tab-monitor');
-          } else {
-            st.lastDnaPrompt = out.promptText || '';
+          } else if (out.promptText) {
+            st.lastDnaPrompt = out.promptText;
+            setStepFeedback(item.id, 'step2', {
+              status: 'prompt',
+              message: out.reason || 'Đã tạo lệnh phân tích DNA (Flash) — sao chép dán vào chat Antigravity rồi bấm "Tải lại DNA".',
+            });
             renderInspector();
-            toast(out.reason || 'Đã tạo prompt phân tích DNA — sao chép dán vào chat Antigravity.', 'error');
+            toast(out.reason || 'Đã tạo prompt phân tích DNA — sao chép dán vào chat Antigravity.');
+          } else {
+            const errMsg = out.error || out.reason || 'Không gửi được yêu cầu phân tích DNA';
+            setStepFeedback(item.id, 'step2', { status: 'error', message: errMsg });
+            renderInspector();
+            toast(errMsg, 'error');
           }
+        } catch (err) {
+          const errMsg = `Lỗi phân tích DNA: ${err.message}`;
+          setStepFeedback(item.id, 'step2', { status: 'error', message: errMsg });
+          renderInspector();
+          toast(errMsg, 'error');
         } finally {
           task.done();
         }
@@ -1158,30 +1368,115 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     reloadDnaBtn.textContent = en ? 'Reload DNA' : 'Tải lại DNA';
     reloadDnaBtn.addEventListener('click', () => withButtonLoading(reloadDnaBtn, en ? 'Reloading…' : 'Đang tải…', () => selectItem(item.id)));
     s2Btns.append(s2Btn, reloadDnaBtn);
-    s2Head.append(s2Title, s2Btns);
+    s2Head.append(s2Wrap, s2Btns);
     step2.append(s2Head);
 
+    if (!dna && fb.step2?.status === 'error') {
+      const eBox = document.createElement('div');
+      eBox.className = 'step-error-box';
+      eBox.textContent = fb.step2.message;
+      step2.append(eBox);
+    } else if (!dna && fb.step2?.status === 'pending') {
+      const rBox = document.createElement('div');
+      rBox.className = 'step-report-box';
+      const msg = document.createElement('span');
+      msg.textContent = `⏳ ${fb.step2.message}${fb.step2.conversationId ? ` (Phiên: ${fb.step2.conversationId.slice(0, 8)})` : ''}`;
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'btn btn-sm';
+      jumpBtn.textContent = en ? 'Open Agent Live →' : 'Xem ở Agent Live →';
+      jumpBtn.addEventListener('click', () => onSwitchTab?.('#tab-monitor'));
+      rBox.append(msg, jumpBtn);
+      step2.append(rBox);
+    }
+
     if (st.lastDnaPrompt && !dna) {
+      const pBox = document.createElement('div');
+      pBox.className = 'step-report-box';
+      if (fb.step2?.message) {
+        const note = document.createElement('span');
+        note.textContent = fb.step2.message;
+        pBox.append(note);
+      }
+      const det = document.createElement('details');
+      det.className = 'report-collapse';
+      det.open = true;
+      const sum = document.createElement('summary');
+      sum.textContent = en ? '📋 Flash Prompt for Antigravity (click to collapse)' : '📋 Lệnh phân tích DNA (bấm để thu gọn/mở)';
+      const dBody = document.createElement('div');
+      dBody.className = 'report-collapse-body';
       const pPre = document.createElement('pre');
       pPre.className = 'prompt-box';
       pPre.textContent = st.lastDnaPrompt;
-      step2.append(pPre);
+      const cpBtn = document.createElement('button');
+      cpBtn.type = 'button';
+      cpBtn.className = 'btn btn-sm';
+      cpBtn.textContent = en ? 'Copy Prompt' : 'Sao chép lệnh này';
+      cpBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(st.lastDnaPrompt);
+          toast('Đã sao chép lệnh phân tích DNA!');
+        } catch {
+          toast('Không tự copy được, hãy chọn khung lệnh trên để copy.', 'error');
+        }
+      });
+      dBody.append(pPre, cpBtn);
+      det.append(sum, dBody);
+      pBox.append(det);
+      step2.append(pBox);
     }
 
     if (dna) {
-      const dnaSummary = document.createElement('div');
-      dnaSummary.className = 'dna-details';
-      dnaSummary.innerHTML = `
-        <p><strong>Hook (3s):</strong> <span class="d-hook"></span></p>
+      const dnaKv = document.createElement('div');
+      dnaKv.className = 'report-kv-chips';
+      const dnaChips = [
+        `🤖 AI Fit: ${dna.aiAndMonetizationAudit?.aiFeasibilityPct ?? item.aiAssessment.aiFeasibility}%`,
+        `🎬 Engine: ${dna.aiAndMonetizationAudit?.recommendedEngine || 'threejs-2d3d'}`,
+        `✂ ${dna.cameraAndPacing?.estimatedShots ?? '?'} cảnh (~${dna.cameraAndPacing?.avgShotSec ?? '?'}s)`,
+        `🎭 ${dna.castAndStaging?.characterCount ?? 0} vai`,
+      ];
+      for (const txt of dnaChips) {
+        const sp = document.createElement('span');
+        sp.className = 'report-kv-chip';
+        sp.textContent = txt;
+        dnaKv.append(sp);
+      }
+      step2.append(dnaKv);
+
+      const hookLine = document.createElement('p');
+      hookLine.style.margin = '0';
+      hookLine.innerHTML = '<strong>Hook (3s):</strong> <span></span>';
+      hookLine.querySelector('span').textContent = dna.coreFormula?.hookPattern || '';
+      step2.append(hookLine);
+
+      const dnaDet = document.createElement('details');
+      dnaDet.className = 'report-collapse';
+      const dnaSum = document.createElement('summary');
+      dnaSum.textContent = en
+        ? '🧬 Full Viral DNA Report (Arc · Beats · Camera · Cast · Monetization)'
+        : '🧬 Báo cáo DNA đầy đủ (Mạch cảm xúc · Nhịp giữ chân · Quay dựng · YPP)';
+      const dnaBody = document.createElement('div');
+      dnaBody.className = 'report-collapse-body dna-details';
+      const beats = (dna.coreFormula?.retentionBeats ?? []).join(' → ');
+      const kws = (dna.matchSignals?.keywords ?? []).join(', ');
+      dnaBody.innerHTML = `
         <p><strong>Mạch cảm xúc:</strong> <span class="d-arc"></span></p>
+        <p><strong>Nhịp giữ chân:</strong> <span class="d-beats"></span></p>
+        <p><strong>Twist / Kết:</strong> <span class="d-twist"></span></p>
         <p><strong>Quay & Nhịp cắt:</strong> <span class="d-cam"></span></p>
         <p><strong>Nhân vật & Đạo cụ:</strong> <span class="d-cast"></span></p>
+        <p><strong>Lưu ý Bật kiếm tiền:</strong> <span class="d-mon"></span></p>
+        <p><strong>Từ khoá nhận diện:</strong> <span class="d-kw"></span></p>
       `;
-      dnaSummary.querySelector('.d-hook').textContent = dna.coreFormula?.hookPattern || '';
-      dnaSummary.querySelector('.d-arc').textContent = dna.coreFormula?.emotionalArc || '';
-      dnaSummary.querySelector('.d-cam').textContent = `${dna.cameraAndPacing?.estimatedShots ?? '?'} cảnh (~${dna.cameraAndPacing?.avgShotSec ?? '?'}s) · ${dna.cameraAndPacing?.cameraStyle || ''}`;
-      dnaSummary.querySelector('.d-cast').textContent = `${dna.castAndStaging?.characterCount ?? 0} vai (${(dna.castAndStaging?.roles ?? []).join(', ')}) · ${(dna.castAndStaging?.keyProps ?? []).join(', ')}`;
-      step2.append(dnaSummary);
+      dnaBody.querySelector('.d-arc').textContent = dna.coreFormula?.emotionalArc || '';
+      dnaBody.querySelector('.d-beats').textContent = beats || '—';
+      dnaBody.querySelector('.d-twist').textContent = dna.coreFormula?.twistOrPayoff || '—';
+      dnaBody.querySelector('.d-cam').textContent = `${dna.cameraAndPacing?.estimatedShots ?? '?'} cảnh (~${dna.cameraAndPacing?.avgShotSec ?? '?'}s) · ${dna.cameraAndPacing?.cameraStyle || ''} · ${dna.cameraAndPacing?.visualLanguage || ''}`;
+      dnaBody.querySelector('.d-cast').textContent = `${dna.castAndStaging?.characterCount ?? 0} vai (${(dna.castAndStaging?.roles ?? []).join(', ')}) · Đạo cụ: ${(dna.castAndStaging?.keyProps ?? []).join(', ')}`;
+      dnaBody.querySelector('.d-mon').textContent = dna.aiAndMonetizationAudit?.monetizationNotes || '';
+      dnaBody.querySelector('.d-kw').textContent = kws || '—';
+      dnaDet.append(dnaSum, dnaBody);
+      step2.append(dnaDet);
 
       const ideas = dna.newTopicIdeas ?? [];
       if (ideas.length > 0) {
@@ -1206,13 +1501,39 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
         });
         step2.append(ideasTitle, ideasList);
       }
+
+      const next2 = document.createElement('p');
+      next2.className = 'step-next-hint';
+      next2.textContent = en
+        ? '→ Next step: Pick a new topic above and click "Create New Video from DNA →" in Step 3.'
+        : '→ Bước tiếp theo: Chọn 1 chủ đề mới bên trên rồi bấm "Tạo video mới từ DNA này →" ở Bước 3.';
+      step2.append(next2);
     }
 
     // Step 2b + Step 3: Save Format & Remix into New Video
     const step3 = document.createElement('div');
-    step3.className = 'insp-card';
+    const s3Fb = fb.step3;
+    const s3Ready = Boolean(dna || item.isTopicRadarOnly);
+    step3.className = `insp-card${s3Fb?.status === 'ok' ? ' is-done' : s3Fb?.status === 'error' ? ' is-error' : s3Ready ? ' is-next' : ''}`;
+    const s3Head = document.createElement('div');
+    s3Head.className = 'insp-step-head';
+    const s3Wrap = document.createElement('div');
+    s3Wrap.className = 'step-title-wrap';
     const s3Title = document.createElement('strong');
     s3Title.textContent = en ? '3. Save Format or Create New Video' : '3. Lưu Dạng Mới hoặc Tạo Video Mới';
+    const s3Pill = document.createElement('span');
+    if (s3Fb?.status === 'ok') {
+      s3Pill.className = 'step-status-pill is-done';
+      s3Pill.textContent = en ? '✅ Done' : '✅ Đã thực hiện';
+    } else if (s3Fb?.status === 'error') {
+      s3Pill.className = 'step-status-pill is-error';
+      s3Pill.textContent = en ? '❌ Error' : '❌ Lỗi';
+    } else {
+      s3Pill.className = 'step-status-pill is-ready';
+      s3Pill.textContent = en ? '⚪ Ready' : '⚪ Sẵn sàng';
+    }
+    s3Wrap.append(s3Title, s3Pill);
+    s3Head.append(s3Wrap);
 
     const customTopic = document.createElement('input');
     customTopic.type = 'text';
@@ -1248,10 +1569,22 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
           });
           if (out.ok) {
             if (out.conversationId) onPinnedSession?.(out.conversationId);
+            setStepFeedback(item.id, 'step3', {
+              status: 'ok',
+              conversationId: out.conversationId || null,
+              message: `Đã gửi lệnh code Engine mới sang Antigravity${out.conversationId ? ` (Phiên: ${out.conversationId.slice(0, 8)})` : ''}.`,
+            });
+            renderInspector();
             toast(en ? 'Sent new Engine task to Antigravity — opening Agent Live!' : 'Đã giao Antigravity code thêm Engine mới — đang mở Tab Agent Live!');
             onSwitchTab?.('#tab-monitor');
           } else {
             try { await navigator.clipboard.writeText(out.promptText || customPrompt); } catch {}
+            setStepFeedback(item.id, 'step3', {
+              status: 'error',
+              detail: out.promptText || customPrompt,
+              message: out.reason || 'Chưa kết nối cầu nối Antigravity — đã sao chép lệnh code Engine mới vào clipboard.',
+            });
+            renderInspector();
             toast(out.reason || 'Đã sao chép lệnh code Engine mới để dán vào chat Antigravity.', 'error');
           }
         } finally {
@@ -1268,6 +1601,10 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       const pickedIdea = dna?.newTopicIdeas?.[st.selectedTopicIdx];
       const topic = st.customTopicText.trim() || pickedIdea?.title || (item.isTopicRadarOnly ? item.title : '');
       const targetEngine = pickedIdea?.targetEngine || dna?.aiAndMonetizationAudit?.recommendedEngine || item.aiAssessment.matchedFormatEngine || 'threejs-2d3d';
+      setStepFeedback(item.id, 'step3', {
+        status: 'ok',
+        message: `Đã nạp DNA & chủ đề "${topic || item.title}" sang Tab Tạo tập mới (${targetEngine}).`,
+      });
       onUseDnaForEpisode?.({
         item,
         dna: dna || null,
@@ -1279,9 +1616,40 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     });
 
     btnRow.append(saveFmtBtn, codeEngineBtn, createBtn);
-    step3.append(s3Title, customTopic, btnRow);
+    step3.append(s3Head, customTopic, btnRow);
 
-    body.append(head, metrics, auditBox, step1, step2, step3);
+    if (s3Fb) {
+      const s3Box = document.createElement('div');
+      s3Box.className = s3Fb.status === 'error' ? 'step-error-box' : 'step-report-box';
+      const s3Msg = document.createElement('span');
+      s3Msg.textContent = s3Fb.message;
+      s3Box.append(s3Msg);
+      if (s3Fb.conversationId) {
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'btn btn-sm';
+        jumpBtn.textContent = en ? 'Open Agent Live →' : 'Xem ở Agent Live →';
+        jumpBtn.addEventListener('click', () => onSwitchTab?.('#tab-monitor'));
+        s3Box.append(jumpBtn);
+      }
+      if (s3Fb.detail) {
+        const det = document.createElement('details');
+        det.className = 'report-collapse';
+        const sum = document.createElement('summary');
+        sum.textContent = en ? 'View generated prompt' : 'Xem lệnh đã tạo';
+        const dBody = document.createElement('div');
+        dBody.className = 'report-collapse-body';
+        const pre = document.createElement('pre');
+        pre.className = 'prompt-box';
+        pre.textContent = s3Fb.detail;
+        dBody.append(pre);
+        det.append(sum, dBody);
+        s3Box.append(det);
+      }
+      step3.append(s3Box);
+    }
+
+    body.append(head, metrics, nextBanner, auditBox, step1, step2, step3);
     wireHintPopovers(body);
   }
 

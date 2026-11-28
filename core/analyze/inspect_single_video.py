@@ -15,6 +15,8 @@ os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
 
 from faster_whisper import WhisperModel
 
+MAX_ANALYZE_SEC = 120.0
+
 
 def _emit_progress(pct: int, msg: str) -> None:
     """Emit structured stage progress on stderr while keeping stdout pure JSON."""
@@ -39,9 +41,20 @@ def _find_yt_dlp() -> str:
     return str(local_bin) if local_bin.exists() else "yt-dlp"
 
 
-def _detect_cuts(ffmpeg: str, video_path: Path, threshold: float = 0.26) -> list[float]:
+def _detect_cuts(ffmpeg: str, video_path: Path, max_sec: float = MAX_ANALYZE_SEC, threshold: float = 0.26) -> list[float]:
     proc = subprocess.run(
-        [ffmpeg, "-i", str(video_path), "-vf", f"select='gt(scene,{threshold})',showinfo", "-f", "null", "-"],
+        [
+            ffmpeg,
+            "-t",
+            f"{max_sec:.2f}",
+            "-i",
+            str(video_path),
+            "-vf",
+            f"fps=4,scale=240:-1,select='gt(scene,{threshold})',showinfo",
+            "-f",
+            "null",
+            "-",
+        ],
         capture_output=True,
         text=True,
     )
@@ -56,13 +69,15 @@ def _detect_cuts(ffmpeg: str, video_path: Path, threshold: float = 0.26) -> list
     return cuts
 
 
-def _extract_grid_4x4(ffmpeg: str, video_path: Path, out_jpg: Path, duration_sec: float) -> None:
+def _extract_grid_4x4(ffmpeg: str, video_path: Path, out_jpg: Path, analyze_sec: float) -> None:
     out_jpg.parent.mkdir(parents=True, exist_ok=True)
-    fps_val = max(0.05, 16.0 / max(duration_sec, 1.0))
+    fps_val = max(0.05, 16.0 / max(analyze_sec, 1.0))
     subprocess.run(
         [
             ffmpeg,
             "-y",
+            "-t",
+            f"{max(analyze_sec, 1.0):.2f}",
             "-i",
             str(video_path),
             "-vf",
@@ -79,9 +94,9 @@ def _extract_grid_4x4(ffmpeg: str, video_path: Path, out_jpg: Path, duration_sec
     )
 
 
-def _decode_audio(ffmpeg: str, video_path: Path) -> np.ndarray:
+def _decode_audio(ffmpeg: str, video_path: Path, max_sec: float = MAX_ANALYZE_SEC) -> np.ndarray:
     raw = subprocess.check_output(
-        [ffmpeg, "-v", "quiet", "-i", str(video_path), "-ar", "16000", "-ac", "1", "-f", "f32le", "-"],
+        [ffmpeg, "-v", "quiet", "-t", f"{max_sec:.2f}", "-i", str(video_path), "-vn", "-ar", "16000", "-ac", "1", "-f", "f32le", "-"],
     )
     return np.frombuffer(raw, dtype=np.float32)
 
@@ -116,7 +131,7 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
             "--no-warnings",
             "--no-playlist",
             "-f",
-            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[ext=mp4]/best",
+            "bestvideo[height<=480][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=720][vcodec^=avc]+bestaudio/best[height<=720][ext=mp4]/best[ext=mp4]/best",
             "--merge-output-format",
             "mp4",
             "--ffmpeg-location",
@@ -139,20 +154,21 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
     probe = json.loads(probe_raw)
     v_stream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "video"), {})
     duration_sec = round(float(probe.get("format", {}).get("duration") or v_stream.get("duration") or meta.get("duration") or 0), 2)
+    analyze_sec = min(duration_sec if duration_sec > 0 else MAX_ANALYZE_SEC, MAX_ANALYZE_SEC)
     width = int(v_stream.get("width") or 0)
     height = int(v_stream.get("height") or 0)
 
     # 4. Shot cuts & single 4x4 contact sheet (ultra-low vision token footprint)
     _emit_progress(62, "Bước 3/5: Đang đếm cú cắt cảnh & xuất lưới 4x4 (ffmpeg)…")
-    cuts = _detect_cuts(ffmpeg, video_path)
+    cuts = _detect_cuts(ffmpeg, video_path, max_sec=analyze_sec)
     total_shots = len(cuts) + 1
-    avg_shot_sec = round(duration_sec / max(total_shots, 1), 2)
+    avg_shot_sec = round(analyze_sec / max(total_shots, 1), 2)
     grid_path = out_dir / "frames_4x4.jpg"
-    _extract_grid_4x4(ffmpeg, video_path, grid_path, duration_sec)
+    _extract_grid_4x4(ffmpeg, video_path, grid_path, analyze_sec)
 
     # 5. Transcribe locally with faster-whisper
     _emit_progress(80, "Bước 4/5: Đang bóc tách lời thoại (faster-whisper)…")
-    audio_arr = _decode_audio(ffmpeg, video_path)
+    audio_arr = _decode_audio(ffmpeg, video_path, max_sec=analyze_sec)
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
     segments_iter, info = model.transcribe(audio_arr, word_timestamps=False)
     segments = []
@@ -167,7 +183,7 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
         segments.append({"start": round(seg.start, 2), "end": round(seg.end, 2), "text": txt})
 
     full_text = " ".join(full_parts).strip()
-    wps = round(word_count / max(duration_sec, 1.0), 2)
+    wps = round(word_count / max(analyze_sec, 1.0), 2)
 
     payload = {
         "url": url,
@@ -185,6 +201,7 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
         "width": width,
         "height": height,
         "durationSec": duration_sec,
+        "analyzedDurationSec": round(analyze_sec, 2),
         "totalShots": total_shots,
         "avgShotSec": avg_shot_sec,
         "cutTimestamps": cuts,

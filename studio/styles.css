@@ -981,3 +981,83 @@ body.monitor-popout .monitor-tab-body { padding: 14px 18px 24px; }
     animation: none !important;
   }
 }
+
+/* Guided Next-Step Banner, Status Pills, Collapsible Reports & Receipts */
+.next-step-banner {
+  display: grid; gap: 3px; padding: 11px 13px;
+  border-radius: var(--radius); border: 1px solid var(--hairline);
+  border-inline-start: 4px solid var(--accent); background: rgb(240 148 54 / 0.1);
+  font-size: 13.5px;
+}
+.next-step-banner strong { color: #ffd099; }
+.next-step-banner span { color: var(--text); font-size: 13px; }
+.next-step-banner.is-ready { border-inline-start-color: var(--ok); background: rgb(34 197 94 / 0.1); }
+.next-step-banner.is-ready strong { color: #86efac; }
+.next-step-banner.is-error { border-inline-start-color: var(--bad); background: rgb(239 68 68 / 0.12); }
+.next-step-banner.is-error strong { color: #fca5a5; }
+
+.insp-card.is-done { border-color: rgb(34 197 94 / 0.45); background: rgb(34 197 94 / 0.05); }
+.insp-card.is-next { border-color: rgb(240 148 54 / 0.65); box-shadow: inset 3px 0 0 var(--accent); }
+.insp-card.is-running { border-color: rgb(240 148 54 / 0.85); }
+.insp-card.is-error { border-color: rgb(239 68 68 / 0.65); background: rgb(239 68 68 / 0.06); }
+
+.step-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-inline-size: 0; }
+.step-status-pill {
+  font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--hairline); background: var(--control); color: var(--muted); white-space: nowrap;
+}
+.step-status-pill.is-done { color: #86efac; border-color: rgb(34 197 94 / 0.55); background: rgb(34 197 94 / 0.12); }
+.step-status-pill.is-running { color: #ffd099; border-color: var(--accent); background: rgb(240 148 54 / 0.16); }
+.step-status-pill.is-error { color: #fca5a5; border-color: rgb(239 68 68 / 0.6); background: rgb(239 68 68 / 0.14); }
+.step-status-pill.is-ready { color: #7dd3fc; border-color: rgb(56 189 248 / 0.5); background: rgb(56 189 248 / 0.1); }
+.step-status-pill.is-locked { color: var(--muted); opacity: 0.78; }
+
+.step-error-box {
+  padding: 9px 11px; border-radius: var(--radius);
+  border: 1px solid rgb(239 68 68 / 0.55); background: rgb(239 68 68 / 0.12);
+  color: #fecaca; font-size: 13px; display: grid; gap: 4px;
+}
+.step-report-box {
+  padding: 9px 11px; border-radius: var(--radius);
+  border: 1px solid rgb(56 189 248 / 0.45); background: rgb(56 189 248 / 0.08);
+  color: #e0f2fe; font-size: 13px; display: grid; gap: 6px;
+}
+.step-next-hint {
+  margin: 0; font-size: 12.5px; color: #86efac; font-weight: 600;
+}
+
+.report-kv-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.report-kv-chip {
+  font-size: 12px; padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--hairline); background: var(--panel); color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-collapse {
+  border: 1px solid var(--hairline); border-radius: var(--radius); background: #0f131a;
+  overflow: hidden;
+}
+.report-collapse summary {
+  cursor: pointer; list-style: none; padding: 8px 12px;
+  font-size: 13px; font-weight: 600; color: #cbd5e1;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: rgb(255 255 255 / 0.02); user-select: none;
+}
+.report-collapse summary::-webkit-details-marker { display: none; }
+.report-collapse summary::after {
+  content: "▸ Mở"; font-size: 11.5px; color: var(--muted); font-weight: 600; flex: none;
+}
+.report-collapse[open] summary { border-block-end: 1px solid var(--hairline); color: var(--text); }
+.report-collapse[open] summary::after { content: "▾ Thu gọn"; color: var(--accent); }
+.report-collapse-body { padding: 10px 12px; display: grid; gap: 8px; font-size: 13px; }
+
+.action-receipt, .job-result-slot { margin-block: 10px; }
+.action-receipt-card, .job-result-card {
+  display: grid; gap: 8px; padding: 11px 13px;
+  border-radius: var(--radius); border: 1px solid rgb(34 197 94 / 0.48);
+  background: rgb(34 197 94 / 0.07); font-size: 13.5px;
+}
+.action-receipt-card.is-error, .job-result-card.is-error {
+  border-color: rgb(239 68 68 / 0.6); background: rgb(239 68 68 / 0.1);
+}
+.receipt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

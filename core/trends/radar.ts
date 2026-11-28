@@ -272,8 +272,9 @@ export async function inspectTrendUrl(params: {
       if (settled) return;
       settled = true;
       child.kill('SIGTERM');
-      rejectProc(new Error('Bóc tách video quá thời gian chờ (120s).'));
-    }, 120_000);
+      const tail = errLines.slice(-2).join(' ').trim();
+      rejectProc(new Error(`Bóc tách video quá thời gian chờ (180s).${tail ? ` Chi tiết: ${tail}` : ''}`));
+    }, 180_000);
 
     child.stderr?.on('data', (chunk: Buffer) => {
       errBuf += chunk.toString('utf8');

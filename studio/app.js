@@ -1056,8 +1056,23 @@ function setupForm() {
     if (!brief) return;
     withButtonLoading($('#save-brief'), 'Đang lưu…', async () => {
       const r = await post('/api/brief', brief);
-      if (r.ok) toast(`Đã lưu ${r.briefPath}`);
-      else toast('Không lưu được brief', 'error');
+      if (r.ok) {
+        toast(`Đã lưu ${r.briefPath}`);
+        setBriefReceipt({
+          status: 'ok',
+          title: '✅ Đã lưu Brief thành công',
+          detail: `File: ${r.briefPath} · Tập: ${brief.episodeId}`,
+          nextStep: 'Bước tiếp theo: Bấm "Gửi thẳng sang Antigravity" hoặc "Sao chép lệnh" để AI bắt đầu sản xuất.',
+        });
+      } else {
+        toast('Không lưu được brief', 'error');
+        setBriefReceipt({
+          status: 'error',
+          title: '❌ Lưu Brief thất bại',
+          detail: r.error || 'Không ghi được workspace/STUDIO_BRIEF.json',
+          nextStep: 'Kiểm tra lại mã tập hoặc thử lưu lại.',
+        });
+      }
     });
   });
 
@@ -1068,6 +1083,12 @@ function setupForm() {
       const r = await post('/api/brief', brief);
       const ok = await copyText(r.promptText ?? localPrompt(brief));
       toast(ok ? 'Đã lưu brief và sao chép lệnh, dán vào chat Antigravity.' : 'Đã lưu brief. Trình duyệt chặn sao chép, hãy chọn lệnh ở khung bên phải.', ok ? 'ok' : 'error');
+      setBriefReceipt({
+        status: ok ? 'ok' : 'error',
+        title: ok ? '✅ Đã lưu Brief & sao chép lệnh' : '⚠ Đã lưu Brief (chưa copy được)',
+        detail: `File: ${r.briefPath || 'workspace/STUDIO_BRIEF.json'}`,
+        nextStep: ok ? 'Dán lệnh vừa sao chép vào chat Antigravity để bắt đầu.' : 'Bôi đen ô "Lệnh sẽ gửi" bên dưới để copy thủ công.',
+      });
     });
   });
 
@@ -1080,10 +1101,23 @@ function setupForm() {
         const r = await post('/api/antigravity/start', brief);
         if (r.ok) {
           if (r.conversationId) state.telemetry?.pinSession(r.conversationId);
+          setBriefReceipt({
+            status: 'ok',
+            title: '✅ Đã gửi sang Antigravity',
+            detail: `Phiên: ${r.conversationId ? r.conversationId.slice(0, 12) : 'Đã khởi tạo'}`,
+            nextStep: 'Chuyển sang Tab "Agent & Token Live" để theo dõi tiến độ từng Subagent.',
+            openMonitor: true,
+          });
           selectTab($('#tab-monitor'));
           toast(`Đã mở cuộc trò chuyện mới trong Antigravity${r.conversationId ? ` (${r.conversationId.slice(0, 8)})` : ''} — đang theo dõi trực tiếp.`);
         } else {
           const ok = await copyText(r.promptText);
+          setBriefReceipt({
+            status: 'error',
+            title: '⚠ Chưa gọi được cầu nối Antigravity',
+            detail: `${r.reason ?? 'Đang chạy ngoài IDE.'}${ok ? ' (Đã tự sao chép lệnh vào clipboard)' : ''}`,
+            nextStep: ok ? 'Mở chat Antigravity và dán (Cmd+V) lệnh vừa sao chép.' : 'Sao chép lệnh trong khung bên dưới.',
+          });
           toast(`${r.reason ?? 'Chưa gửi được.'}${ok ? ' Lệnh đã được sao chép.' : ''}`, 'error');
         }
       } finally {
@@ -1091,6 +1125,48 @@ function setupForm() {
       }
     });
   });
+}
+
+function setBriefReceipt({ status = 'ok', title, detail, nextStep, openMonitor = false }) {
+  const box = $('#brief-action-receipt');
+  if (!box) return;
+  box.hidden = false;
+  box.replaceChildren();
+  const card = document.createElement('div');
+  card.className = `action-receipt-card${status === 'error' ? ' is-error' : ''}`;
+  const head = document.createElement('div');
+  head.className = 'receipt-head';
+  const strong = document.createElement('strong');
+  strong.textContent = title;
+  const ts = document.createElement('span');
+  ts.className = 'hint';
+  ts.style.margin = '0';
+  ts.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  head.append(strong, ts);
+  card.append(head);
+
+  if (detail) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.style.margin = '0';
+    p.textContent = detail;
+    card.append(p);
+  }
+  if (nextStep) {
+    const np = document.createElement('p');
+    np.className = 'step-next-hint';
+    np.textContent = `👉 ${nextStep}`;
+    card.append(np);
+  }
+  if (openMonitor) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm';
+    btn.textContent = 'Mở Tab Agent & Token Live →';
+    btn.addEventListener('click', () => selectTab($('#tab-monitor')));
+    card.append(btn);
+  }
+  box.append(card);
 }
 
 /* ---------- Tab 3: Guided 5-Step Stepper & Render ---------- */
@@ -1672,15 +1748,83 @@ function renderStage() {
 let activeJobSlotProg = null;
 let activeJobTask = null;
 
+function renderJobResultCard({ ok, episodeId, label, elapsedSec, output, exitCode }) {
+  const box = $('#job-result-card');
+  if (!box) return;
+  box.hidden = false;
+  box.replaceChildren();
+
+  const card = document.createElement('div');
+  card.className = `job-result-card${ok ? '' : ' is-error'}`;
+
+  const head = document.createElement('div');
+  head.className = 'receipt-head';
+  const strong = document.createElement('strong');
+  strong.textContent = ok
+    ? `✅ Hoàn tất: ${label} (${elapsedSec}s)`
+    : `❌ Lỗi khi chạy: ${label} (mã ${exitCode ?? '?'}, ${elapsedSec}s)`;
+  const badge = document.createElement('span');
+  badge.className = `badge${ok ? ' ok' : ' bad'}`;
+  badge.textContent = ok ? 'Thành công' : 'Thất bại';
+  head.append(strong, badge);
+  card.append(head);
+
+  const lines = String(output || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const summaryLines = lines.slice(-4).join('\n');
+  if (summaryLines) {
+    const det = document.createElement('details');
+    det.className = 'report-collapse';
+    if (!ok) det.open = true;
+    const sum = document.createElement('summary');
+    sum.textContent = ok ? '📄 Xem kết quả tóm tắt đầu ra' : '⚠ Xem chi tiết dòng lỗi';
+    const body = document.createElement('div');
+    body.className = 'report-collapse-body';
+    const pre = document.createElement('pre');
+    pre.className = 'prompt-box';
+    pre.textContent = summaryLines;
+    body.append(pre);
+    det.append(sum, body);
+    card.append(det);
+  }
+
+  const ep = state.overview?.episodes?.find((x) => x.id === episodeId);
+  const nextStep = ep ? buildStepperSteps(ep).find((s) => s.isNext) : null;
+  const nextP = document.createElement('p');
+  nextP.className = 'step-next-hint';
+  if (ok && nextStep) {
+    nextP.textContent = `👉 Bước tiếp theo: Bấm "${nextStep.btnLabel}" (${nextStep.title})`;
+  } else if (ok && ep?.hasFinalMp4) {
+    nextP.textContent = '👉 Đã hoàn tất xuất bản final.mp4! Bạn có thể xem lại video hoặc mở thư mục.';
+  } else if (!ok) {
+    nextP.style.color = '#fca5a5';
+    nextP.textContent = '👉 Kiểm tra chi tiết lỗi bên trên hoặc mở "Nhật ký chạy lệnh" bên dưới trước khi chạy lại.';
+  }
+  if (nextP.textContent) card.append(nextP);
+
+  box.append(card);
+}
+
 async function runAction(episodeId, action, label, extra = {}) {
+  const jobStartTime = Date.now();
   const task = startGlobalTask({ title: `Đang chạy: ${label}`, detail: episodeId, indeterminate: true });
   activeJobTask?.done();
   activeJobTask = task;
+
+  const resultBox = $('#job-result-card');
+  if (resultBox) { resultBox.hidden = true; resultBox.replaceChildren(); }
 
   const r = await post('/api/run', { episodeId, action, ...extra });
   if (!r.ok) {
     task.fail();
     activeJobTask = null;
+    renderJobResultCard({
+      ok: false,
+      episodeId,
+      label,
+      elapsedSec: 0,
+      output: r.error ?? 'Không chạy được lệnh',
+      exitCode: 1,
+    });
     toast(r.error ?? 'Không chạy được lệnh', 'error');
     return;
   }
@@ -1739,9 +1883,19 @@ async function runAction(episodeId, action, label, extra = {}) {
       task.done();
       activeJobTask = null;
       document.querySelectorAll('#stepper-panel button, #ai-workbench button').forEach((b) => b.classList.remove('is-loading'));
+      const logDet = $('#log-collapse');
+      if (logDet && j.status !== 'done') logDet.open = true;
       toast(j.status === 'done' ? `Xong: ${label}` : `Lỗi khi chạy: ${label} (mã ${j.exitCode})`, j.status === 'done' ? 'ok' : 'error');
       await loadOverview();
       renderEpisodes();
+      renderJobResultCard({
+        ok: j.status === 'done',
+        episodeId,
+        label,
+        elapsedSec: Math.max(1, Math.round((Date.now() - jobStartTime) / 1000)),
+        output: j.output,
+        exitCode: j.exitCode,
+      });
       state.telemetry?.refreshNow();
     }
   }, 1000);
