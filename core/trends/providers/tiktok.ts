@@ -74,6 +74,7 @@ export async function scanTikTokTrends(opts: {
             title,
             url: handle ? `https://www.tiktok.com/@${handle}/video/${id}` : `https://www.tiktok.com/@tiktok/video/${id}`,
             thumbnail: String(v.cover || v.origin_cover || ''),
+            previewVideoUrl: String(v.play || v.wmplay || ''),
             author,
             publishedAt: created > 0 ? new Date(created * 1000).toISOString() : '',
             durationSec: Number(v.duration ?? 30) || 30,

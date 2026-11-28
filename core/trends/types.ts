@@ -45,6 +45,7 @@ export interface RawTrendItem {
   description?: string;
   url: string;
   thumbnail: string;
+  previewVideoUrl?: string;
   author: string;
   authorUrl?: string;
   channelId?: string;
@@ -108,6 +109,7 @@ export interface TrendVideoItem {
   description?: string;
   url: string;
   thumbnail: string;
+  previewVideoUrl?: string;
   author: string;
   authorUrl?: string;
   channelMedianViews?: number;

@@ -1173,16 +1173,20 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       return w;
     };
 
-    // 1. Local MP4 (if Step 1 already downloaded source.mp4)
-    if (localVideoUrl) {
-      sumLabel.textContent = en ? '▶ Inline Preview (Local MP4)' : '▶ Xem trước video tại chỗ (MP4 đã tải)';
-      const wrap = makeFrameWrap(item.platform === 'tiktok' || item.durationSec <= 65);
+    // 1. Local MP4 (if Step 1 already downloaded source.mp4) OR direct MP4 stream (e.g. TikWM play URL)
+    const directVideoSrc = localVideoUrl || item.previewVideoUrl || '';
+    if (directVideoSrc) {
+      sumLabel.textContent = localVideoUrl
+        ? (en ? '▶ Inline Preview (Local MP4)' : '▶ Xem trước video tại chỗ (MP4 đã tải)')
+        : (en ? '▶ Inline Video Preview' : '▶ Xem trước video tại chỗ');
+      const wrap = makeFrameWrap(item.platform === 'tiktok' || (item.durationSec > 0 && item.durationSec <= 65));
       const vid = document.createElement('video');
       vid.controls = true;
       vid.playsInline = true;
       vid.preload = 'metadata';
+      vid.setAttribute('referrerpolicy', 'no-referrer');
       if (item.thumbnail) vid.poster = item.thumbnail;
-      vid.src = localVideoUrl;
+      vid.src = directVideoSrc;
       wrap.append(vid);
       pBody.append(wrap);
       det.append(sum, pBody);
@@ -1229,27 +1233,42 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       return det;
     }
 
-    // 4. TikTok official v2 embed
-    const ttMatch =
-      /tiktok\.com\/[^/]+\/video\/(\d+)/i.exec(item.url || '') ||
-      (item.platform === 'tiktok' ? /^tt_(\d+)$/.exec(item.id || '') : null);
-    if (ttMatch) {
-      const ttId = ttMatch[1];
-      const wrap = makeFrameWrap(true);
-      const iframe = document.createElement('iframe');
-      iframe.src = `https://www.tiktok.com/embed/v2/${encodeURIComponent(ttId)}`;
-      iframe.title = item.title;
-      iframe.loading = 'lazy';
-      iframe.allow = 'encrypted-media; fullscreen';
-      iframe.allowFullscreen = true;
-      wrap.append(iframe);
-      pBody.append(wrap);
+    // 4. TikTok without direct MP4 URL (TikTok's /embed/v2 iframe renders blank white on localhost)
+    if (item.platform === 'tiktok') {
+      sumLabel.textContent = en ? '▶ TikTok Preview' : '▶ Xem trước TikTok';
+      const card = document.createElement('div');
+      card.className = 'insp-preview-fallback';
+      if (item.thumbnail) {
+        const img = document.createElement('img');
+        img.src = item.thumbnail;
+        img.alt = '';
+        img.referrerPolicy = 'no-referrer';
+        card.append(img);
+      }
+      const meta = document.createElement('div');
+      meta.className = 'insp-preview-fallback-meta';
+      const note = document.createElement('span');
+      note.textContent = en
+        ? 'Click "Scan Trends" to refresh direct MP4 stream, or run Step 1 to download & play locally.'
+        : 'Bấm "Quét Trend" để nạp link phát MP4 trực tiếp, hoặc bấm Bước 1 "Tải & Bóc tách" để phát ngay tại đây.';
+      const openLink = document.createElement('a');
+      openLink.href = item.url;
+      openLink.target = '_blank';
+      openLink.rel = 'noopener noreferrer';
+      openLink.className = 'btn btn-sm';
+      openLink.style.justifySelf = 'start';
+      openLink.textContent = en ? 'Open on TikTok ↗' : 'Mở trên TikTok ↗';
+      meta.append(note, openLink);
+      card.append(meta);
+      pBody.append(card);
       det.append(sum, pBody);
       return det;
     }
 
-    // 5. Graceful preview card for Topic Radar / non-embeddable platforms
-    sumLabel.textContent = en ? '🖼 Quick Preview' : '🖼 Xem nhanh nội dung';
+    // 5. Rich Topic / Summary Preview Card (shows actual topic content & context so user can decide!)
+    sumLabel.textContent = item.isTopicRadarOnly
+      ? (en ? '📰 Topic Details (Read before creating)' : '📰 Nội dung chủ đề nóng (Đọc nhanh để quyết định)')
+      : (en ? '🖼 Quick Preview' : '🖼 Xem nhanh nội dung');
     const card = document.createElement('div');
     card.className = 'insp-preview-fallback';
     if (item.thumbnail) {
@@ -1261,20 +1280,26 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     }
     const meta = document.createElement('div');
     meta.className = 'insp-preview-fallback-meta';
+    const topicTitle = document.createElement('strong');
+    topicTitle.style.color = 'var(--text)';
+    topicTitle.style.fontSize = '13px';
+    topicTitle.textContent = item.title;
     const desc = document.createElement('span');
-    desc.textContent = item.description
-      ? item.description.slice(0, 140)
-      : item.isTopicRadarOnly
-        ? (en ? 'Topic Radar trend (no video file — turn directly into an original AI script).' : 'Chủ đề nóng dạng chữ (không phải file video — có thể chuyển thẳng thành kịch bản AI).')
-        : (en ? 'This platform blocks direct embed — run Step 1 to download & play locally.' : 'Nền tảng này không hỗ trợ nhúng trực tiếp — chạy Bước 1 để tải về phát tại chỗ.');
+    const cleanDesc = (item.description || '').trim();
+    const tagsTxt = item.hashtags?.length ? item.hashtags.map((h) => `#${h}`).join(' ') : '';
+    desc.textContent = cleanDesc
+      ? cleanDesc.slice(0, 420)
+      : en
+        ? `Category: ${item.category} · Source: ${item.author}${tagsTxt ? ` · ${tagsTxt}` : ''} · Heat: ${fmtCompact(item.metrics.views)}`
+        : `Chuyên mục: ${item.category} · Nguồn: ${item.author}${tagsTxt ? ` · ${tagsTxt}` : ''} · Độ nóng: ${fmtCompact(item.metrics.views)} lượt tìm/tương tác`;
     const openLink = document.createElement('a');
     openLink.href = item.url;
     openLink.target = '_blank';
     openLink.rel = 'noopener noreferrer';
     openLink.className = 'btn btn-sm';
     openLink.style.justifySelf = 'start';
-    openLink.textContent = en ? 'Open Source ↗' : 'Mở nguồn gốc ↗';
-    meta.append(desc, openLink);
+    openLink.textContent = en ? 'Read Full Source ↗' : 'Đọc bài gốc ↗';
+    meta.append(topicTitle, desc, openLink);
     card.append(meta);
     pBody.append(card);
     det.append(sum, pBody);
@@ -1991,8 +2016,61 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       });
     });
 
-    btnRow.append(saveFmtBtn, codeEngineBtn, createBtn);
-    step3.append(s3Head, customTopic, btnRow);
+    // Smart 1-Button Auto-Routing:
+    // - If Studio already supports this format -> 1 Primary button "Tạo video mới bằng <Format> →"
+    // - If Studio does NOT have this format yet -> 1 Primary button "✨ Giao Antigravity code Engine mới"
+    // - Secondary options tucked cleanly inside a collapsible "Tuỳ chọn nâng cao" so user is never confused!
+    const studioSupports =
+      Boolean(item.aiAssessment.studioReady) ||
+      Boolean(dna?.aiAndMonetizationAudit?.studioReady) ||
+      Boolean(item.isTopicRadarOnly);
+    const matchedLabel =
+      (en ? item.aiAssessment.matchedFormatNameEn || item.aiAssessment.matchedFormatName : item.aiAssessment.matchedFormatName) ||
+      (dna?.aiAndMonetizationAudit?.recommendedEngine === 'hyperframes-remotion'
+        ? (en ? 'Motion Graphics & Data' : 'Đồ họa chuyển động & Số liệu')
+        : dna?.aiAndMonetizationAudit?.recommendedEngine === 'ai-video'
+          ? (en ? 'AI Cinema Video' : 'Video AI điện ảnh')
+          : (en ? '2D-in-3D Animation' : 'Hoạt hình 2D trong cảnh 3D'));
+
+    const routeHint = document.createElement('p');
+    routeHint.className = 'hint';
+    routeHint.style.margin = '0';
+    if (studioSupports) {
+      routeHint.textContent = en
+        ? `✅ Studio already supports this style (${matchedLabel}) — click below to create your new video.`
+        : `✅ TrendingStudio đã hỗ trợ dạng này (${matchedLabel}) — bấm nút bên dưới để qua bước tạo video mới ngay.`;
+      createBtn.className = 'btn btn-sm primary';
+      createBtn.textContent = en ? `Create New Video (${matchedLabel}) →` : `Tạo video mới (${matchedLabel}) →`;
+      codeEngineBtn.className = 'btn btn-sm';
+      btnRow.append(createBtn);
+    } else {
+      routeHint.textContent = en
+        ? '✨ This video uses a NEW style not yet in TrendingStudio — let Antigravity code a new Engine/Template first.'
+        : '✨ Dạng video này chưa có sẵn trong TrendingStudio — bấm nút bên dưới để Antigravity tự code thêm Engine mới vào Studio.';
+      codeEngineBtn.className = 'btn btn-sm primary';
+      codeEngineBtn.textContent = en ? '✨ Build New Engine with Antigravity →' : '✨ Giao Antigravity code Engine mới →';
+      createBtn.className = 'btn btn-sm';
+      createBtn.textContent = en ? 'Or force-create with existing Studio →' : 'Hoặc vẫn tạo bằng dạng có sẵn →';
+      btnRow.append(codeEngineBtn);
+    }
+
+    const advDet = document.createElement('details');
+    advDet.className = 'report-collapse';
+    const advSum = document.createElement('summary');
+    advSum.textContent = en ? 'Advanced options (Save preset / Alternate action)' : 'Tuỳ chọn nâng cao (Lưu mẫu dùng lại / Chế độ khác)';
+    const advBody = document.createElement('div');
+    advBody.className = 'report-collapse-body';
+    const advRow = document.createElement('div');
+    advRow.className = 'insp-btn-row';
+    if (studioSupports) {
+      advRow.append(saveFmtBtn, codeEngineBtn);
+    } else {
+      advRow.append(createBtn, saveFmtBtn);
+    }
+    advBody.append(advRow);
+    advDet.append(advSum, advBody);
+
+    step3.append(s3Head, routeHint, customTopic, btnRow, advDet);
 
     if (s3Fb) {
       const s3Box = document.createElement('div');

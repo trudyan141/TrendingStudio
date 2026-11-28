@@ -486,6 +486,7 @@ export function scoreRawItem(
     description: raw.description,
     url: raw.url,
     thumbnail: raw.thumbnail,
+    previewVideoUrl: raw.previewVideoUrl,
     author: raw.author,
     authorUrl: raw.authorUrl,
     channelMedianViews: raw.channelMedianViews,
