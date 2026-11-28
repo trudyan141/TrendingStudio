@@ -718,6 +718,14 @@ body.monitor-popout .monitor-tab-body { padding: 14px 18px 24px; }
 }
 #inspector-body { display: grid; gap: 12px; }
 .insp-head h2 { margin: 0 0 4px; font-size: 16px; line-height: 1.35; }
+.insp-translated-title {
+  margin: 0 0 4px; font-size: 13.5px; line-height: 1.4; color: #93c5fd; font-weight: 600;
+}
+.insp-translated-box {
+  background: rgb(56 189 248 / 0.08); border: 1px solid rgb(56 189 248 / 0.25);
+  border-radius: 6px; padding: 8px 10px; display: grid; gap: 3px; color: #e2e8f0;
+}
+.insp-translated-box small { color: #7dd3fc; font-size: 11px; font-weight: 700; }
 .insp-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .insp-preview-collapse { background: var(--control); border: 1px solid var(--hairline); border-radius: var(--radius); overflow: hidden; }
 .insp-preview-collapse > summary {

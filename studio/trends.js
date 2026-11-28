@@ -402,10 +402,34 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     inspecting: null,
     activeInspectProg: null,
     stepFeedback: {},
+    translations: {},
     selectedTopicIdx: 0,
     customTopicText: '',
     lastDnaPrompt: '',
   };
+
+  async function ensureItemTranslation(item) {
+    if (!item) return;
+    const lang = getUiLang() === 'en' ? 'en' : 'vi';
+    const key = `${lang}:${item.id}`;
+    if (st.translations[key]) return;
+    st.translations[key] = { loading: true, targetLang: lang };
+    try {
+      const res = await postJson('/api/trends/translate', {
+        title: item.title || '',
+        description: item.description || '',
+        targetLang: lang,
+      });
+      if (res.ok) {
+        st.translations[key] = res;
+        if (st.selectedItemId === item.id) renderInspector();
+      } else {
+        delete st.translations[key];
+      }
+    } catch {
+      delete st.translations[key];
+    }
+  }
 
   function getStepFeedback(id) {
     if (!id) return {};
@@ -1089,6 +1113,8 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       st.inspected = null;
     }
     renderInspector();
+    const pickedItem = (st.scanResult?.items ?? []).find((x) => x.id === itemId);
+    if (pickedItem) ensureItemTranslation(pickedItem);
   }
 
   function openSaveFormatDialog(item, dna) {
@@ -1280,10 +1306,37 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     }
     const meta = document.createElement('div');
     meta.className = 'insp-preview-fallback-meta';
+    const trKey = `${en ? 'en' : 'vi'}:${item.id}`;
+    const trData = st.translations[trKey];
+
+    if (trData?.loading) {
+      const ld = document.createElement('span');
+      ld.style.color = '#7dd3fc';
+      ld.textContent = en ? '🌐 Translating to English…' : '🌐 Đang dịch sang Tiếng Việt…';
+      meta.append(ld);
+    } else if (trData && (!trData.titleSameLang || !trData.descriptionSameLang)) {
+      const trBox = document.createElement('div');
+      trBox.className = 'insp-translated-box';
+      const lbl = document.createElement('small');
+      lbl.textContent = en ? `🌐 Translated to English (from ${trData.srcLang || 'auto'})` : `🌐 Bản dịch Tiếng Việt (từ ${trData.srcLang || 'gốc'})`;
+      const trT = document.createElement('strong');
+      trT.style.fontSize = '13px';
+      trT.textContent = trData.title || item.title;
+      trBox.append(lbl, trT);
+      if (trData.description && !trData.descriptionSameLang) {
+        const trD = document.createElement('span');
+        trD.textContent = trData.description.slice(0, 420);
+        trBox.append(trD);
+      }
+      meta.append(trBox);
+    }
+
     const topicTitle = document.createElement('strong');
-    topicTitle.style.color = 'var(--text)';
-    topicTitle.style.fontSize = '13px';
-    topicTitle.textContent = item.title;
+    topicTitle.style.color = trData && !trData.titleSameLang ? 'var(--muted)' : 'var(--text)';
+    topicTitle.style.fontSize = trData && !trData.titleSameLang ? '12px' : '13px';
+    topicTitle.textContent = trData && !trData.titleSameLang
+      ? `${en ? 'Original:' : 'Gốc:'} ${item.title}`
+      : item.title;
     const desc = document.createElement('span');
     const cleanDesc = (item.description || '').trim();
     const tagsTxt = item.hashtags?.length ? item.hashtags.map((h) => `#${h}`).join(' ') : '';
@@ -1324,17 +1377,28 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     const dna = st.inspected?.dna;
 
     // Header
+    const trKey = `${en ? 'en' : 'vi'}:${item.id}`;
+    const trData = st.translations[trKey];
+    if (!trData) ensureItemTranslation(item);
+
     const head = document.createElement('div');
     head.className = 'insp-head';
     const h2 = document.createElement('h2');
     h2.textContent = item.title;
+    head.append(h2);
+    if (trData && !trData.loading && !trData.titleSameLang && trData.title && trData.title !== item.title) {
+      const trTitle = document.createElement('p');
+      trTitle.className = 'insp-translated-title';
+      trTitle.textContent = `🌐 ${trData.title}`;
+      head.append(trTitle);
+    }
     const srcLink = document.createElement('a');
     srcLink.href = item.url;
     srcLink.target = '_blank';
     srcLink.rel = 'noopener noreferrer';
     srcLink.className = 'hint';
     srcLink.textContent = `${platformLabel(item.platform)} · ${item.author} ↗`;
-    head.append(h2, srcLink);
+    head.append(srcLink);
 
     // Metrics Grid (with accessible toggletips)
     const guides = getTrendMetricGuides();
@@ -2281,6 +2345,8 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     renderTable();
     renderPagination();
     renderInspector();
+    const pickedItem = (st.scanResult?.items ?? []).find((x) => x.id === itemId);
+    if (pickedItem) ensureItemTranslation(pickedItem);
   });
 
   bootTrends().catch(() => {});

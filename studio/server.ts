@@ -68,6 +68,59 @@ const OUTPUT_DIR = resolve(ROOT, 'workspace/output');
 const TRENDS_DIR = resolve(ROOT, 'workspace/trends');
 const BGM_DIR = resolve(ROOT, 'workspace/assets/bgm');
 const BRIEF_PATH = resolve(ROOT, 'workspace/STUDIO_BRIEF.json');
+const TRANSLATION_CACHE_PATH = resolve(TRENDS_DIR, 'translation_cache.json');
+
+function detectSourceLang(text: string): string {
+  if (/[\u3040-\u30ff]/.test(text)) return 'ja';
+  if (/[\uac00-\ud7af]/.test(text)) return 'ko';
+  if (/[\u4e00-\u9fff]/.test(text)) return 'zh-CN';
+  if (/[\u1000-\u109f]/.test(text)) return 'my';
+  if (/[\u0e00-\u0e7f]/.test(text)) return 'th';
+  if (/[\u0600-\u06ff]/.test(text)) return 'ar';
+  if (/[\u0400-\u04ff]/.test(text)) return 'ru';
+  if (/[ăâđêôơưàáạảãằắặẳẵầấậẩẫèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/i.test(text)) return 'vi';
+  return 'en';
+}
+
+function readTranslationCache(): Record<string, string> {
+  if (!existsSync(TRANSLATION_CACHE_PATH)) return {};
+  try {
+    return JSON.parse(readFileSync(TRANSLATION_CACHE_PATH, 'utf8')) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+async function translateTextCached(rawText: string, targetLang: 'vi' | 'en'): Promise<{ translated: string; srcLang: string; sameLang: boolean }> {
+  const text = rawText.trim().slice(0, 480);
+  if (!text) return { translated: '', srcLang: targetLang, sameLang: true };
+  const srcLang = detectSourceLang(text);
+  if (srcLang === targetLang) return { translated: text, srcLang, sameLang: true };
+
+  const cacheKey = `${targetLang}:${srcLang}:${text}`;
+  const cache = readTranslationCache();
+  if (cache[cacheKey]) {
+    return { translated: cache[cacheKey], srcLang, sameLang: false };
+  }
+
+  try {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(`${srcLang}|${targetLang}`)}`;
+    const r = await fetch(url, { signal: AbortSignal.timeout(5500) });
+    if (r.ok) {
+      const j = (await r.json()) as { responseData?: { translatedText?: string }; responseStatus?: number };
+      const out = String(j.responseData?.translatedText ?? '').trim();
+      if (out && !/MYMEMORY WARNING/i.test(out)) {
+        mkdirSync(TRENDS_DIR, { recursive: true });
+        cache[cacheKey] = out;
+        writeFileSync(TRANSLATION_CACHE_PATH, JSON.stringify(cache, null, 2));
+        return { translated: out, srcLang, sameLang: false };
+      }
+    }
+  } catch {
+    // graceful fallback to original text
+  }
+  return { translated: text, srcLang, sameLang: true };
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -1031,6 +1084,26 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
   if (method === 'GET' && inspectedMatch) {
     const id = sanitizeItemId(inspectedMatch[1]);
     return sendJson(res, 200, { ok: true, ...readInspectedData(id) });
+  }
+
+  if (method === 'POST' && path === '/api/trends/translate') {
+    const body = await readBody(req);
+    const targetLang = body.targetLang === 'en' ? 'en' : 'vi';
+    const title = String(body.title ?? '');
+    const description = String(body.description ?? '');
+    const [tRes, dRes] = await Promise.all([
+      translateTextCached(title, targetLang),
+      description ? translateTextCached(description, targetLang) : Promise.resolve({ translated: '', srcLang: targetLang, sameLang: true }),
+    ]);
+    return sendJson(res, 200, {
+      ok: true,
+      targetLang,
+      srcLang: tRes.srcLang,
+      title: tRes.translated,
+      titleSameLang: tRes.sameLang,
+      description: dRes.translated,
+      descriptionSameLang: dRes.sameLang,
+    });
   }
 
   if (method === 'POST' && path === '/api/trends/vision-audit') {
