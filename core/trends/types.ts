@@ -25,16 +25,26 @@ export type MonetizationVerdict = 'safe' | 'caution' | 'risky';
 
 export type EngineId = 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video';
 
-export type VisualClass = 'human_talking_head' | 'human_on_camera' | 'faceless_2d_graphic' | 'faceless_visual';
+export type VisualClass =
+  | 'human_talking_head'
+  | 'human_on_camera'
+  | 'ai_3d_pixar'
+  | 'anime_donghua'
+  | 'faceless_2d_graphic'
+  | 'faceless_visual';
 
 export interface VisualThumbnailSignals {
   visualClass: VisualClass;
+  clipLabel?: string;
+  clipConfidence?: number;
+  source?: 'clip_onnx' | 'flash_vision' | 'yunet';
   faceCount: number;
   maxFaceAreaPct: number;
   totalFaceAreaPct: number;
   maxFaceConf: number;
   flatRatioPct: number;
   top3ColorPct: number;
+  verifiedAt?: string;
 }
 
 export interface RawTrendItem {

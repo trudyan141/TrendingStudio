@@ -2136,6 +2136,41 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       inspectUrl(u);
     });
 
+    const visionAuditBtn = $('#trend-vision-audit-btn');
+    if (visionAuditBtn) {
+      attachActionTooltip(
+        visionAuditBtn,
+        '👁️ Duyệt chuẩn 16 clip bằng AI Vision (Tuỳ chọn · Mặc định TẮT)',
+        [
+          'Mặc định khi Quét Trend đã dùng Local CLIP ONNX (0 token) phân loại Người thật vs 3D Pixar/AI vs Anime vs 2D.',
+          'Chỉ bấm nút này khi bạn muốn AI Vision (Flash) nhìn lại 16 clip đang hiển thị qua 1 ảnh lưới 4×4 (~1.8K tokens/lần).',
+          'Tự động bỏ qua các clip đã kiểm định trong vision_cache.json nên không bao giờ đốt token 2 lần.',
+        ]
+      );
+      visionAuditBtn.addEventListener('click', () => {
+        const visibleIds = (st.scanResult?.items ?? []).filter((x) => !x.isTopicRadarOnly && x.thumbnail).slice(0, 16).map((x) => x.id);
+        if (visibleIds.length === 0) { toast('Chưa có video nào có thumbnail để duyệt.', 'error'); return; }
+        withButtonLoading(visionAuditBtn, 'Đang ghép lưới 4×4…', async () => {
+          const task = startGlobalTask({ title: 'Đang ghép lưới 4×4 kiểm định AI Vision', detail: `${visibleIds.length} clip`, indeterminate: true });
+          try {
+            const out = await postJson('/api/trends/vision-audit', { itemIds: visibleIds });
+            if (out.sentToAntigravity) {
+              if (out.conversationId) onPinnedSession?.(out.conversationId);
+              toast(`Đã gửi lưới ${out.manifest?.length ?? 0} clip mới sang Flash Vision (~${out.estTokens} tokens, bỏ qua ${out.skippedCached} clip đã cache)!`);
+              onSwitchTab?.('#tab-monitor');
+            } else if (out.promptText) {
+              try { await navigator.clipboard.writeText(out.promptText); } catch {}
+              toast(out.reason || 'Đã sao chép lệnh duyệt lưới 4×4 vào clipboard.');
+            } else {
+              toast(out.error || 'Tất cả clip đã nằm trong vision_cache.json (0 token)!', out.ok ? 'info' : 'error');
+            }
+          } finally {
+            task.done();
+          }
+        });
+      });
+    }
+
     let qTimer = null;
     $('#trend-q')?.addEventListener('input', (e) => {
       st.filter.query = e.target.value.trim();

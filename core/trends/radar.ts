@@ -21,9 +21,27 @@ const TRENDS_DIR = resolve(process.cwd(), 'workspace/trends');
 const SCANS_DIR = resolve(TRENDS_DIR, 'scans');
 const INSPECTED_DIR = resolve(TRENDS_DIR, 'inspected');
 const DNA_CACHE_DIR = resolve(TRENDS_DIR, 'dna_cache');
+const VISION_GRIDS_DIR = resolve(TRENDS_DIR, 'vision_grids');
+const VISION_CACHE_PATH = resolve(TRENDS_DIR, 'vision_cache.json');
 const LATEST_SCAN_PATH = resolve(SCANS_DIR, 'latest.json');
 const SETTINGS_PATH = resolve(TRENDS_DIR, 'settings.json');
 const CACHE_TTL_MS = 30 * 60 * 1000;
+
+export function readVisionCache(): Record<string, VisualThumbnailSignals> {
+  if (!existsSync(VISION_CACHE_PATH)) return {};
+  try {
+    return JSON.parse(readFileSync(VISION_CACHE_PATH, 'utf8')) as Record<string, VisualThumbnailSignals>;
+  } catch {
+    return {};
+  }
+}
+
+export function saveVisionCache(patch: Record<string, VisualThumbnailSignals>): Record<string, VisualThumbnailSignals> {
+  ensureTrendDirs();
+  const next = { ...readVisionCache(), ...patch };
+  writeFileSync(VISION_CACHE_PATH, JSON.stringify(next, null, 2));
+  return next;
+}
 
 interface CachedScanFile {
   scannedAt: string;
@@ -126,13 +144,19 @@ function scoreAndFormatScan(
   fromCache: boolean,
   filter: TrendScanFilter
 ): TrendScanResult {
-  // Always re-read all formats dynamically so newly created formats immediately re-tag cached items!
+  // Always re-read all formats + persistent vision_cache.json so cached CLIP/Flash labels apply immediately!
   const allFormats = listAllFormats();
+  const visionCache = readVisionCache();
   const scored: TrendVideoItem[] = rawItems.map((raw) => {
     const safe = sanitizeItemId(raw.id);
     const hasLocalInspection = existsSync(resolve(INSPECTED_DIR, safe, 'inspection.json'));
     const cachedDna = readCachedDna(safe);
-    return scoreRawItem(raw, allFormats, {
+    const cachedVis = visionCache[raw.id];
+    const enrichedRaw =
+      cachedVis && (cachedVis.source === 'flash_vision' || !raw.visualSignals || raw.visualSignals.source === 'yunet')
+        ? { ...raw, visualSignals: cachedVis }
+        : raw;
+    return scoreRawItem(enrichedRaw, allFormats, {
       hasLocalInspection,
       hasCachedDna: Boolean(cachedDna),
       cachedDna,
@@ -167,18 +191,28 @@ function scoreAndFormatScan(
 }
 
 async function classifyThumbnailsBatch(items: RawTrendItem[]): Promise<Record<string, VisualThumbnailSignals>> {
-  const targets = items
-    .filter((it) => !it.isTopicRadarOnly && Boolean(it.thumbnail) && !it.visualSignals)
-    .map((it) => ({ id: it.id, thumbnail: it.thumbnail }));
-  if (targets.length === 0) return {};
+  const visionCache = readVisionCache();
+  const hits: Record<string, VisualThumbnailSignals> = {};
+  const targets: Array<{ id: string; thumbnail: string }> = [];
+
+  for (const it of items) {
+    if (it.isTopicRadarOnly || !it.thumbnail) continue;
+    const cached = visionCache[it.id];
+    if (cached && (cached.source === 'flash_vision' || cached.source === 'clip_onnx')) {
+      hits[it.id] = cached;
+      continue;
+    }
+    targets.push({ id: it.id, thumbnail: it.thumbnail });
+  }
+  if (targets.length === 0) return hits;
 
   const pyBin = existsSync(resolve(process.cwd(), '.venv/bin/python'))
     ? resolve(process.cwd(), '.venv/bin/python')
     : 'python3';
   const scriptPath = resolve(process.cwd(), 'core/trends/visual_classifier.py');
-  if (!existsSync(scriptPath)) return {};
+  if (!existsSync(scriptPath)) return hits;
 
-  return new Promise((resolveOut) => {
+  const fresh = await new Promise<Record<string, VisualThumbnailSignals>>((resolveOut) => {
     const child = spawn(pyBin, [scriptPath], { cwd: process.cwd() });
     let stdout = '';
     let settled = false;
@@ -187,7 +221,7 @@ async function classifyThumbnailsBatch(items: RawTrendItem[]): Promise<Record<st
       settled = true;
       child.kill('SIGTERM');
       resolveOut({});
-    }, 15_000);
+    }, 35_000);
 
     child.stdout?.on('data', (chunk: Buffer) => {
       stdout += chunk.toString('utf8');
@@ -219,6 +253,100 @@ async function classifyThumbnailsBatch(items: RawTrendItem[]): Promise<Record<st
       // ignore stdin errors
     }
   });
+
+  if (Object.keys(fresh).length > 0) {
+    const now = new Date().toISOString();
+    const stamped: Record<string, VisualThumbnailSignals> = {};
+    for (const [k, v] of Object.entries(fresh)) {
+      stamped[k] = { ...v, verifiedAt: now };
+    }
+    saveVisionCache(stamped);
+    return { ...hits, ...stamped };
+  }
+  return hits;
+}
+
+export async function prepareFlashVisionAuditGrid(itemIds: string[]): Promise<{
+  ok: boolean;
+  skippedCached: number;
+  gridRelPath?: string;
+  gridUrl?: string;
+  manifest?: Array<{ slot: number; id: string; title: string }>;
+  promptText?: string;
+  estTokens?: number;
+  error?: string;
+}> {
+  ensureTrendDirs();
+  mkdirSync(VISION_GRIDS_DIR, { recursive: true });
+  const cached = readCachedScan();
+  if (!cached) return { ok: false, skippedCached: 0, error: 'Chưa có dữ liệu quét trend.' };
+
+  const visionCache = readVisionCache();
+  const byId = new Map(cached.rawItems.map((x) => [x.id, x]));
+  const picked: RawTrendItem[] = [];
+  let skippedCached = 0;
+
+  for (const id of itemIds) {
+    const it = byId.get(id);
+    if (!it || it.isTopicRadarOnly || !it.thumbnail) continue;
+    if (visionCache[id]?.source === 'flash_vision') {
+      skippedCached += 1;
+      continue;
+    }
+    picked.push(it);
+    if (picked.length >= 16) break;
+  }
+
+  if (picked.length === 0) {
+    return {
+      ok: true,
+      skippedCached,
+      error: skippedCached > 0 ? `Tất cả ${skippedCached} clip đã được Flash Vision kiểm định trong cache (0 token).` : 'Không có video nào có thumbnail để kiểm định.',
+    };
+  }
+
+  const pyBin = existsSync(resolve(process.cwd(), '.venv/bin/python'))
+    ? resolve(process.cwd(), '.venv/bin/python')
+    : 'python3';
+  const scriptPath = resolve(process.cwd(), 'core/trends/visual_classifier.py');
+  const gridName = `grid_${Date.now()}.jpg`;
+  const gridAbs = resolve(VISION_GRIDS_DIR, gridName);
+  const gridRel = `workspace/trends/vision_grids/${gridName}`;
+
+  const gridOut = await new Promise<{ ok?: boolean; manifest?: Array<{ slot: number; id: string; title: string }>; error?: string }>((resolveOut) => {
+    const child = spawn(pyBin, [scriptPath, '--make-grid', gridAbs], { cwd: process.cwd() });
+    let stdout = '';
+    child.stdout?.on('data', (c: Buffer) => { stdout += c.toString('utf8'); });
+    child.on('close', () => {
+      try { resolveOut(JSON.parse(stdout.trim() || '{}')); } catch { resolveOut({ ok: false, error: 'Grid parse error' }); }
+    });
+    child.on('error', (e) => resolveOut({ ok: false, error: e.message }));
+    child.stdin?.write(JSON.stringify({ items: picked.map((p) => ({ id: p.id, title: p.title, thumbnail: p.thumbnail })) }));
+    child.stdin?.end();
+  });
+
+  if (!gridOut.ok || !gridOut.manifest?.length) {
+    return { ok: false, skippedCached, error: gridOut.error || 'Không tạo được ảnh lưới 4x4.' };
+  }
+
+  const manifestLines = gridOut.manifest.map((m) => `#${m.slot}: ${m.id} — "${m.title}"`).join('\n');
+  const promptText = [
+    `Đọc ảnh lưới 4x4 tại ${gridRel} (dùng model Flash để tiết kiệm token).`,
+    `Mỗi ô được đánh số #1..#${gridOut.manifest.length} ứng với các video sau:`,
+    manifestLines,
+    `Với mỗi ô, hãy phân loại visualClass vào ĐÚNG 1 trong 5 nhãn: "human_talking_head" (người thật quay), "ai_3d_pixar" (nhân vật 3D Pixar / phim AI), "anime_donghua" (anime 2D / hoạt hình 3D / game PV), "faceless_2d_graphic" (hoạt hình 2D người que / đồ họa số liệu), "faceless_visual" (cảnh quay/3D không mặt người cận cảnh).`,
+    `Merge kết quả trực tiếp vào file workspace/trends/vision_cache.json theo dạng { "<id>": { "visualClass": "...", "source": "flash_vision", "faceCount": 0, "maxFaceAreaPct": 0, "totalFaceAreaPct": 0, "maxFaceConf": 0, "flatRatioPct": 0, "top3ColorPct": 0, "verifiedAt": "<ISO>" } } rồi báo ngắn gọn đã cập nhật bao nhiêu clip.`,
+  ].join('\n');
+
+  return {
+    ok: true,
+    skippedCached,
+    gridRelPath: gridRel,
+    gridUrl: `/media/trends/vision_grids/${encodeURIComponent(gridName)}`,
+    manifest: gridOut.manifest,
+    promptText,
+    estTokens: 1032 + 300 + picked.length * 35,
+  };
 }
 
 export async function scanTrends(opts: {

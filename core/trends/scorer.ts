@@ -223,21 +223,32 @@ export function assessAiAndStudio(
 
   if (vis && !raw.isTopicRadarOnly) {
     const cvSawFace = vis.visualClass === 'human_talking_head' || vis.visualClass === 'human_on_camera';
-    if (cvSawFace && isCgiOrAnime) {
+    const srcTag =
+      vis.source === 'flash_vision'
+        ? '✓ Flash Vision'
+        : vis.source === 'clip_onnx'
+          ? `🧠 CLIP ONNX (0-tok${vis.clipConfidence ? ` · ${Math.round(vis.clipConfidence)}%` : ''})`
+          : '👁️ CV';
+
+    if (vis.visualClass === 'ai_3d_pixar') {
+      aiScore += 44;
+      visualTag = 'cgi_anime_ai';
+      aiReasons.unshift(
+        `${srcTag}: Phim AI / Hoạt hình 3D Pixar (nhân vật 3D CGI, KHÔNG phải người thật quay)`
+      );
+    } else if (vis.visualClass === 'anime_donghua' || (cvSawFace && isCgiOrAnime)) {
       if (isCopyrightIp) {
-        // 3D Donghua / Official Game PV — NOT a real human, but commercial IP/series
         aiScore = Math.max(44, Math.min(56, aiScore + 4));
         visualCap = 58;
         visualTag = 'cgi_anime_ip';
         aiReasons.unshift(
-          `🎭 Hoạt hình 3D / Anime / Game PV (${cgiAnimeHits.slice(0, 2).join(', ') || 'series'}) — KHÔNG phải người thật quay, nhưng là IP bản quyền dài tập (chỉ nên học nhịp dựng & sáng tạo nhân vật mới 100%)`
+          `🎭 ${srcTag}: Hoạt hình 3D / Anime / Game PV (${cgiAnimeHits.slice(0, 2).join(', ') || 'IP'}) — KHÔNG phải người thật quay, nhưng là IP bản quyền dài tập`
         );
       } else {
-        // Indie AI film / 3D animation / anime style — great AI Cinema reference!
-        aiScore += 22;
+        aiScore += 24;
         visualTag = 'cgi_anime_ai';
         aiReasons.unshift(
-          `🎭 Hoạt hình 3D / CGI / Phim AI (${cgiAnimeHits.slice(0, 2).join(', ')}) — nhân vật đồ họa, KHÔNG phải người thật quay`
+          `🎭 ${srcTag}: Hoạt hình 3D / Anime / Phim AI — nhân vật đồ họa, KHÔNG phải người thật quay`
         );
       }
     } else if (vis.visualClass === 'human_talking_head') {
@@ -246,7 +257,7 @@ export function assessAiAndStudio(
       aiScore -= 38;
       visualCap = 36;
       aiReasons.unshift(
-        `👁️ CV phát hiện mặt người thật cận cảnh (Talking-Head: ${vis.faceCount} mặt, ${vis.maxFaceAreaPct}% khung hình, độ tin cậy ${Math.round(vis.maxFaceConf * 100)}%)`
+        `${srcTag}: Phát hiện người thật quay cận cảnh (Talking-Head${vis.faceCount ? `: ${vis.faceCount} mặt, ${vis.maxFaceAreaPct}% khung hình` : ''})`
       );
     } else if (vis.visualClass === 'human_on_camera') {
       isHumanCamera = true;
@@ -254,21 +265,21 @@ export function assessAiAndStudio(
       aiScore -= 24;
       visualCap = 48;
       aiReasons.unshift(
-        `👁️ CV phát hiện người thật trên khung hình (${vis.faceCount} mặt, ${vis.maxFaceAreaPct}% khung hình)`
+        `${srcTag}: Phát hiện người thật trên khung hình`
       );
     } else if (vis.visualClass === 'faceless_2d_graphic') {
       visualTag = 'faceless_2d';
       aiScore += 28;
       aiReasons.unshift(
-        `👁️ CV xác nhận không mặt người · phong cách Hoạt hình 2D / Đồ họa phẳng (flat ${vis.flatRatioPct}%)`
+        `${srcTag}: Faceless Hoạt hình 2D / Đồ họa phẳng (flat ${vis.flatRatioPct}%)`
       );
     } else if (vis.visualClass === 'faceless_visual') {
       visualTag = isCgiOrAnime ? (isCopyrightIp ? 'cgi_anime_ip' : 'cgi_anime_ai') : 'faceless_visual';
       aiScore += isCopyrightIp ? 4 : 14;
       aiReasons.unshift(
         isCopyrightIp
-          ? '🎭 Hoạt hình / Game PV (không có mặt người thật, nhưng thuộc IP thương mại)'
-          : '👁️ CV xác nhận không có mặt người cận cảnh (Faceless / 3D / Cảnh quay)'
+          ? `🎭 ${srcTag}: Hoạt hình / Game PV (thuộc IP thương mại)`
+          : `${srcTag}: Faceless / Cảnh quay 3D / Tư liệu (không có mặt người cận cảnh)`
       );
     }
   } else if (!raw.isTopicRadarOnly && highHits.length === 0 && lowHits.length === 0) {
@@ -315,7 +326,7 @@ export function assessAiAndStudio(
       score += 1.25;
     }
     if ((vis?.visualClass === 'faceless_visual' || visualTag === 'cgi_anime_ai') && fmt.baseEngine === 'ai-video') {
-      score += 0.95;
+      score += vis?.visualClass === 'ai_3d_pixar' ? 1.35 : 0.95;
     }
 
     if (score > bestMatchScore) {
