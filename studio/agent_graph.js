@@ -1,4 +1,5 @@
 import { getStatusText, getUiLang, onUiLangChange, t } from '/i18n.js';
+import { withButtonLoading } from '/progress.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -832,9 +833,12 @@ export function initAgentMonitor({ onOpenTab } = {}) {
   if (popoutBtn) popoutBtn.addEventListener('click', openPopout);
   if (topbarPopoutBtn) topbarPopoutBtn.addEventListener('click', openPopout);
   if (refreshBtn) {
-    refreshBtn.addEventListener('click', async () => {
-      await loadSessions();
-      await refreshNow();
+    refreshBtn.addEventListener('click', () => {
+      const label = getUiLang() === 'en' ? 'Refreshing…' : 'Đang làm mới…';
+      withButtonLoading(refreshBtn, label, async () => {
+        await loadSessions();
+        await refreshNow();
+      });
     });
   }
   if (topbarBadge) {

@@ -144,14 +144,23 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
 
 export async function runProviderScan(
   platforms: PlatformId[],
-  opts: { query?: string; region?: string; limitPerPlatform?: number; settings?: TrendSettings }
+  opts: {
+    query?: string;
+    region?: string;
+    limitPerPlatform?: number;
+    settings?: TrendSettings;
+    onProgress?: (pct: number, message: string) => void;
+  }
 ): Promise<{ rawItems: RawTrendItem[]; statuses: ProviderStatus[] }> {
   const chosen = platforms.length > 0
     ? platforms
     : PROVIDER_CATALOG.filter((p) => p.enabledByDefault && p.kind !== 'inspector_only').map((p) => p.id);
 
   const limit = opts.limitPerPlatform ?? 14;
-  const tasks = chosen.map(async (platform): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> => {
+  let completedCount = 0;
+  opts.onProgress?.(5, `Đang quét 0/${chosen.length} nền tảng…`);
+
+  const runOne = async (platform: PlatformId): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> => {
     switch (platform) {
       case 'youtube':
         return scanYouTubeTrends({
@@ -199,6 +208,16 @@ export async function runProviderScan(
             durationMs: 0,
           },
         };
+    }
+  };
+
+  const tasks = chosen.map(async (platform): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> => {
+    try {
+      return await runOne(platform);
+    } finally {
+      completedCount += 1;
+      const pct = Math.min(95, Math.round((completedCount / Math.max(1, chosen.length)) * 90) + 5);
+      opts.onProgress?.(pct, `Đã quét ${completedCount}/${chosen.length} nền tảng (${platform})…`);
     }
   });
 

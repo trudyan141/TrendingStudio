@@ -12,6 +12,13 @@ import {
   setUiLang,
   t,
 } from '/i18n.js';
+import {
+  createInlineProgress,
+  parseJobProgress,
+  startGlobalTask,
+  uploadWithProgress,
+  withButtonLoading,
+} from '/progress.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -325,13 +332,15 @@ function renderFormatCards() {
       del.className = 'fmt-del-btn';
       del.title = isUiLangEn() ? 'Delete custom format' : 'Xoá dạng video tự lưu';
       del.textContent = '×';
-      del.addEventListener('click', async (ev) => {
+      del.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        await fetch(`/api/formats/${encodeURIComponent(fmt.id)}`, { method: 'DELETE' });
-        await loadOverview();
-        renderFormatCards();
-        state.trends?.refreshCachedList();
-        toast(`Đã xoá dạng "${fmt.name}".`);
+        withButtonLoading(del, '…', async () => {
+          await fetch(`/api/formats/${encodeURIComponent(fmt.id)}`, { method: 'DELETE' });
+          await loadOverview();
+          renderFormatCards();
+          state.trends?.refreshCachedList();
+          toast(`Đã xoá dạng "${fmt.name}".`);
+        });
       });
       card.append(del);
     }
@@ -919,58 +928,80 @@ function setupForm() {
   document.querySelectorAll('.mode-btn').forEach((b) => b.addEventListener('click', () => setBriefMode(b.dataset.mode)));
   $('#f-auto-bgm').addEventListener('change', updatePrompt);
 
-  $('#bgm-search-btn').addEventListener('click', async () => {
+  $('#bgm-search-btn').addEventListener('click', () => {
     const q = $('#bgm-q').value.trim();
     if (!q) { toast('Nhập từ khoá tiếng Anh để tìm nhạc CC0 (ví dụ: lofi chill).', 'error'); return; }
+    const btn = $('#bgm-search-btn');
     const box = $('#bgm-results');
-    box.innerHTML = '<p class="hint">Đang tìm nhạc CC0 trên Openverse…</p>';
-    try {
-      const res = await fetch(`/api/bgm/search?q=${encodeURIComponent(q)}`).then((r) => r.json());
+    withButtonLoading(btn, 'Đang tìm…', async () => {
       box.replaceChildren();
-      if (!res.ok || !res.results?.length) {
-        box.innerHTML = '<p class="hint">Không tìm thấy bài phù hợp, thử từ khoá khác (ví dụ: ambient piano, upbeat marimba).</p>';
-        return;
-      }
-      res.results.forEach((tr) => {
-        const row = document.createElement('div');
-        row.className = 'bgm-row';
-        const head = document.createElement('div');
-        head.className = 'bgm-row-head';
-        const info = document.createElement('span');
-        info.textContent = `${tr.title} · ${tr.durationSec ? `${tr.durationSec}s` : tr.filetype.toUpperCase()} · ${tr.license} (${tr.creator})`;
-        const dl = document.createElement('button');
-        dl.type = 'button';
-        dl.className = 'btn';
-        dl.textContent = 'Tải về kho BGM';
-        dl.addEventListener('click', async () => {
-          dl.disabled = true;
-          dl.textContent = 'Đang tải…';
-          const out = await post('/api/bgm/download', tr);
-          if (out.ok) {
-            state.overview.bgmTracks = out.bgmTracks;
-            fill($('#f-bgm'), out.bgmTracks);
-            $('#f-bgm').value = out.filename;
-            setAudio();
-            updatePrompt();
-            dl.textContent = 'Đã lưu';
-            toast(`Đã tải ${out.filename} (${out.durationSec}s) vào kho BGM.`);
-          } else {
-            dl.disabled = false;
-            dl.textContent = 'Tải về kho BGM';
-            toast(out.error ?? 'Tải thất bại', 'error');
-          }
-        });
-        head.append(info, dl);
-        const au = document.createElement('audio');
-        au.controls = true;
-        au.preload = 'none';
-        au.src = tr.url;
-        row.append(head, au);
-        box.append(row);
+      const prog = createInlineProgress({
+        title: `Đang tìm nhạc CC0: "${q}"`,
+        detail: 'Đang truy vấn Openverse Audio API…',
+        pct: null,
+        indeterminate: true,
       });
-    } catch (err) {
-      box.innerHTML = `<p class="hint">Lỗi tìm nhạc: ${err.message}</p>`;
-    }
+      box.append(prog.el);
+      const task = startGlobalTask({ title: `Tìm nhạc nền: "${q}"`, detail: 'Openverse CC0', indeterminate: true });
+      try {
+        const res = await fetch(`/api/bgm/search?q=${encodeURIComponent(q)}`).then((r) => r.json());
+        prog.remove();
+        box.replaceChildren();
+        if (!res.ok || !res.results?.length) {
+          box.innerHTML = '<p class="hint">Không tìm thấy bài phù hợp, thử từ khoá khác (ví dụ: ambient piano, upbeat marimba).</p>';
+          return;
+        }
+        res.results.forEach((tr) => {
+          const row = document.createElement('div');
+          row.className = 'bgm-row';
+          const head = document.createElement('div');
+          head.className = 'bgm-row-head';
+          const info = document.createElement('span');
+          info.textContent = `${tr.title} · ${tr.durationSec ? `${tr.durationSec}s` : tr.filetype.toUpperCase()} · ${tr.license} (${tr.creator})`;
+          const dl = document.createElement('button');
+          dl.type = 'button';
+          dl.className = 'btn';
+          dl.textContent = 'Tải về kho BGM';
+          dl.addEventListener('click', async () => {
+            const dlTask = startGlobalTask({ title: 'Đang tải nhạc nền CC0', detail: tr.title, indeterminate: true });
+            dl.disabled = true;
+            dl.classList.add('is-loading');
+            dl.textContent = 'Đang tải…';
+            try {
+              const out = await post('/api/bgm/download', tr);
+              if (out.ok) {
+                state.overview.bgmTracks = out.bgmTracks;
+                fill($('#f-bgm'), out.bgmTracks);
+                $('#f-bgm').value = out.filename;
+                setAudio();
+                updatePrompt();
+                dl.textContent = 'Đã lưu';
+                toast(`Đã tải ${out.filename} (${out.durationSec}s) vào kho BGM.`);
+              } else {
+                dl.disabled = false;
+                dl.textContent = 'Tải về kho BGM';
+                toast(out.error ?? 'Tải thất bại', 'error');
+              }
+            } finally {
+              dl.classList.remove('is-loading');
+              dlTask.done();
+            }
+          });
+          head.append(info, dl);
+          const au = document.createElement('audio');
+          au.controls = true;
+          au.preload = 'none';
+          au.src = tr.url;
+          row.append(head, au);
+          box.append(row);
+        });
+      } catch (err) {
+        prog.remove();
+        box.innerHTML = `<p class="hint">Lỗi tìm nhạc: ${err.message}</p>`;
+      } finally {
+        task.done();
+      }
+    });
   });
 
   renderDurationPresets('#form-dur-row', (sec) => {
@@ -997,6 +1028,7 @@ function setupForm() {
   $('#import-formats-file')?.addEventListener('change', async (e) => {
     const f = e.target.files?.[0];
     if (!f) return;
+    const task = startGlobalTask({ title: 'Đang nhập backup Dạng Video', detail: f.name, indeterminate: true });
     try {
       const txt = await f.text();
       const payload = JSON.parse(txt);
@@ -1010,6 +1042,7 @@ function setupForm() {
       toast(`File backup JSON không hợp lệ: ${err.message}`, 'error');
     } finally {
       e.target.value = '';
+      task.done();
     }
   });
 
@@ -1018,34 +1051,45 @@ function setupForm() {
   updateFormDurationEstimate();
   updatePrompt();
 
-  $('#save-brief').addEventListener('click', async () => {
+  $('#save-brief').addEventListener('click', () => {
     const brief = validBrief();
     if (!brief) return;
-    const r = await post('/api/brief', brief);
-    if (r.ok) toast(`Đã lưu ${r.briefPath}`);
-    else toast('Không lưu được brief', 'error');
+    withButtonLoading($('#save-brief'), 'Đang lưu…', async () => {
+      const r = await post('/api/brief', brief);
+      if (r.ok) toast(`Đã lưu ${r.briefPath}`);
+      else toast('Không lưu được brief', 'error');
+    });
   });
 
-  $('#copy-prompt').addEventListener('click', async () => {
+  $('#copy-prompt').addEventListener('click', () => {
     const brief = validBrief();
     if (!brief) return;
-    const r = await post('/api/brief', brief);
-    const ok = await copyText(r.promptText ?? localPrompt(brief));
-    toast(ok ? 'Đã lưu brief và sao chép lệnh, dán vào chat Antigravity.' : 'Đã lưu brief. Trình duyệt chặn sao chép, hãy chọn lệnh ở khung bên phải.', ok ? 'ok' : 'error');
+    withButtonLoading($('#copy-prompt'), 'Đang sao chép…', async () => {
+      const r = await post('/api/brief', brief);
+      const ok = await copyText(r.promptText ?? localPrompt(brief));
+      toast(ok ? 'Đã lưu brief và sao chép lệnh, dán vào chat Antigravity.' : 'Đã lưu brief. Trình duyệt chặn sao chép, hãy chọn lệnh ở khung bên phải.', ok ? 'ok' : 'error');
+    });
   });
 
-  $('#send-ag').addEventListener('click', async () => {
+  $('#send-ag').addEventListener('click', () => {
     const brief = validBrief();
     if (!brief) return;
-    const r = await post('/api/antigravity/start', brief);
-    if (r.ok) {
-      if (r.conversationId) state.telemetry?.pinSession(r.conversationId);
-      selectTab($('#tab-monitor'));
-      toast(`Đã mở cuộc trò chuyện mới trong Antigravity${r.conversationId ? ` (${r.conversationId.slice(0, 8)})` : ''} — đang theo dõi trực tiếp.`);
-    } else {
-      const ok = await copyText(r.promptText);
-      toast(`${r.reason ?? 'Chưa gửi được.'}${ok ? ' Lệnh đã được sao chép.' : ''}`, 'error');
-    }
+    withButtonLoading($('#send-ag'), 'Đang gửi Antigravity…', async () => {
+      const task = startGlobalTask({ title: 'Đang gửi brief sang Antigravity', detail: brief.episodeId || 'new episode', indeterminate: true });
+      try {
+        const r = await post('/api/antigravity/start', brief);
+        if (r.ok) {
+          if (r.conversationId) state.telemetry?.pinSession(r.conversationId);
+          selectTab($('#tab-monitor'));
+          toast(`Đã mở cuộc trò chuyện mới trong Antigravity${r.conversationId ? ` (${r.conversationId.slice(0, 8)})` : ''} — đang theo dõi trực tiếp.`);
+        } else {
+          const ok = await copyText(r.promptText);
+          toast(`${r.reason ?? 'Chưa gửi được.'}${ok ? ' Lệnh đã được sao chép.' : ''}`, 'error');
+        }
+      } finally {
+        task.done();
+      }
+    });
   });
 }
 
@@ -1061,18 +1105,24 @@ costDialog.addEventListener('close', () => {
 });
 
 async function uploadAnchorFile(episodeId, anchorId, file) {
-  toast(`Đang nạp ảnh neo ${anchorId}…`);
-  const r = await fetch(`/api/episodes/${encodeURIComponent(episodeId)}/ai-upload-anchor?anchor=${encodeURIComponent(anchorId)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': file.name },
-    body: file,
-  });
-  const res = await r.json();
-  if (!res.ok) { toast(res.error ?? 'Không nạp được ảnh neo', 'error'); return; }
-  state.aiStatus = res.aiStatus;
-  toast(`Đã nạp ảnh neo ${anchorId} (${res.relPath}).`);
-  await loadOverview();
-  renderEpisodes();
+  const task = startGlobalTask({ title: `Đang tải lên ảnh neo ${anchorId}`, detail: file.name, pct: 0, indeterminate: false });
+  try {
+    const res = await uploadWithProgress(
+      `/api/episodes/${encodeURIComponent(episodeId)}/ai-upload-anchor?anchor=${encodeURIComponent(anchorId)}`,
+      file,
+      { 'Content-Type': 'application/octet-stream', 'X-File-Name': file.name },
+      (pct) => task.update({ pct, detail: `${file.name} (${pct}%)` })
+    );
+    if (!res.ok) { toast(res.error ?? 'Không nạp được ảnh neo', 'error'); return; }
+    state.aiStatus = res.aiStatus;
+    toast(`Đã nạp ảnh neo ${anchorId} (${res.relPath}).`);
+    await loadOverview();
+    renderEpisodes();
+  } catch (err) {
+    toast(`Lỗi tải ảnh neo: ${err.message}`, 'error');
+  } finally {
+    task.done();
+  }
 }
 
 function continuityBadgeLabel(shot) {
@@ -1091,18 +1141,24 @@ function continuityBadgeLabel(shot) {
 }
 
 async function uploadClipFile(episodeId, sceneId, file) {
-  toast(`Đang nạp clip cho cảnh ${sceneId}…`);
-  const r = await fetch(`/api/episodes/${encodeURIComponent(episodeId)}/ai-upload?scene=${sceneId}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': file.name },
-    body: file,
-  });
-  const res = await r.json();
-  if (!res.ok) { toast(res.error ?? 'Không nạp được clip', 'error'); return; }
-  state.aiStatus = res.aiStatus;
-  toast(`Đã nạp cảnh ${sceneId}: ${res.imported.meta.durationSec}s (${res.imported.meta.width}x${res.imported.meta.height})`);
-  await loadOverview();
-  renderEpisodes();
+  const task = startGlobalTask({ title: `Đang tải clip cho cảnh ${sceneId}`, detail: file.name, pct: 0, indeterminate: false });
+  try {
+    const res = await uploadWithProgress(
+      `/api/episodes/${encodeURIComponent(episodeId)}/ai-upload?scene=${sceneId}`,
+      file,
+      { 'Content-Type': 'application/octet-stream', 'X-File-Name': file.name },
+      (pct) => task.update({ pct, detail: `${file.name} (${pct}%)` })
+    );
+    if (!res.ok) { toast(res.error ?? 'Không nạp được clip', 'error'); return; }
+    state.aiStatus = res.aiStatus;
+    toast(`Đã nạp cảnh ${sceneId}: ${res.imported.meta.durationSec}s (${res.imported.meta.width}x${res.imported.meta.height})`);
+    await loadOverview();
+    renderEpisodes();
+  } catch (err) {
+    toast(`Lỗi tải clip: ${err.message}`, 'error');
+  } finally {
+    task.done();
+  }
 }
 
 async function loadAiWorkbench(episodeId) {
@@ -1151,17 +1207,22 @@ function renderAiWorkbench(ep, status) {
   const saveWbConfig = async (resetModel = false) => {
     const prov = wbProv.value;
     const mod = resetModel ? modelsForProvider(prov)[0]?.[0] : wbModel.value;
-    const out = await post(`/api/episodes/${encodeURIComponent(ep.id)}/ai-config`, {
-      provider: prov,
-      model: mod,
-      flowPlan: wbPlan.value,
-      subtitleStyle: wbSub.value,
-    });
-    if (out.ok && out.aiStatus) {
-      state.aiStatus = out.aiStatus;
-      await loadOverview();
-      renderAiWorkbench(ep, out.aiStatus);
-      toast('Đã cập nhật cấu hình Video AI.');
+    const task = startGlobalTask({ title: 'Đang lưu cấu hình Video AI…', detail: prov, indeterminate: true });
+    try {
+      const out = await post(`/api/episodes/${encodeURIComponent(ep.id)}/ai-config`, {
+        provider: prov,
+        model: mod,
+        flowPlan: wbPlan.value,
+        subtitleStyle: wbSub.value,
+      });
+      if (out.ok && out.aiStatus) {
+        state.aiStatus = out.aiStatus;
+        await loadOverview();
+        renderAiWorkbench(ep, out.aiStatus);
+        toast('Đã cập nhật cấu hình Video AI.');
+      }
+    } finally {
+      task.done();
     }
   };
   wbProv.onchange = () => saveWbConfig(true);
@@ -1170,14 +1231,23 @@ function renderAiWorkbench(ep, status) {
   wbSub.onchange = () => saveWbConfig(false);
 
   $('#ai-open-flow').href = status.flowUrl || 'https://labs.google/fx/tools/flow';
-  $('#ai-extract-chains-btn').onclick = async () => {
-    const out = await post(`/api/episodes/${encodeURIComponent(ep.id)}/ai-extract-chains`, {});
-    if (!out.ok) { toast(out.error ?? 'Không trích được khung cuối', 'error'); return; }
-    const n = out.extracted?.length ?? 0;
-    toast(n > 0 ? `Đã trích ${n} khung cuối (chain_from_scene_XX.jpg).` : 'Chưa có cảnh chain nào sẵn clip trước để trích.');
-    if (out.aiStatus) { state.aiStatus = out.aiStatus; renderAiWorkbench(ep, out.aiStatus); }
+  const extractBtn = $('#ai-extract-chains-btn');
+  extractBtn.onclick = () => {
+    withButtonLoading(extractBtn, 'Đang trích…', async () => {
+      const task = startGlobalTask({ title: 'Đang trích khung cuối (Chain)', detail: ep.id, indeterminate: true });
+      try {
+        const out = await post(`/api/episodes/${encodeURIComponent(ep.id)}/ai-extract-chains`, {});
+        if (!out.ok) { toast(out.error ?? 'Không trích được khung cuối', 'error'); return; }
+        const n = out.extracted?.length ?? 0;
+        toast(n > 0 ? `Đã trích ${n} khung cuối (chain_from_scene_XX.jpg).` : 'Chưa có cảnh chain nào sẵn clip trước để trích.');
+        if (out.aiStatus) { state.aiStatus = out.aiStatus; renderAiWorkbench(ep, out.aiStatus); }
+      } finally {
+        task.done();
+      }
+    });
   };
-  $('#ai-refresh-btn').onclick = () => loadAiWorkbench(ep.id);
+  const aiRefreshBtn = $('#ai-refresh-btn');
+  aiRefreshBtn.onclick = () => withButtonLoading(aiRefreshBtn, 'Đang quét…', () => loadAiWorkbench(ep.id));
   $('#ai-placeholder-btn').onclick = () => {
     if (!status.hasTimeline) { toast('Hãy chạy Bước 2 (Tạo & nghe thử audio) trước khi dựng nháp Mock.', 'error'); return; }
     runAction(ep.id, 'render', 'Dựng nháp Mock', { allowPlaceholder: true });
@@ -1320,14 +1390,14 @@ function renderAiWorkbench(ep, status) {
       impBtn.type = 'button';
       impBtn.className = 'btn';
       impBtn.textContent = 'Gán từ Downloads';
-      impBtn.addEventListener('click', async () => {
-        impBtn.disabled = true;
-        const out = await post(`/api/episodes/${encodeURIComponent(ep.id)}/ai-import-download`, { sceneId: shot.sceneId, filename: dlSel.value });
-        impBtn.disabled = false;
-        if (!out.ok) { toast(out.error ?? 'Lỗi gán clip', 'error'); return; }
-        toast(`Đã gán ${dlSel.value} vào cảnh ${shot.sceneId}.`);
-        await loadOverview();
-        renderEpisodes();
+      impBtn.addEventListener('click', () => {
+        withButtonLoading(impBtn, 'Đang gán…', async () => {
+          const out = await post(`/api/episodes/${encodeURIComponent(ep.id)}/ai-import-download`, { sceneId: shot.sceneId, filename: dlSel.value });
+          if (!out.ok) { toast(out.error ?? 'Lỗi gán clip', 'error'); return; }
+          toast(`Đã gán ${dlSel.value} vào cảnh ${shot.sceneId}.`);
+          await loadOverview();
+          renderEpisodes();
+        });
       });
       actions.append(dlSel, impBtn);
     }
@@ -1498,7 +1568,7 @@ function renderStage() {
 
   $('#stepper-panel').hidden = false;
   revealBtn.hidden = false;
-  revealBtn.onclick = () => post(`/api/episodes/${encodeURIComponent(e.id)}/reveal`, {});
+  revealBtn.onclick = () => withButtonLoading(revealBtn, 'Đang mở…', () => post(`/api/episodes/${encodeURIComponent(e.id)}/reveal`, {}));
   $('#h-stage').textContent = `${e.id} · ${e.title}`;
 
   const bust = `?t=${e.mtimeMs}`;
@@ -1599,11 +1669,42 @@ function renderStage() {
   loadAiWorkbench(e.id).catch(() => {});
 }
 
+let activeJobSlotProg = null;
+let activeJobTask = null;
+
 async function runAction(episodeId, action, label, extra = {}) {
+  const task = startGlobalTask({ title: `Đang chạy: ${label}`, detail: episodeId, indeterminate: true });
+  activeJobTask?.done();
+  activeJobTask = task;
+
   const r = await post('/api/run', { episodeId, action, ...extra });
-  if (!r.ok) { toast(r.error ?? 'Không chạy được lệnh', 'error'); return; }
+  if (!r.ok) {
+    task.fail();
+    activeJobTask = null;
+    toast(r.error ?? 'Không chạy được lệnh', 'error');
+    return;
+  }
   state.telemetry?.refreshNow();
-  document.querySelectorAll('#stepper-panel button').forEach((b) => { b.disabled = true; });
+  document.querySelectorAll('#stepper-panel button, #ai-workbench button').forEach((b) => {
+    b.disabled = true;
+    if (b.dataset.action === action) b.classList.add('is-loading');
+  });
+
+  const slot = $('#job-progress-card');
+  if (slot) {
+    activeJobSlotProg?.remove();
+    slot.replaceChildren();
+    slot.hidden = false;
+    activeJobSlotProg = createInlineProgress({
+      title: `Đang chạy: ${label}`,
+      detail: r.command,
+      pct: null,
+      indeterminate: true,
+    });
+    slot.append(activeJobSlotProg.el);
+  }
+  task.update({ detail: r.command });
+
   $('#log').firstElementChild.textContent = `$ ${r.command}\n`;
   toast(`Đang chạy: ${label}`);
   clearInterval(state.jobTimer);
@@ -1614,8 +1715,30 @@ async function runAction(episodeId, action, label, extra = {}) {
     const code = $('#log').firstElementChild;
     code.textContent = `$ ${j.command}\n${j.output}`;
     $('#log').scrollTop = $('#log').scrollHeight;
+
+    const parsed = parseJobProgress(j.output);
+    const liveDetail = parsed.lastLine || j.command;
+    if (activeJobSlotProg) {
+      activeJobSlotProg.update({
+        detail: liveDetail,
+        pct: parsed.pct,
+        indeterminate: parsed.pct == null,
+      });
+    }
+    task.update({
+      detail: liveDetail,
+      pct: parsed.pct,
+      indeterminate: parsed.pct == null,
+    });
+
     if (j.status !== 'running') {
       clearInterval(state.jobTimer);
+      activeJobSlotProg?.remove();
+      activeJobSlotProg = null;
+      if (slot) slot.hidden = true;
+      task.done();
+      activeJobTask = null;
+      document.querySelectorAll('#stepper-panel button, #ai-workbench button').forEach((b) => b.classList.remove('is-loading'));
       toast(j.status === 'done' ? `Xong: ${label}` : `Lỗi khi chạy: ${label} (mã ${j.exitCode})`, j.status === 'done' ? 'ok' : 'error');
       await loadOverview();
       renderEpisodes();

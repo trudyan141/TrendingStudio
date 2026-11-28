@@ -1,8 +1,7 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { promisify } from 'node:util';
 import { listAllFormats } from '../formats/registry.js';
 import { PROVIDER_CATALOG, runProviderScan } from './providers/registry.js';
 import { matchesQueryFilter, scoreRawItem, sortTrendItems } from './scorer.js';
@@ -16,8 +15,6 @@ import type {
   TrendVideoItem,
   ViralDnaSpec,
 } from './types.js';
-
-const execFileAsync = promisify(execFile);
 
 const TRENDS_DIR = resolve(process.cwd(), 'workspace/trends');
 const SCANS_DIR = resolve(TRENDS_DIR, 'scans');
@@ -164,6 +161,7 @@ export async function scanTrends(opts: {
   forceRefresh?: boolean;
   filter?: TrendScanFilter;
   limitPerPlatform?: number;
+  onProgress?: (pct: number, message: string) => void;
 }): Promise<TrendScanResult> {
   ensureTrendDirs();
   const filter = opts.filter ?? {};
@@ -171,6 +169,7 @@ export async function scanTrends(opts: {
   const cacheAgeMs = cached ? Date.now() - Date.parse(cached.scannedAt) : Infinity;
 
   if (!opts.forceRefresh && cached && cached.rawItems.length > 0 && cacheAgeMs < CACHE_TTL_MS) {
+    opts.onProgress?.(100, 'Đang nạp nhanh từ cache…');
     return scoreAndFormatScan(cached.rawItems, cached.providerStatuses, cached.scannedAt, true, filter);
   }
 
@@ -185,7 +184,10 @@ export async function scanTrends(opts: {
     region: filter.region ?? settings.defaultRegion ?? 'VN',
     limitPerPlatform: opts.limitPerPlatform ?? 14,
     settings,
+    onProgress: opts.onProgress,
   });
+
+  opts.onProgress?.(98, 'Đang chấm điểm độ hot & đánh giá AI…');
 
   // Merge new items with previously cached items from unselected platforms if doing targeted refresh
   const byId = new Map<string, RawTrendItem>();
@@ -239,6 +241,7 @@ export function inferPlatformFromUrl(url: string): PlatformId {
 export async function inspectTrendUrl(params: {
   url: string;
   itemId?: string;
+  onProgress?: (pct: number, message: string) => void;
 }): Promise<{
   item: TrendVideoItem;
   inspection: Record<string, unknown>;
@@ -254,11 +257,62 @@ export async function inspectTrendUrl(params: {
     ? resolve(process.cwd(), '.venv/bin/python')
     : 'python3';
 
-  await execFileAsync(
-    pyBin,
-    ['core/analyze/inspect_single_video.py', '--url', url, '--out', outDir, '--model', 'base'],
-    { cwd: process.cwd(), timeout: 120_000, maxBuffer: 4 * 1024 * 1024 }
-  );
+  params.onProgress?.(5, 'Đang khởi chạy bóc tách (yt-dlp + ffmpeg + faster-whisper)…');
+
+  await new Promise<void>((resolveProc, rejectProc) => {
+    const child = spawn(
+      pyBin,
+      ['core/analyze/inspect_single_video.py', '--url', url, '--out', outDir, '--model', 'base'],
+      { cwd: process.cwd() }
+    );
+    let errBuf = '';
+    const errLines: string[] = [];
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGTERM');
+      rejectProc(new Error('Bóc tách video quá thời gian chờ (120s).'));
+    }, 120_000);
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      errBuf += chunk.toString('utf8');
+      const parts = errBuf.split(/\r?\n/);
+      errBuf = parts.pop() ?? '';
+      for (const rawLine of parts) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const m = /^PROGRESS:(\d+):(.+)$/.exec(line);
+        if (m) {
+          params.onProgress?.(Math.min(99, Math.max(1, Number(m[1]))), m[2].trim());
+        } else {
+          errLines.push(line);
+        }
+      }
+    });
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rejectProc(err);
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (errBuf.trim()) {
+        const m = /^PROGRESS:(\d+):(.+)$/.exec(errBuf.trim());
+        if (m) params.onProgress?.(Math.min(99, Math.max(1, Number(m[1]))), m[2].trim());
+        else errLines.push(errBuf.trim());
+      }
+      if (code === 0) resolveProc();
+      else rejectProc(new Error(errLines.slice(-4).join(' ') || `inspect_single_video.py exited ${code}`));
+    });
+  });
+
+  params.onProgress?.(99, 'Đang hoàn tất dữ liệu kiểm tra…');
 
   const inspPath = resolve(outDir, 'inspection.json');
   const inspection = JSON.parse(readFileSync(inspPath, 'utf8')) as Record<string, unknown>;

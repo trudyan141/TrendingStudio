@@ -105,6 +105,40 @@ const jobs = new Map<string, Job>();
 const MAX_OUTPUT = 200 * 1024;
 let pinnedConversationId: string | null = null;
 
+interface LiveProgressEntry {
+  id: string;
+  kind: string;
+  pct: number;
+  message: string;
+  status: 'running' | 'done' | 'error';
+  startedAt: number;
+  updatedAt: number;
+}
+const liveProgress = new Map<string, LiveProgressEntry>();
+
+function setProgress(
+  id: string,
+  kind: string,
+  pct: number,
+  message: string,
+  status: 'running' | 'done' | 'error'
+): void {
+  const now = Date.now();
+  const prev = liveProgress.get(id);
+  liveProgress.set(id, {
+    id,
+    kind,
+    pct: Math.max(0, Math.min(100, Math.round(pct))),
+    message,
+    status,
+    startedAt: prev?.startedAt ?? now,
+    updatedAt: now,
+  });
+  for (const [k, v] of liveProgress.entries()) {
+    if (now - v.updatedAt > 5 * 60_000) liveProgress.delete(k);
+  }
+}
+
 function recordCliJob(episodeId: string, action: JobAction, command: string): Job {
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const job: Job = {
@@ -925,21 +959,31 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     return sendJson(res, 200, listTrendsFromCache(filter));
   }
 
+  if (method === 'GET' && path === '/api/progress') {
+    const id = (url.searchParams.get('id') ?? '').trim();
+    return sendJson(res, 200, { ok: true, progress: id ? (liveProgress.get(id) ?? null) : null });
+  }
+
   if (method === 'POST' && path === '/api/trends/scan') {
     const body = await readBody(req);
     const filter = (body.filter && typeof body.filter === 'object' ? body.filter : {}) as TrendScanFilter;
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
     const job = recordCliJob('trend-radar', 'trends:scan', './scripts/env_node.sh npm run trends:scan');
+    if (opId) setProgress(opId, 'scan', 4, 'Đang khởi chạy quét trend đa nền tảng…', 'running');
     try {
       const result = await scanTrends({
         forceRefresh: body.forceRefresh !== false,
         filter,
         limitPerPlatform: Number(body.limitPerPlatform ?? 14) || 14,
+        onProgress: opId ? (pct, message) => setProgress(opId, 'scan', pct, message, 'running') : undefined,
       });
+      if (opId) setProgress(opId, 'scan', 100, 'Quét trend hoàn tất!', 'done');
       job.status = 'done';
       job.exitCode = 0;
       job.finishedAt = Date.now();
       return sendJson(res, 200, result);
     } catch (err) {
+      if (opId) setProgress(opId, 'scan', 100, (err as Error).message, 'error');
       job.status = 'failed';
       job.exitCode = 1;
       job.finishedAt = Date.now();
@@ -953,15 +997,23 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
       return sendJson(res, 400, { ok: false, error: 'Nhập URL hợp lệ bắt đầu bằng http:// hoặc https://' });
     }
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
     const itemId = body.itemId ? sanitizeItemId(String(body.itemId)) : 'url-inspect';
     const job = recordCliJob(itemId, 'trends:inspect', `./scripts/env_node.sh npm run trends:inspect -- --url "${targetUrl}"`);
+    if (opId) setProgress(opId, 'inspect', 4, 'Đang bắt đầu tải & bóc tách video…', 'running');
     try {
-      const inspected = await inspectTrendUrl({ url: targetUrl, itemId: body.itemId ? String(body.itemId) : undefined });
+      const inspected = await inspectTrendUrl({
+        url: targetUrl,
+        itemId: body.itemId ? String(body.itemId) : undefined,
+        onProgress: opId ? (pct, message) => setProgress(opId, 'inspect', pct, message, 'running') : undefined,
+      });
+      if (opId) setProgress(opId, 'inspect', 100, 'Bóc tách video hoàn tất!', 'done');
       job.status = 'done';
       job.exitCode = 0;
       job.finishedAt = Date.now();
       return sendJson(res, 200, { ok: true, ...inspected });
     } catch (err) {
+      if (opId) setProgress(opId, 'inspect', 100, (err as Error).message, 'error');
       job.status = 'failed';
       job.exitCode = 1;
       job.finishedAt = Date.now();
@@ -1111,7 +1163,7 @@ const server = createServer((req, res) => {
   let target: string | null = null;
   if (path === '/' || path === '/index.html' || path === '/monitor' || path === '/monitor.html') {
     target = resolve(STUDIO_DIR, 'index.html');
-  } else if (path === '/styles.css' || path === '/app.js' || path === '/trends.js' || path === '/agent_graph.js' || path === '/i18n.js') {
+  } else if (path === '/styles.css' || path === '/app.js' || path === '/trends.js' || path === '/agent_graph.js' || path === '/i18n.js' || path === '/progress.js') {
     target = resolve(STUDIO_DIR, path.slice(1));
   } else if (path.startsWith('/motion/')) target = safeJoin(MOTION_DIR, path.slice('/motion/'.length));
   else if (path.startsWith('/compositions/')) target = safeJoin(resolve(MOTION_DIR, 'compositions'), path.slice('/compositions/'.length));

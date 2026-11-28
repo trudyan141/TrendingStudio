@@ -1,4 +1,5 @@
 import { getUiLang, onUiLangChange, getTrendMetricGuides } from '/i18n.js';
+import { createInlineProgress, pollServerProgress, startGlobalTask, withButtonLoading } from '/progress.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -388,6 +389,8 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     scanResult: null,
     selectedItemId: null,
     inspected: null,
+    inspecting: null,
+    activeInspectProg: null,
     selectedTopicIdx: 0,
     customTopicText: '',
     lastDnaPrompt: '',
@@ -464,12 +467,39 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
 
   async function runScan(forceRefresh = true) {
     const btn = $('#trend-scan-btn');
+    const urlBtn = $('#trend-url-btn');
+    const slot = $('#trend-toolbar-progress');
     const en = getUiLang() === 'en';
+    const prevTxt = btn.textContent;
+    const prevUrlDisabled = urlBtn ? urlBtn.disabled : false;
+    const opId = `scan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
     btn.disabled = true;
+    btn.classList.add('is-loading');
+    btn.setAttribute('aria-busy', 'true');
     btn.textContent = en ? 'Scanning…' : 'Đang quét…';
+    if (urlBtn) urlBtn.disabled = true;
+
+    const initTitle = en ? 'Scanning multi-platform trends' : 'Đang quét Trend đa nền tảng';
+    const initDetail = en ? 'Contacting enabled providers (0 tokens)…' : 'Đang lấy dữ liệu từ các nền tảng (0 tokens)…';
+    const task = startGlobalTask({ title: initTitle, detail: initDetail, pct: 5, indeterminate: false });
+    let inlineProg = null;
+    if (slot) {
+      slot.replaceChildren();
+      slot.hidden = false;
+      inlineProg = createInlineProgress({ title: initTitle, detail: initDetail, pct: 5, indeterminate: false });
+      slot.append(inlineProg.el);
+    }
+
+    const stopPoll = pollServerProgress(opId, (p) => {
+      task.update({ pct: p.pct, detail: p.message, indeterminate: false });
+      inlineProg?.update({ pct: p.pct, detail: p.message, indeterminate: false });
+    });
+
     try {
       const platforms = [...st.selectedPlatforms];
       const res = await postJson('/api/trends/scan', {
+        opId,
         forceRefresh,
         limitPerPlatform: 14,
         filter: {
@@ -495,18 +525,76 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     } catch (err) {
       toast(`Lỗi quét trend: ${err.message}`, 'error');
     } finally {
+      stopPoll();
+      inlineProg?.remove();
+      if (slot) slot.hidden = true;
+      task.done();
+      btn.classList.remove('is-loading');
+      btn.removeAttribute('aria-busy');
       btn.disabled = false;
-      btn.textContent = en ? 'Scan Trends (0 Token)' : 'Quét Trend (0 Token)';
+      btn.textContent = prevTxt || (en ? 'Scan Trends (0 Token)' : 'Quét Trend (0 Token)');
+      if (urlBtn) urlBtn.disabled = prevUrlDisabled;
     }
   }
 
-  async function inspectUrl(url, itemId) {
+  async function inspectUrl(url, itemId, triggerBtn = null) {
     const en = getUiLang() === 'en';
-    const btn = $('#trend-url-btn');
-    btn.disabled = true;
+    const urlBtn = $('#trend-url-btn');
+    const scanBtn = $('#trend-scan-btn');
+    const slot = $('#trend-toolbar-progress');
+    const opId = `insp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const prevUrlTxt = urlBtn?.textContent;
+    const prevScanDisabled = scanBtn ? scanBtn.disabled : false;
+
+    if (urlBtn) {
+      urlBtn.disabled = true;
+      urlBtn.classList.add('is-loading');
+      urlBtn.setAttribute('aria-busy', 'true');
+      urlBtn.textContent = en ? 'Extracting…' : 'Đang bóc tách…';
+    }
+    if (scanBtn) scanBtn.disabled = true;
+    if (triggerBtn && triggerBtn !== urlBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.classList.add('is-loading');
+      triggerBtn.setAttribute('aria-busy', 'true');
+      triggerBtn.textContent = en ? 'Extracting…' : 'Đang bóc tách…';
+    }
+
+    const initDetail = en ? 'Starting yt-dlp + ffmpeg + faster-whisper…' : 'Đang khởi chạy yt-dlp + ffmpeg + faster-whisper…';
+    st.inspecting = {
+      itemId: itemId || null,
+      url,
+      pct: 5,
+      detail: initDetail,
+    };
+
+    const taskTitle = en ? 'Downloading & extracting video (0 tokens)' : 'Đang tải & bóc tách video (0 Token)';
+    const task = startGlobalTask({ title: taskTitle, detail: initDetail, pct: 5, indeterminate: false });
+    let toolbarProg = null;
+    if (!itemId && slot) {
+      slot.replaceChildren();
+      slot.hidden = false;
+      toolbarProg = createInlineProgress({ title: taskTitle, detail: initDetail, pct: 5, indeterminate: false });
+      slot.append(toolbarProg.el);
+    }
+
+    if (itemId && itemId === st.selectedItemId) {
+      renderInspector();
+    }
+
+    const stopPoll = pollServerProgress(opId, (p) => {
+      if (st.inspecting) {
+        st.inspecting.pct = p.pct;
+        st.inspecting.detail = p.message;
+      }
+      task.update({ pct: p.pct, detail: p.message, indeterminate: false });
+      toolbarProg?.update({ pct: p.pct, detail: p.message, indeterminate: false });
+      st.activeInspectProg?.update({ pct: p.pct, detail: p.message, indeterminate: false });
+    });
+
     toast(en ? 'Downloading & extracting transcript + 4x4 grid (0 tokens)…' : 'Đang tải & bóc tách transcript + lưới 4x4 (0 tokens)…');
     try {
-      const res = await postJson('/api/trends/inspect', { url, itemId });
+      const res = await postJson('/api/trends/inspect', { opId, url, itemId });
       if (!res.ok) {
         toast(res.error || 'Không bóc tách được video này', 'error');
         return;
@@ -520,12 +608,25 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
         outDirRel: res.outDirRel,
       };
       await refreshCachedList();
-      renderInspector();
       toast(en ? 'Inspection done (0 tokens)! Ready for DNA analysis.' : 'Đã bóc tách thô xong (0 tokens)! Có thể bấm Phân tích DNA.');
     } catch (err) {
       toast(`Lỗi bóc tách: ${err.message}`, 'error');
     } finally {
-      btn.disabled = false;
+      stopPoll();
+      st.inspecting = null;
+      st.activeInspectProg?.remove();
+      st.activeInspectProg = null;
+      toolbarProg?.remove();
+      if (slot && !slot.children.length) slot.hidden = true;
+      task.done();
+      if (urlBtn) {
+        urlBtn.classList.remove('is-loading');
+        urlBtn.removeAttribute('aria-busy');
+        urlBtn.disabled = false;
+        urlBtn.textContent = prevUrlTxt || (en ? 'Inspect URL (0 Token)' : 'Kiểm tra link (0 Token)');
+      }
+      if (scanBtn) scanBtn.disabled = prevScanDisabled;
+      renderInspector();
     }
   }
 
@@ -757,37 +858,45 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       ? `${dna.coreFormula?.hookPattern || ''} · ${dna.cameraAndPacing?.cameraStyle || ''}`.trim()
       : `Học theo phong cách video: ${item.title}`;
 
-    $('#fmt-confirm-btn').onclick = async () => {
+    const confirmBtn = $('#fmt-confirm-btn');
+    confirmBtn.onclick = () => {
       const name = $('#fmt-name').value.trim();
       if (!name) { toast('Nhập tên dạng video mới.', 'error'); return; }
       const keywords = $('#fmt-keywords').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-      const out = await postJson('/api/formats', {
-        name,
-        nameEn: $('#fmt-name-en').value.trim() || name,
-        description: $('#fmt-desc').value.trim() || name,
-        baseEngine: $('#fmt-engine').value,
-        sourceUrl: item.url,
-        sourcePlatform: item.platform,
-        matchSignals: {
-          keywords: keywords.length ? keywords : [name.toLowerCase()],
-          hashtags: dna?.matchSignals?.hashtags ?? item.hashtags ?? [],
-          visualStyleTags: dna?.matchSignals?.visualStyleTags ?? [],
-          narrativeArchetypes: dna?.matchSignals?.narrativeArchetypes ?? [],
-          durationRange: dna?.matchSignals?.durationRange ?? [Math.max(15, item.durationSec - 20), item.durationSec + 25],
-          platforms: [item.platform],
-        },
-        viralDna: dna || undefined,
-        defaults: { targetDurationSec: Math.min(90, Math.max(30, item.durationSec || 60)) },
+      withButtonLoading(confirmBtn, 'Đang lưu…', async () => {
+        const task = startGlobalTask({ title: 'Đang lưu Dạng Video Mới', detail: name, indeterminate: true });
+        try {
+          const out = await postJson('/api/formats', {
+            name,
+            nameEn: $('#fmt-name-en').value.trim() || name,
+            description: $('#fmt-desc').value.trim() || name,
+            baseEngine: $('#fmt-engine').value,
+            sourceUrl: item.url,
+            sourcePlatform: item.platform,
+            matchSignals: {
+              keywords: keywords.length ? keywords : [name.toLowerCase()],
+              hashtags: dna?.matchSignals?.hashtags ?? item.hashtags ?? [],
+              visualStyleTags: dna?.matchSignals?.visualStyleTags ?? [],
+              narrativeArchetypes: dna?.matchSignals?.narrativeArchetypes ?? [],
+              durationRange: dna?.matchSignals?.durationRange ?? [Math.max(15, item.durationSec - 20), item.durationSec + 25],
+              platforms: [item.platform],
+            },
+            viralDna: dna || undefined,
+            defaults: { targetDurationSec: Math.min(90, Math.max(30, item.durationSec || 60)) },
+          });
+          if (!out.ok) {
+            toast(out.error || 'Không lưu được dạng video mới', 'error');
+            return;
+          }
+          dlg.close();
+          await onFormatsUpdated?.();
+          await refreshCachedList();
+          renderInspector();
+          toast(`Đã lưu "${out.format.name}" vào Thư viện Studio — các lần quét trend sẽ tự nhận diện dạng này!`);
+        } finally {
+          task.done();
+        }
       });
-      if (!out.ok) {
-        toast(out.error || 'Không lưu được dạng video mới', 'error');
-        return;
-      }
-      dlg.close();
-      await onFormatsUpdated?.();
-      await refreshCachedList();
-      renderInspector();
-      toast(`Đã lưu "${out.format.name}" vào Thư viện Studio — các lần quét trend sẽ tự nhận diện dạng này!`);
     };
 
     dlg.showModal();
@@ -927,6 +1036,9 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     auditBox.append(pStudio, pMoney);
 
     // Step 1: 0-Token Inspection
+    const isThisInspecting = Boolean(
+      st.inspecting && (st.inspecting.itemId === item.id || st.inspecting.url === item.url)
+    );
     const step1 = document.createElement('div');
     step1.className = 'insp-card';
     const s1Head = document.createElement('div');
@@ -935,12 +1047,30 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     s1Title.textContent = en ? '1. Download & Local Extract (0 Token)' : '1. Tải & Bóc tách thô (0 Token)';
     const s1Btn = document.createElement('button');
     s1Btn.type = 'button';
-    s1Btn.className = `btn btn-sm${insp ? '' : ' primary'}`;
-    s1Btn.textContent = insp ? (en ? 'Re-extract (0 Tok)' : 'Bóc tách lại (0 Tok)') : (en ? 'Run Extract (0 Tok)' : 'Tải & Bóc tách (0 Tok)');
-    s1Btn.disabled = Boolean(item.isTopicRadarOnly && !/^https?:\/\/(www\.)?(youtube|youtu\.be|tiktok|bilibili|douyin|reddit)/i.test(item.url));
-    s1Btn.addEventListener('click', () => inspectUrl(item.url, item.id));
+    s1Btn.className = `btn btn-sm${insp ? '' : ' primary'}${isThisInspecting ? ' is-loading' : ''}`;
+    s1Btn.textContent = isThisInspecting
+      ? (en ? 'Extracting…' : 'Đang bóc tách…')
+      : insp
+        ? (en ? 'Re-extract (0 Tok)' : 'Bóc tách lại (0 Tok)')
+        : (en ? 'Run Extract (0 Tok)' : 'Tải & Bóc tách (0 Tok)');
+    s1Btn.disabled = Boolean(item.isTopicRadarOnly) || Boolean(st.inspecting);
+    if (isThisInspecting) s1Btn.setAttribute('aria-busy', 'true');
+    s1Btn.addEventListener('click', () => inspectUrl(item.url, item.id, s1Btn));
     s1Head.append(s1Title, s1Btn);
     step1.append(s1Head);
+
+    st.activeInspectProg = null;
+    if (isThisInspecting) {
+      const prog = createInlineProgress({
+        title: en ? 'Downloading & extracting video (0 Token)' : 'Đang tải & bóc tách thô (0 Token)',
+        detail: st.inspecting.detail || '',
+        pct: st.inspecting.pct ?? 5,
+        indeterminate: false,
+      });
+      prog.el.id = 'insp-extract-progress';
+      st.activeInspectProg = prog;
+      step1.append(prog.el);
+    }
 
     if (item.isTopicRadarOnly && !insp) {
       const note = document.createElement('p');
@@ -990,36 +1120,43 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     s2Btn.className = `btn btn-sm${insp && !dna ? ' primary' : ''}`;
     s2Btn.textContent = dna ? (en ? 'Re-decode DNA' : 'Phân tích lại') : (en ? 'Analyze DNA (Flash)' : 'Phân tích DNA (Flash)');
     s2Btn.disabled = !insp;
-    s2Btn.addEventListener('click', async () => {
-      const out = await postJson('/api/trends/analyze', {
-        itemId: item.id,
-        title: item.title,
-        url: item.url,
-        platform: item.platform,
-        metricsSummary: `Views ${item.metrics.views}, VPH ${item.metrics.vph}, Outlier ${item.metrics.outlierScore}x, Hot ${item.metrics.hotScore}`,
-        forceRefresh: Boolean(dna),
+    s2Btn.addEventListener('click', () => {
+      withButtonLoading(s2Btn, en ? 'Analyzing…' : 'Đang gửi Flash…', async () => {
+        const task = startGlobalTask({ title: en ? 'Sending DNA analysis to Antigravity' : 'Đang gửi phân tích DNA (Flash)', detail: item.title, indeterminate: true });
+        try {
+          const out = await postJson('/api/trends/analyze', {
+            itemId: item.id,
+            title: item.title,
+            url: item.url,
+            platform: item.platform,
+            metricsSummary: `Views ${item.metrics.views}, VPH ${item.metrics.vph}, Outlier ${item.metrics.outlierScore}x, Hot ${item.metrics.hotScore}`,
+            forceRefresh: Boolean(dna),
+          });
+          if (out.ok && out.dna) {
+            st.inspected.dna = out.dna;
+            renderInspector();
+            toast('Đã nạp DNA từ cache (0 token)!');
+            return;
+          }
+          if (out.ok) {
+            if (out.conversationId) onPinnedSession?.(out.conversationId);
+            toast('Đã gửi Antigravity (Flash) phân tích DNA — đang chuyển sang Tab Agent Live!');
+            onSwitchTab?.('#tab-monitor');
+          } else {
+            st.lastDnaPrompt = out.promptText || '';
+            renderInspector();
+            toast(out.reason || 'Đã tạo prompt phân tích DNA — sao chép dán vào chat Antigravity.', 'error');
+          }
+        } finally {
+          task.done();
+        }
       });
-      if (out.ok && out.dna) {
-        st.inspected.dna = out.dna;
-        renderInspector();
-        toast('Đã nạp DNA từ cache (0 token)!');
-        return;
-      }
-      if (out.ok) {
-        if (out.conversationId) onPinnedSession?.(out.conversationId);
-        toast('Đã gửi Antigravity (Flash) phân tích DNA — đang chuyển sang Tab Agent Live!');
-        onSwitchTab?.('#tab-monitor');
-      } else {
-        st.lastDnaPrompt = out.promptText || '';
-        renderInspector();
-        toast(out.reason || 'Đã tạo prompt phân tích DNA — sao chép dán vào chat Antigravity.', 'error');
-      }
     });
     const reloadDnaBtn = document.createElement('button');
     reloadDnaBtn.type = 'button';
     reloadDnaBtn.className = 'btn btn-sm';
     reloadDnaBtn.textContent = en ? 'Reload DNA' : 'Tải lại DNA';
-    reloadDnaBtn.addEventListener('click', () => selectItem(item.id));
+    reloadDnaBtn.addEventListener('click', () => withButtonLoading(reloadDnaBtn, en ? 'Reloading…' : 'Đang tải…', () => selectItem(item.id)));
     s2Btns.append(s2Btn, reloadDnaBtn);
     s2Head.append(s2Title, s2Btns);
     step2.append(s2Head);
@@ -1096,24 +1233,31 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     codeEngineBtn.type = 'button';
     codeEngineBtn.className = 'btn btn-sm';
     codeEngineBtn.textContent = en ? '✨ Code New Engine (Antigravity)' : '✨ Code Engine mới (Antigravity)';
-    codeEngineBtn.addEventListener('click', async () => {
-      const dnaRef = dna ? `workspace/trends/dna_cache/${item.id}.json` : item.url;
-      const customPrompt = [
-        `Đọc workspace/STUDIO_MEMORY.md và phân tích video hot "${item.title}" (${item.platform}, ${item.url}) từ ${dnaRef}.`,
-        `Dạng video này là mẫu mới (${item.aiAssessment.suggestedFormatNote}). Hãy thiết kế & code thêm một module/template render mới trong engines/ (hoặc mở rộng engines/hyperframes-remotion/compositions/ hay engines/threejs-2d3d/) để TrendingStudio tự sản xuất được dạng video này với chi phí 0đ API, rồi đăng ký vào core/formats/registry.ts (workspace/formats/registry.json) kèm matchSignals để lần quét trend sau tự nhận diện.`,
-      ].join('\n');
-      const out = await postJson('/api/antigravity/start', {
-        title: `New Engine: ${item.title.slice(0, 40)}`,
-        customPrompt,
+    codeEngineBtn.addEventListener('click', () => {
+      withButtonLoading(codeEngineBtn, en ? 'Sending…' : 'Đang gửi Antigravity…', async () => {
+        const task = startGlobalTask({ title: 'Đang giao Antigravity code Engine mới', detail: item.title, indeterminate: true });
+        try {
+          const dnaRef = dna ? `workspace/trends/dna_cache/${item.id}.json` : item.url;
+          const customPrompt = [
+            `Đọc workspace/STUDIO_MEMORY.md và phân tích video hot "${item.title}" (${item.platform}, ${item.url}) từ ${dnaRef}.`,
+            `Dạng video này là mẫu mới (${item.aiAssessment.suggestedFormatNote}). Hãy thiết kế & code thêm một module/template render mới trong engines/ (hoặc mở rộng engines/hyperframes-remotion/compositions/ hay engines/threejs-2d3d/) để TrendingStudio tự sản xuất được dạng video này với chi phí 0đ API, rồi đăng ký vào core/formats/registry.ts (workspace/formats/registry.json) kèm matchSignals để lần quét trend sau tự nhận diện.`,
+          ].join('\n');
+          const out = await postJson('/api/antigravity/start', {
+            title: `New Engine: ${item.title.slice(0, 40)}`,
+            customPrompt,
+          });
+          if (out.ok) {
+            if (out.conversationId) onPinnedSession?.(out.conversationId);
+            toast(en ? 'Sent new Engine task to Antigravity — opening Agent Live!' : 'Đã giao Antigravity code thêm Engine mới — đang mở Tab Agent Live!');
+            onSwitchTab?.('#tab-monitor');
+          } else {
+            try { await navigator.clipboard.writeText(out.promptText || customPrompt); } catch {}
+            toast(out.reason || 'Đã sao chép lệnh code Engine mới để dán vào chat Antigravity.', 'error');
+          }
+        } finally {
+          task.done();
+        }
       });
-      if (out.ok) {
-        if (out.conversationId) onPinnedSession?.(out.conversationId);
-        toast(en ? 'Sent new Engine task to Antigravity — opening Agent Live!' : 'Đã giao Antigravity code thêm Engine mới — đang mở Tab Agent Live!');
-        onSwitchTab?.('#tab-monitor');
-      } else {
-        try { await navigator.clipboard.writeText(out.promptText || customPrompt); } catch {}
-        toast(out.reason || 'Đã sao chép lệnh code Engine mới để dán vào chat Antigravity.', 'error');
-      }
     });
 
     const createBtn = document.createElement('button');
@@ -1222,18 +1366,20 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     const settingsDlg = $('#trend-settings-dialog');
     $('#trend-settings-btn')?.addEventListener('click', () => openSettingsDialog());
     $('#settings-cancel-btn')?.addEventListener('click', () => settingsDlg.close());
-    $('#settings-save-btn')?.addEventListener('click', async () => {
-      await postJson('/api/trends/settings', {
-        youtubeApiKey: $('#set-yt-key').value.trim(),
-        redditClientId: $('#set-rd-id').value.trim(),
-        redditClientSecret: $('#set-rd-secret').value.trim(),
-        douyinApiBaseUrl: $('#set-dy-url').value.trim(),
-        apifyToken: $('#set-apify-token').value.trim(),
-        defaultRegion: $('#set-region').value,
-        autoScanMinutes: Number($('#set-autoscan').value) || 0,
+    $('#settings-save-btn')?.addEventListener('click', () => {
+      withButtonLoading($('#settings-save-btn'), 'Đang lưu…', async () => {
+        await postJson('/api/trends/settings', {
+          youtubeApiKey: $('#set-yt-key').value.trim(),
+          redditClientId: $('#set-rd-id').value.trim(),
+          redditClientSecret: $('#set-rd-secret').value.trim(),
+          douyinApiBaseUrl: $('#set-dy-url').value.trim(),
+          apifyToken: $('#set-apify-token').value.trim(),
+          defaultRegion: $('#set-region').value,
+          autoScanMinutes: Number($('#set-autoscan').value) || 0,
+        });
+        settingsDlg.close();
+        toast('Đã lưu cài đặt nguồn Trend Radar.');
       });
-      settingsDlg.close();
-      toast('Đã lưu cài đặt nguồn Trend Radar.');
     });
     $('#fmt-cancel-btn')?.addEventListener('click', () => $('#format-save-dialog').close());
   }

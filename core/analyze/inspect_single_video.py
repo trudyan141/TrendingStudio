@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import certifi
@@ -13,6 +14,12 @@ os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
 
 from faster_whisper import WhisperModel
+
+
+def _emit_progress(pct: int, msg: str) -> None:
+    """Emit structured stage progress on stderr while keeping stdout pure JSON."""
+    sys.stderr.write(f"PROGRESS:{pct}:{msg}\n")
+    sys.stderr.flush()
 
 
 def _find_node_bins() -> tuple[str, str]:
@@ -81,6 +88,7 @@ def _decode_audio(ffmpeg: str, video_path: Path) -> np.ndarray:
 
 def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
+    _emit_progress(10, "Đang khởi tạo công cụ (yt-dlp & ffmpeg)…")
     ffmpeg, ffprobe = _find_node_bins()
     yt_dlp = _find_yt_dlp()
     env = os.environ.copy()
@@ -88,6 +96,7 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
     env.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
 
     # 1. Fetch clean metadata JSON first
+    _emit_progress(22, "Bước 1/5: Đang lấy thông tin video (yt-dlp)…")
     meta_proc = subprocess.run(
         [yt_dlp, "--no-warnings", "--dump-single-json", "--no-playlist", url],
         capture_output=True,
@@ -101,6 +110,7 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
     # 2. Download video (<=720p for fast local inspection)
     video_path = out_dir / "source.mp4"
     if not video_path.exists():
+        _emit_progress(42, "Bước 2/5: Đang tải video 720p (yt-dlp)…")
         dl_cmd = [
             yt_dlp,
             "--no-warnings",
@@ -118,6 +128,8 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
         dl_proc = subprocess.run(dl_cmd, capture_output=True, text=True, env=env)
         if dl_proc.returncode != 0 or not video_path.exists():
             raise RuntimeError(f"yt-dlp download failed: {dl_proc.stderr.strip()[:400]}")
+    else:
+        _emit_progress(42, "Bước 2/5: Video đã có sẵn trong cache…")
 
     # 3. Probe duration & dimensions
     probe_raw = subprocess.check_output(
@@ -131,6 +143,7 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
     height = int(v_stream.get("height") or 0)
 
     # 4. Shot cuts & single 4x4 contact sheet (ultra-low vision token footprint)
+    _emit_progress(62, "Bước 3/5: Đang đếm cú cắt cảnh & xuất lưới 4x4 (ffmpeg)…")
     cuts = _detect_cuts(ffmpeg, video_path)
     total_shots = len(cuts) + 1
     avg_shot_sec = round(duration_sec / max(total_shots, 1), 2)
@@ -138,6 +151,7 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
     _extract_grid_4x4(ffmpeg, video_path, grid_path, duration_sec)
 
     # 5. Transcribe locally with faster-whisper
+    _emit_progress(80, "Bước 4/5: Đang bóc tách lời thoại (faster-whisper)…")
     audio_arr = _decode_audio(ffmpeg, video_path)
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
     segments_iter, info = model.transcribe(audio_arr, word_timestamps=False)
@@ -182,6 +196,7 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
         "gridImage": "frames_4x4.jpg",
     }
 
+    _emit_progress(96, "Bước 5/5: Đang lưu inspection.json & summary.md…")
     (out_dir / "inspection.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     summary_md = (
         f"# Video Inspection: {payload['title']}\n"

@@ -26,6 +26,20 @@
     </div>
   </header>
 
+  <div id="studio-activity-bar" class="studio-activity-bar" role="status" aria-live="polite" hidden>
+    <div class="activity-row">
+      <span class="spin-ring" aria-hidden="true"></span>
+      <strong id="activity-title"></strong>
+      <span id="activity-detail" class="activity-detail"></span>
+      <span class="activity-meta">
+        <span id="activity-pct"></span>
+        <span id="activity-elapsed">00:00</span>
+        <span id="activity-extra" class="badge" hidden></span>
+      </span>
+    </div>
+    <div class="activity-track"><div id="activity-fill" class="activity-fill"></div></div>
+  </div>
+
   <main>
     <div class="tabs">
       <div class="tablist" focusgroup="tablist nomemory" aria-label="Khu vực làm việc">
@@ -112,6 +126,7 @@
               </select>
             </div>
 
+            <div id="trend-toolbar-progress" class="toolbar-progress-slot" hidden></div>
             <div class="trend-status-strip" id="trend-status-strip"></div>
           </section>
 
@@ -421,6 +436,8 @@
                 <div class="thumb-row" id="ep-thumbs"></div>
               </div>
             </div>
+
+            <div id="job-progress-card" class="job-progress-slot" hidden></div>
 
             <div class="stepper-panel" id="stepper-panel">
               <div class="stepper-head">
