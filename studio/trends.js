@@ -2101,36 +2101,33 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     routeHint.style.margin = '0';
     if (studioSupports) {
       routeHint.textContent = en
-        ? `✅ Studio already supports this style (${matchedLabel}) — click below to create your new video.`
-        : `✅ TrendingStudio đã hỗ trợ dạng này (${matchedLabel}) — bấm nút bên dưới để qua bước tạo video mới ngay.`;
+        ? `✅ Recommended: Studio already supports this style (${matchedLabel}). You can still ask Antigravity to code a new Engine if needed.`
+        : `✅ Gợi ý: TrendingStudio đã hỗ trợ dạng này (${matchedLabel}). Bạn vẫn có thể bấm nút bên cạnh nếu muốn code thêm Engine mới.`;
       createBtn.className = 'btn btn-sm primary';
       createBtn.textContent = en ? `Create New Video (${matchedLabel}) →` : `Tạo video mới (${matchedLabel}) →`;
       codeEngineBtn.className = 'btn btn-sm';
-      btnRow.append(createBtn);
+      codeEngineBtn.textContent = en ? '✨ Code New Engine (Antigravity)' : '✨ Giao Antigravity code Engine mới';
+      btnRow.append(createBtn, codeEngineBtn);
     } else {
       routeHint.textContent = en
-        ? '✨ This video uses a NEW style not yet in TrendingStudio — let Antigravity code a new Engine/Template first.'
-        : '✨ Dạng video này chưa có sẵn trong TrendingStudio — bấm nút bên dưới để Antigravity tự code thêm Engine mới vào Studio.';
+        ? '✨ Recommended: This looks like a NEW style — let Antigravity code a new Engine, or create with existing Studio formats.'
+        : '✨ Gợi ý: Dạng này có thể chưa có sẵn trong Studio — bấm nút cam để Antigravity code Engine mới, hoặc bấm nút kế bên để vẫn tạo bằng dạng sẵn có.';
       codeEngineBtn.className = 'btn btn-sm primary';
-      codeEngineBtn.textContent = en ? '✨ Build New Engine with Antigravity →' : '✨ Giao Antigravity code Engine mới →';
+      codeEngineBtn.textContent = en ? '✨ Code New Engine (Antigravity) →' : '✨ Giao Antigravity code Engine mới →';
       createBtn.className = 'btn btn-sm';
-      createBtn.textContent = en ? 'Or force-create with existing Studio →' : 'Hoặc vẫn tạo bằng dạng có sẵn →';
-      btnRow.append(codeEngineBtn);
+      createBtn.textContent = en ? 'Create with Existing Studio →' : 'Tạo video mới (Studio sẵn có) →';
+      btnRow.append(codeEngineBtn, createBtn);
     }
 
     const advDet = document.createElement('details');
     advDet.className = 'report-collapse';
     const advSum = document.createElement('summary');
-    advSum.textContent = en ? 'Advanced options (Save preset / Alternate action)' : 'Tuỳ chọn nâng cao (Lưu mẫu dùng lại / Chế độ khác)';
+    advSum.textContent = en ? 'Advanced (Save DNA preset)' : 'Tuỳ chọn nâng cao (Lưu preset mẫu dùng lại)';
     const advBody = document.createElement('div');
     advBody.className = 'report-collapse-body';
     const advRow = document.createElement('div');
     advRow.className = 'insp-btn-row';
-    if (studioSupports) {
-      advRow.append(saveFmtBtn, codeEngineBtn);
-    } else {
-      advRow.append(createBtn, saveFmtBtn);
-    }
+    advRow.append(saveFmtBtn);
     advBody.append(advRow);
     advDet.append(advSum, advBody);
 
