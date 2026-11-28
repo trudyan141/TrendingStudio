@@ -403,6 +403,7 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     activeInspectProg: null,
     stepFeedback: {},
     translations: {},
+    topicSummaries: {}, // `${lang}:${itemId}` -> TopicSummaryEntry
     selectedTopicIdx: 0,
     customTopicText: '',
     lastDnaPrompt: '',
@@ -1114,7 +1115,22 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     }
     renderInspector();
     const pickedItem = (st.scanResult?.items ?? []).find((x) => x.id === itemId);
-    if (pickedItem) ensureItemTranslation(pickedItem);
+    if (pickedItem) {
+      ensureItemTranslation(pickedItem);
+      const lang = getUiLang() === 'en' ? 'en' : 'vi';
+      const sKey = `${lang}:${pickedItem.id}`;
+      if (!st.topicSummaries[sKey]) {
+        fetch(`/api/trends/topic-summary?itemId=${encodeURIComponent(pickedItem.id)}&targetLang=${lang}`)
+          .then((r) => r.json())
+          .then((d) => {
+            if (d.ok && d.entry) {
+              st.topicSummaries[sKey] = d.entry;
+              if (st.selectedItemId === pickedItem.id) renderInspector();
+            }
+          })
+          .catch(() => {});
+      }
+    }
   }
 
   function openSaveFormatDialog(item, dna) {
@@ -1350,9 +1366,104 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     openLink.target = '_blank';
     openLink.rel = 'noopener noreferrer';
     openLink.className = 'btn btn-sm';
-    openLink.style.justifySelf = 'start';
     openLink.textContent = en ? 'Read Full Source ↗' : 'Đọc bài gốc ↗';
-    meta.append(topicTitle, desc, openLink);
+
+    const sumKey = `${en ? 'en' : 'vi'}:${item.id}`;
+    const cachedSum = st.topicSummaries[sumKey];
+    const sumBtn = document.createElement('button');
+    sumBtn.type = 'button';
+    sumBtn.className = 'btn btn-sm';
+    sumBtn.textContent = cachedSum
+      ? (en ? '🔄 Refresh Summary (Gemini)' : '🔄 Tóm tắt lại (Gemini)')
+      : (en ? '📄 Summarize Article (Gemini Flash)' : '📄 Lấy tóm tắt nội dung (Gemini Flash)');
+    sumBtn.addEventListener('click', () => {
+      withButtonLoading(sumBtn, en ? 'Summarizing…' : 'Đang đọc & tóm tắt…', async () => {
+        const task = startGlobalTask({
+          title: en ? 'Summarizing topic via Gemini Flash REST API' : 'Đang tóm tắt chủ đề qua Gemini Flash API',
+          detail: item.title,
+          indeterminate: true,
+        });
+        try {
+          const out = await postJson('/api/trends/topic-summary', {
+            itemId: item.id,
+            title: item.title,
+            description: item.description || '',
+            url: item.url,
+            targetLang: en ? 'en' : 'vi',
+            forceRefresh: Boolean(cachedSum),
+          });
+          if (out.needsApiKey) {
+            toast(out.error || 'Chưa có Gemini API Key — đang mở Cài đặt nguồn.', 'error');
+            await openSettingsDialog();
+            $('#set-gemini-key')?.focus();
+            return;
+          }
+          if (!out.ok || !out.entry) {
+            toast(out.error || 'Không tóm tắt được chủ đề này.', 'error');
+            return;
+          }
+          st.topicSummaries[sumKey] = out.entry;
+          renderInspector();
+          toast(
+            out.cached
+              ? (en ? 'Loaded cached summary (0 tokens).' : 'Đã nạp tóm tắt từ cache (0 token).')
+              : (en
+                  ? `Summarized via ${out.entry.model} (${out.entry.totalTokens.toLocaleString()} tokens).`
+                  : `Đã tóm tắt bằng ${out.entry.model} (tốn ${out.entry.totalTokens.toLocaleString()} tokens · đã lưu cache).`)
+          );
+        } finally {
+          task.done();
+        }
+      });
+    });
+
+    const actRow = document.createElement('div');
+    actRow.className = 'insp-btn-row';
+    actRow.append(sumBtn, openLink);
+    meta.append(topicTitle, desc, actRow);
+
+    if (cachedSum) {
+      const sCard = document.createElement('div');
+      sCard.className = 'topic-summary-card';
+      const sHead = document.createElement('strong');
+      sHead.textContent = en ? `📄 AI Summary (${cachedSum.model})` : `📄 Tóm tắt nội dung (${cachedSum.model})`;
+      const sText = document.createElement('span');
+      sText.textContent = cachedSum.summary;
+      sCard.append(sHead, sText);
+      if (cachedSum.keyPoints?.length) {
+        const ul = document.createElement('ul');
+        for (const kp of cachedSum.keyPoints) {
+          const li = document.createElement('li');
+          li.textContent = kp;
+          ul.append(li);
+        }
+        sCard.append(ul);
+      }
+      if (cachedSum.videoAngle) {
+        const ang = document.createElement('div');
+        ang.className = 'topic-summary-angle';
+        const angTxt = document.createElement('span');
+        angTxt.textContent = `💡 ${en ? 'Suggested Video Angle:' : 'Góc làm video gợi ý:'} ${cachedSum.videoAngle}`;
+        const useAngBtn = document.createElement('button');
+        useAngBtn.type = 'button';
+        useAngBtn.className = 'btn btn-sm';
+        useAngBtn.style.justifySelf = 'start';
+        useAngBtn.textContent = en ? 'Use as topic in Step 3' : 'Dùng góc này cho Bước 3';
+        useAngBtn.addEventListener('click', () => {
+          st.customTopicText = cachedSum.videoAngle;
+          renderInspector();
+          toast(en ? 'Applied video angle to Step 3 topic.' : 'Đã điền góc làm video vào ô chủ đề Bước 3!');
+        });
+        ang.append(angTxt, useAngBtn);
+        sCard.append(ang);
+      }
+      const metaFoot = document.createElement('small');
+      metaFoot.className = 'hint';
+      metaFoot.style.margin = '0';
+      metaFoot.textContent = `${cachedSum.model} · ${Number(cachedSum.totalTokens || 0).toLocaleString()} tokens · ${en ? 'Cached' : 'Đã lưu cache'}`;
+      sCard.append(metaFoot);
+      meta.append(sCard);
+    }
     card.append(meta);
     pBody.append(card);
     det.append(sum, pBody);
@@ -2373,7 +2484,22 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     renderPagination();
     renderInspector();
     const pickedItem = (st.scanResult?.items ?? []).find((x) => x.id === itemId);
-    if (pickedItem) ensureItemTranslation(pickedItem);
+    if (pickedItem) {
+      ensureItemTranslation(pickedItem);
+      const lang = getUiLang() === 'en' ? 'en' : 'vi';
+      const sKey = `${lang}:${pickedItem.id}`;
+      if (!st.topicSummaries[sKey]) {
+        fetch(`/api/trends/topic-summary?itemId=${encodeURIComponent(pickedItem.id)}&targetLang=${lang}`)
+          .then((r) => r.json())
+          .then((d) => {
+            if (d.ok && d.entry) {
+              st.topicSummaries[sKey] = d.entry;
+              if (st.selectedItemId === pickedItem.id) renderInspector();
+            }
+          })
+          .catch(() => {});
+      }
+    }
   });
 
   bootTrends().catch(() => {});

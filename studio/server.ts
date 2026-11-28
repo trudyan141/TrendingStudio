@@ -46,7 +46,9 @@ import {
   inspectTrendUrl,
   listTrendsFromCache,
   readInspectedData,
+  readTopicSummaryCache,
   runDirectGeminiVisionAudit,
+  summarizeTopicViaGemini,
   readTrendSettings,
   sanitizeItemId,
   saveTrendSettings,
@@ -1110,6 +1112,27 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const body = await readBody(req);
     const itemIds = Array.isArray(body.itemIds) ? body.itemIds.map(String) : [];
     const result = await runDirectGeminiVisionAudit(itemIds);
+    return sendJson(res, 200, result);
+  }
+
+  if (method === 'GET' && path === '/api/trends/topic-summary') {
+    const itemId = url.searchParams.get('itemId') ?? '';
+    const lang = url.searchParams.get('targetLang') === 'en' ? 'en' : 'vi';
+    const key = `${lang}:${sanitizeItemId(itemId)}`;
+    const entry = readTopicSummaryCache()[key] ?? null;
+    return sendJson(res, 200, { ok: true, entry });
+  }
+
+  if (method === 'POST' && path === '/api/trends/topic-summary') {
+    const body = await readBody(req);
+    const result = await summarizeTopicViaGemini({
+      itemId: String(body.itemId ?? ''),
+      title: String(body.title ?? ''),
+      description: String(body.description ?? ''),
+      url: String(body.url ?? ''),
+      targetLang: body.targetLang === 'en' ? 'en' : 'vi',
+      forceRefresh: Boolean(body.forceRefresh),
+    });
     return sendJson(res, 200, result);
   }
 

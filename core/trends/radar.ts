@@ -23,6 +23,7 @@ const INSPECTED_DIR = resolve(TRENDS_DIR, 'inspected');
 const DNA_CACHE_DIR = resolve(TRENDS_DIR, 'dna_cache');
 const VISION_GRIDS_DIR = resolve(TRENDS_DIR, 'vision_grids');
 const VISION_CACHE_PATH = resolve(TRENDS_DIR, 'vision_cache.json');
+const TOPIC_SUMMARY_CACHE_PATH = resolve(TRENDS_DIR, 'topic_summary_cache.json');
 const LATEST_SCAN_PATH = resolve(SCANS_DIR, 'latest.json');
 const SETTINGS_PATH = resolve(TRENDS_DIR, 'settings.json');
 const CACHE_TTL_MS = 30 * 60 * 1000;
@@ -491,6 +492,192 @@ export async function runDirectGeminiVisionAudit(itemIds: string[]): Promise<{
       totalTokenCount: Number(data.usageMetadata?.totalTokenCount ?? 0),
     },
   };
+}
+
+export interface TopicSummaryEntry {
+  itemId: string;
+  targetLang: 'vi' | 'en';
+  translatedTitle: string;
+  summary: string;
+  keyPoints: string[];
+  videoAngle: string;
+  model: string;
+  totalTokens: number;
+  usedSearchGrounding?: boolean;
+  createdAt: string;
+}
+
+export function readTopicSummaryCache(): Record<string, TopicSummaryEntry> {
+  if (!existsSync(TOPIC_SUMMARY_CACHE_PATH)) return {};
+  try {
+    return JSON.parse(readFileSync(TOPIC_SUMMARY_CACHE_PATH, 'utf8')) as Record<string, TopicSummaryEntry>;
+  } catch {
+    return {};
+  }
+}
+
+function saveTopicSummaryCache(key: string, entry: TopicSummaryEntry): void {
+  ensureTrendDirs();
+  const next = { ...readTopicSummaryCache(), [key]: entry };
+  writeFileSync(TOPIC_SUMMARY_CACHE_PATH, JSON.stringify(next, null, 2));
+}
+
+async function fetchReadablePageText(url: string): Promise<string> {
+  if (!url || !url.startsWith('http')) return '';
+  // Skip search-result pages that block anonymous bots (Douyin/Weibo/Baidu search)
+  if (/douyin\.com\/search|s\.weibo\.com\/weibo|baidu\.com\/s\?/i.test(url)) return '';
+  try {
+    const resp = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!resp.ok) return '';
+    const html = await resp.text();
+    const cleaned = html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleaned.slice(0, 4200);
+  } catch {
+    return '';
+  }
+}
+
+export async function summarizeTopicViaGemini(params: {
+  itemId: string;
+  title: string;
+  description?: string;
+  url?: string;
+  targetLang: 'vi' | 'en';
+  forceRefresh?: boolean;
+}): Promise<{
+  ok: boolean;
+  cached?: boolean;
+  needsApiKey?: boolean;
+  entry?: TopicSummaryEntry;
+  error?: string;
+}> {
+  const lang = params.targetLang === 'en' ? 'en' : 'vi';
+  const cacheKey = `${lang}:${sanitizeItemId(params.itemId)}`;
+  if (!params.forceRefresh) {
+    const hit = readTopicSummaryCache()[cacheKey];
+    if (hit) return { ok: true, cached: true, entry: hit };
+  }
+
+  const settings = readTrendSettings();
+  const apiKey = (settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+  const model = (settings.geminiVisionModel || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
+  if (!apiKey) {
+    return {
+      ok: false,
+      needsApiKey: true,
+      error: 'Chưa có Gemini API Key — hãy dán key miễn phí từ Google AI Studio vào Cài đặt nguồn.',
+    };
+  }
+
+  const pageText = await fetchReadablePageText(params.url || '');
+  const useSearch = pageText.length < 220;
+  const outLangName = lang === 'en' ? 'English' : 'Vietnamese (Tiếng Việt tự nhiên, dễ hiểu)';
+  const prompt = [
+    `You are a viral content researcher. Summarize this trending topic in ${outLangName}.`,
+    `Original title: ${params.title}`,
+    params.description ? `Snippet: ${params.description}` : '',
+    pageText ? `Article excerpt:\n${pageText}` : 'Note: Full article text could not be fetched directly; use your knowledge / search to explain what this trending topic is about accurately.',
+    `Return ONLY a valid JSON object with keys:`,
+    `- "translatedTitle": string (title translated cleanly into ${outLangName})`,
+    `- "summary": string (3-4 clear sentences explaining what happened and why it is trending)`,
+    `- "keyPoints": string[] (exactly 3 concise bullet facts/takeaways)`,
+    `- "videoAngle": string (1 punchy 45-60s viral video hook + twist angle for this topic)`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const reqBody: Record<string, unknown> = {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.2,
+      maxOutputTokens: 650,
+      ...(useSearch ? {} : { responseMimeType: 'application/json' }),
+    },
+    ...(useSearch ? { tools: [{ google_search: {} }] } : {}),
+  };
+
+  let resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(reqBody),
+    signal: AbortSignal.timeout(25_000),
+  });
+  let rawText = await resp.text();
+
+  // If google_search tool isn't enabled on this model/key, retry cleanly without tool
+  if (!resp.ok && useSearch) {
+    resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 650 },
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+    rawText = await resp.text();
+  }
+
+  if (!resp.ok) {
+    let msg = `Gemini API HTTP ${resp.status}`;
+    try {
+      const ej = JSON.parse(rawText) as { error?: { message?: string } };
+      if (ej.error?.message) msg = `Gemini API (${model}): ${ej.error.message}`;
+    } catch {}
+    return { ok: false, error: msg };
+  }
+
+  const data = JSON.parse(rawText) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    usageMetadata?: { totalTokenCount?: number };
+  };
+  const textOut = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('').trim() ?? '';
+  const jsonMatch = /\{[\s\S]*\}/.exec(textOut.replace(/^```json\s*/i, '').replace(/```$/i, '').trim());
+  let parsed: Partial<TopicSummaryEntry> = {};
+  try {
+    parsed = JSON.parse(jsonMatch ? jsonMatch[0] : textOut) as Partial<TopicSummaryEntry>;
+  } catch {
+    parsed = {
+      translatedTitle: params.title,
+      summary: textOut.slice(0, 600),
+      keyPoints: [],
+      videoAngle: '',
+    };
+  }
+
+  const entry: TopicSummaryEntry = {
+    itemId: params.itemId,
+    targetLang: lang,
+    translatedTitle: String(parsed.translatedTitle || params.title),
+    summary: String(parsed.summary || textOut.slice(0, 500)),
+    keyPoints: Array.isArray(parsed.keyPoints) ? parsed.keyPoints.map(String).slice(0, 4) : [],
+    videoAngle: String(parsed.videoAngle || ''),
+    model,
+    totalTokens: Number(data.usageMetadata?.totalTokenCount ?? 0),
+    usedSearchGrounding: useSearch,
+    createdAt: new Date().toISOString(),
+  };
+  saveTopicSummaryCache(cacheKey, entry);
+  return { ok: true, cached: false, entry };
 }
 
 export async function scanTrends(opts: {

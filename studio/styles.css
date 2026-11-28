@@ -730,6 +730,15 @@ body.monitor-popout .monitor-tab-body { padding: 14px 18px 24px; }
   border-radius: 6px; padding: 8px 10px; display: grid; gap: 3px; color: #e2e8f0;
 }
 .insp-translated-box small { color: #7dd3fc; font-size: 11px; font-weight: 700; }
+.topic-summary-card {
+  background: #101722; border: 1px solid #2b3c54; border-radius: 6px; padding: 10px 12px;
+  display: grid; gap: 6px; color: #dbe5f3; font-size: 12.5px; line-height: 1.5;
+}
+.topic-summary-card ul { margin: 0; padding-inline-start: 16px; display: grid; gap: 3px; color: #cbd5e1; }
+.topic-summary-angle {
+  background: rgb(240 148 54 / 0.1); border: 1px solid rgb(240 148 54 / 0.35);
+  border-radius: 5px; padding: 6px 8px; color: #fde68a; font-size: 12px; display: grid; gap: 4px;
+}
 .insp-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .insp-preview-collapse { background: var(--control); border: 1px solid var(--hairline); border-radius: var(--radius); overflow: hidden; }
 .insp-preview-collapse > summary {
