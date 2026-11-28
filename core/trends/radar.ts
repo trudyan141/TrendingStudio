@@ -82,12 +82,14 @@ export function readInspectedData(itemId: string): {
   dna: ViralDnaSpec | null;
   hasGrid: boolean;
   gridUrl: string | null;
+  videoUrl: string | null;
   outDirRel: string;
 } {
   const safe = sanitizeItemId(itemId);
   const dir = resolve(INSPECTED_DIR, safe);
   const inspPath = resolve(dir, 'inspection.json');
   const gridPath = resolve(dir, 'frames_4x4.jpg');
+  const videoPath = resolve(dir, 'source.mp4');
   let inspection: Record<string, unknown> | null = null;
   if (existsSync(inspPath)) {
     try {
@@ -97,11 +99,13 @@ export function readInspectedData(itemId: string): {
     }
   }
   const hasGrid = existsSync(gridPath);
+  const hasVideo = existsSync(videoPath);
   return {
     inspection,
     dna: readCachedDna(safe),
     hasGrid,
     gridUrl: hasGrid ? `/media/trends/inspected/${encodeURIComponent(safe)}/frames_4x4.jpg` : null,
+    videoUrl: hasVideo ? `/media/trends/inspected/${encodeURIComponent(safe)}/source.mp4` : null,
     outDirRel: `workspace/trends/inspected/${safe}`,
   };
 }

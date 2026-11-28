@@ -1093,6 +1093,133 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     dlg.showModal();
   }
 
+  function buildInlineVideoPreview(item, localVideoUrl, en) {
+    const det = document.createElement('details');
+    det.className = 'insp-preview-collapse';
+    det.open = true;
+
+    const sum = document.createElement('summary');
+    const sumLabel = document.createElement('span');
+    sumLabel.textContent = en ? '▶ Inline Preview' : '▶ Xem trước video tại chỗ';
+    sum.append(sumLabel);
+
+    const pBody = document.createElement('div');
+    pBody.className = 'insp-preview-body';
+
+    const makeFrameWrap = (isVertical) => {
+      const w = document.createElement('div');
+      w.className = `insp-preview-frame-wrap${isVertical ? ' is-vertical' : ''}`;
+      return w;
+    };
+
+    // 1. Local MP4 (if Step 1 already downloaded source.mp4)
+    if (localVideoUrl) {
+      sumLabel.textContent = en ? '▶ Inline Preview (Local MP4)' : '▶ Xem trước video tại chỗ (MP4 đã tải)';
+      const wrap = makeFrameWrap(item.platform === 'tiktok' || item.durationSec <= 65);
+      const vid = document.createElement('video');
+      vid.controls = true;
+      vid.playsInline = true;
+      vid.preload = 'metadata';
+      if (item.thumbnail) vid.poster = item.thumbnail;
+      vid.src = localVideoUrl;
+      wrap.append(vid);
+      pBody.append(wrap);
+      det.append(sum, pBody);
+      return det;
+    }
+
+    // 2. YouTube official nocookie embed
+    const ytMatch =
+      /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/.exec(item.url || '') ||
+      (item.platform === 'youtube' ? /^yt_([a-zA-Z0-9_-]{11})$/.exec(item.id || '') : null);
+    if (ytMatch) {
+      const ytId = ytMatch[1];
+      const isShort = (item.url || '').includes('/shorts/') || (item.durationSec > 0 && item.durationSec <= 65);
+      const wrap = makeFrameWrap(isShort);
+      const iframe = document.createElement('iframe');
+      iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytId)}?rel=0&modestbranding=1`;
+      iframe.title = item.title;
+      iframe.loading = 'lazy';
+      iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+      iframe.allowFullscreen = true;
+      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+      wrap.append(iframe);
+      pBody.append(wrap);
+      det.append(sum, pBody);
+      return det;
+    }
+
+    // 3. Bilibili official HTML5 player embed
+    const biliMatch =
+      /bilibili\.com\/video\/(BV[0-9A-Za-z]+)/i.exec(item.url || '') ||
+      (item.platform === 'bilibili' ? /^bili_(BV[0-9A-Za-z]+)$/i.exec(item.id || '') : null);
+    if (biliMatch) {
+      const bvid = biliMatch[1];
+      const wrap = makeFrameWrap(false);
+      const iframe = document.createElement('iframe');
+      iframe.src = `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvid)}&page=1&high_quality=1&danmaku=0&autoplay=0`;
+      iframe.title = item.title;
+      iframe.loading = 'lazy';
+      iframe.allowFullscreen = true;
+      iframe.referrerPolicy = 'no-referrer';
+      wrap.append(iframe);
+      pBody.append(wrap);
+      det.append(sum, pBody);
+      return det;
+    }
+
+    // 4. TikTok official v2 embed
+    const ttMatch =
+      /tiktok\.com\/[^/]+\/video\/(\d+)/i.exec(item.url || '') ||
+      (item.platform === 'tiktok' ? /^tt_(\d+)$/.exec(item.id || '') : null);
+    if (ttMatch) {
+      const ttId = ttMatch[1];
+      const wrap = makeFrameWrap(true);
+      const iframe = document.createElement('iframe');
+      iframe.src = `https://www.tiktok.com/embed/v2/${encodeURIComponent(ttId)}`;
+      iframe.title = item.title;
+      iframe.loading = 'lazy';
+      iframe.allow = 'encrypted-media; fullscreen';
+      iframe.allowFullscreen = true;
+      wrap.append(iframe);
+      pBody.append(wrap);
+      det.append(sum, pBody);
+      return det;
+    }
+
+    // 5. Graceful preview card for Topic Radar / non-embeddable platforms
+    sumLabel.textContent = en ? '🖼 Quick Preview' : '🖼 Xem nhanh nội dung';
+    const card = document.createElement('div');
+    card.className = 'insp-preview-fallback';
+    if (item.thumbnail) {
+      const img = document.createElement('img');
+      img.src = item.thumbnail;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      card.append(img);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'insp-preview-fallback-meta';
+    const desc = document.createElement('span');
+    desc.textContent = item.description
+      ? item.description.slice(0, 140)
+      : item.isTopicRadarOnly
+        ? (en ? 'Topic Radar trend (no video file — turn directly into an original AI script).' : 'Chủ đề nóng dạng chữ (không phải file video — có thể chuyển thẳng thành kịch bản AI).')
+        : (en ? 'This platform blocks direct embed — run Step 1 to download & play locally.' : 'Nền tảng này không hỗ trợ nhúng trực tiếp — chạy Bước 1 để tải về phát tại chỗ.');
+    const openLink = document.createElement('a');
+    openLink.href = item.url;
+    openLink.target = '_blank';
+    openLink.rel = 'noopener noreferrer';
+    openLink.className = 'btn btn-sm';
+    openLink.style.justifySelf = 'start';
+    openLink.textContent = en ? 'Open Source ↗' : 'Mở nguồn gốc ↗';
+    meta.append(desc, openLink);
+    card.append(meta);
+    pBody.append(card);
+    det.append(sum, pBody);
+    return det;
+  }
+
   function renderInspector() {
     const empty = $('#inspector-empty');
     const body = $('#inspector-body');
@@ -1810,7 +1937,8 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       step3.append(s3Box);
     }
 
-    body.append(head, metrics, nextBanner, auditBox, step1, step2, step3);
+    const previewBox = buildInlineVideoPreview(item, st.inspected?.videoUrl || null, en);
+    body.append(head, metrics, previewBox, nextBanner, auditBox, step1, step2, step3);
     wireHintPopovers(body);
   }
 
