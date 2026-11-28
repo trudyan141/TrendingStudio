@@ -560,8 +560,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
   if (method === 'POST' && path === '/api/antigravity/start') {
     const brief = await readBody(req);
-    saveBrief(brief);
-    const promptText = buildPrompt(brief);
+    const hasCustomPrompt = typeof brief.customPrompt === 'string' && brief.customPrompt.trim().length > 0;
+    if (!hasCustomPrompt) saveBrief(brief);
+    const promptText = hasCustomPrompt ? String(brief.customPrompt).trim() : buildPrompt(brief);
     const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
     const token = process.env.ANTIGRAVITY_CSRF_TOKEN;
     if (!addr || !token) {
@@ -569,12 +570,18 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         ok: false,
         fallbackCopy: true,
         promptText,
-        reason: 'Studio không chạy bên trong Antigravity nên chưa có địa chỉ kết nối. Đã lưu brief, hãy dán lệnh vào chat.',
+        reason: hasCustomPrompt
+          ? 'Studio chạy ngoài Antigravity — đã tạo lệnh mở rộng Engine mới, hãy dán vào chat Antigravity.'
+          : 'Studio không chạy bên trong Antigravity nên chưa có địa chỉ kết nối. Đã lưu brief, hãy dán lệnh vào chat.',
       });
     }
     try {
+      const convTitle =
+        typeof brief.title === 'string' && brief.title.trim()
+          ? brief.title.trim()
+          : `${brief.mode === 'auto' ? 'Studio A–Z' : 'Studio'}: ${String(brief.episodeId ?? 'tập mới')}`;
       const body: Record<string, unknown> = {
-        title: `${brief.mode === 'auto' ? 'Studio A–Z' : 'Studio'}: ${String(brief.episodeId ?? 'tập mới')}`,
+        title: convTitle,
         model: 'pro',
         tags: ['studio-ui'],
         prompt: [{ text: promptText }],

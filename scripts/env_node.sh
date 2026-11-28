@@ -29,7 +29,7 @@ if [ -z "$ARM64_BIN" ]; then
   exit 1
 fi
 
-export PATH="$ARM64_BIN:/usr/local/bin:/opt/homebrew/bin:$PATH"
+export PATH="$ARM64_BIN:$HOME/.cargo/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
 
 if [ "$#" -gt 0 ]; then
   exec "$@"

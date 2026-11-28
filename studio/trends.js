@@ -677,6 +677,30 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     saveFmtBtn.textContent = en ? '+ Save as New Studio Format' : '+ Lưu thành Dạng Video Mới';
     saveFmtBtn.addEventListener('click', () => openSaveFormatDialog(item, dna));
 
+    const codeEngineBtn = document.createElement('button');
+    codeEngineBtn.type = 'button';
+    codeEngineBtn.className = 'btn btn-sm';
+    codeEngineBtn.textContent = en ? '✨ Code New Engine (Antigravity)' : '✨ Code Engine mới (Antigravity)';
+    codeEngineBtn.addEventListener('click', async () => {
+      const dnaRef = dna ? `workspace/trends/dna_cache/${item.id}.json` : item.url;
+      const customPrompt = [
+        `Đọc workspace/STUDIO_MEMORY.md và phân tích video hot "${item.title}" (${item.platform}, ${item.url}) từ ${dnaRef}.`,
+        `Dạng video này là mẫu mới (${item.aiAssessment.suggestedFormatNote}). Hãy thiết kế & code thêm một module/template render mới trong engines/ (hoặc mở rộng engines/hyperframes-remotion/compositions/ hay engines/threejs-2d3d/) để TrendingStudio tự sản xuất được dạng video này với chi phí 0đ API, rồi đăng ký vào core/formats/registry.ts (workspace/formats/registry.json) kèm matchSignals để lần quét trend sau tự nhận diện.`,
+      ].join('\n');
+      const out = await postJson('/api/antigravity/start', {
+        title: `New Engine: ${item.title.slice(0, 40)}`,
+        customPrompt,
+      });
+      if (out.ok) {
+        if (out.conversationId) onPinnedSession?.(out.conversationId);
+        toast(en ? 'Sent new Engine task to Antigravity — opening Agent Live!' : 'Đã giao Antigravity code thêm Engine mới — đang mở Tab Agent Live!');
+        onSwitchTab?.('#tab-monitor');
+      } else {
+        try { await navigator.clipboard.writeText(out.promptText || customPrompt); } catch {}
+        toast(out.reason || 'Đã sao chép lệnh code Engine mới để dán vào chat Antigravity.', 'error');
+      }
+    });
+
     const createBtn = document.createElement('button');
     createBtn.type = 'button';
     createBtn.className = 'btn btn-sm primary';
@@ -695,7 +719,7 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       });
     });
 
-    btnRow.append(saveFmtBtn, createBtn);
+    btnRow.append(saveFmtBtn, codeEngineBtn, createBtn);
     step3.append(s3Title, customTopic, btnRow);
 
     body.append(head, metrics, auditBox, step1, step2, step3);
