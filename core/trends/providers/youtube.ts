@@ -272,8 +272,8 @@ export async function scanYouTubeTrends(opts: {
         const search = await yt.search(q, { type: 'video', upload_date: uploadDate });
         for (const node of search.results) {
           const r = node as unknown as Record<string, unknown>;
-          const id = String(r.video_id ?? r.content_id ?? r.id ?? '');
-          if (!id || seen.has(id)) continue;
+          const id = String(r.video_id ?? r.content_id ?? r.id ?? '').trim();
+          if (!/^[a-zA-Z0-9_-]{11}$/.test(id) || seen.has(id)) continue;
 
           const titleObj = r.title as { text?: string } | undefined;
           const authorObj = r.author as { name?: string; id?: string; url?: string } | undefined;

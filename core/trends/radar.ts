@@ -14,6 +14,7 @@ import type {
   TrendSettings,
   TrendVideoItem,
   ViralDnaSpec,
+  VisualThumbnailSignals,
 } from './types.js';
 
 const TRENDS_DIR = resolve(process.cwd(), 'workspace/trends');
@@ -161,6 +162,61 @@ function scoreAndFormatScan(
   };
 }
 
+async function classifyThumbnailsBatch(items: RawTrendItem[]): Promise<Record<string, VisualThumbnailSignals>> {
+  const targets = items
+    .filter((it) => !it.isTopicRadarOnly && Boolean(it.thumbnail) && !it.visualSignals)
+    .map((it) => ({ id: it.id, thumbnail: it.thumbnail }));
+  if (targets.length === 0) return {};
+
+  const pyBin = existsSync(resolve(process.cwd(), '.venv/bin/python'))
+    ? resolve(process.cwd(), '.venv/bin/python')
+    : 'python3';
+  const scriptPath = resolve(process.cwd(), 'core/trends/visual_classifier.py');
+  if (!existsSync(scriptPath)) return {};
+
+  return new Promise((resolveOut) => {
+    const child = spawn(pyBin, [scriptPath], { cwd: process.cwd() });
+    let stdout = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGTERM');
+      resolveOut({});
+    }, 15_000);
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.on('error', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveOut({});
+    });
+    child.on('close', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        const parsed = JSON.parse(stdout.trim() || '{}') as {
+          ok?: boolean;
+          results?: Record<string, VisualThumbnailSignals>;
+        };
+        resolveOut(parsed.ok && parsed.results ? parsed.results : {});
+      } catch {
+        resolveOut({});
+      }
+    });
+    try {
+      child.stdin?.write(JSON.stringify({ items: targets }));
+      child.stdin?.end();
+    } catch {
+      // ignore stdin errors
+    }
+  });
+}
+
 export async function scanTrends(opts: {
   forceRefresh?: boolean;
   filter?: TrendScanFilter;
@@ -190,6 +246,14 @@ export async function scanTrends(opts: {
     settings,
     onProgress: opts.onProgress,
   });
+
+  opts.onProgress?.(96, 'Đang nhận diện hình thumbnail (Người thật vs Faceless/AI, 0-token)…');
+  const visualMap = await classifyThumbnailsBatch(rawItems);
+  for (const item of rawItems) {
+    if (visualMap[item.id]) {
+      item.visualSignals = visualMap[item.id];
+    }
+  }
 
   opts.onProgress?.(98, 'Đang chấm điểm độ hot & đánh giá AI…');
 

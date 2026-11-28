@@ -800,7 +800,15 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
         studioTag.textContent = en ? '✨ New Format' : '✨ Dạng mới';
       } else {
         studioTag.className = 'hint';
-        studioTag.textContent = en ? 'Low fit' : 'Ít hợp';
+        const vc = it.visualSignals?.visualClass;
+        if (vc === 'human_talking_head' || vc === 'human_on_camera') {
+          studioTag.textContent = en ? '👤 Real Person' : '👤 Người thật quay';
+        } else {
+          studioTag.textContent = en ? 'Low fit' : 'Ít hợp';
+        }
+      }
+      if (it.visualSignals?.visualClass === 'faceless_2d_graphic' && it.aiAssessment.studioReady) {
+        studioTag.textContent = `🎨 ${studioTag.textContent}`;
       }
       aiWrap.append(aiPct, studioTag);
       cAi.append(aiWrap);

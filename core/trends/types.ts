@@ -20,6 +20,18 @@ export type MonetizationVerdict = 'safe' | 'caution' | 'risky';
 
 export type EngineId = 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video';
 
+export type VisualClass = 'human_talking_head' | 'human_on_camera' | 'faceless_2d_graphic' | 'faceless_visual';
+
+export interface VisualThumbnailSignals {
+  visualClass: VisualClass;
+  faceCount: number;
+  maxFaceAreaPct: number;
+  totalFaceAreaPct: number;
+  maxFaceConf: number;
+  flatRatioPct: number;
+  top3ColorPct: number;
+}
+
 export interface RawTrendItem {
   id: string;
   platform: PlatformId;
@@ -44,6 +56,7 @@ export interface RawTrendItem {
   coins?: number;
   sixSecRetentionPct?: number;
   isTopicRadarOnly?: boolean;
+  visualSignals?: VisualThumbnailSignals;
 }
 
 export interface TrendMetrics {
@@ -99,6 +112,7 @@ export interface TrendVideoItem {
   region: string;
   hashtags: string[];
   isTopicRadarOnly?: boolean;
+  visualSignals?: VisualThumbnailSignals;
   metrics: TrendMetrics;
   aiAssessment: AiAssessment;
   monetization: MonetizationAssessment;

@@ -268,7 +268,15 @@ export async function scanGoogleTrends(opts: {
       const pubDate = decodeXmlEntities((/<pubDate>([\s\S]*?)<\/pubDate>/.exec(body) ?? [])[1] ?? '');
       const pic = decodeXmlEntities((/<ht:picture>([\s\S]*?)<\/ht:picture>/.exec(body) ?? [])[1] ?? '');
       const newsTitle = decodeXmlEntities((/<ht:news_item_title>([\s\S]*?)<\/ht:news_item_title>/.exec(body) ?? [])[1] ?? '');
-      const link = decodeXmlEntities((/<link>([\s\S]*?)<\/link>/.exec(body) ?? [])[1] ?? `https://trends.google.com/trending?geo=${geo}`);
+      const newsUrl = decodeXmlEntities((/<ht:news_item_url>([\s\S]*?)<\/ht:news_item_url>/.exec(body) ?? [])[1] ?? '');
+      const rawLink = decodeXmlEntities((/<link>([\s\S]*?)<\/link>/.exec(body) ?? [])[1] ?? '');
+      const exploreFallback = `https://trends.google.com/trends/explore?q=${encodeURIComponent(title)}&geo=${encodeURIComponent(geo)}`;
+      const link =
+        newsUrl && newsUrl.startsWith('http')
+          ? newsUrl
+          : rawLink && rawLink.startsWith('http') && !/\/trending\/rss/i.test(rawLink)
+            ? rawLink
+            : exploreFallback;
       const publishedAt = pubDate && Number.isFinite(Date.parse(pubDate)) ? new Date(pubDate).toISOString() : new Date().toISOString();
 
       return {

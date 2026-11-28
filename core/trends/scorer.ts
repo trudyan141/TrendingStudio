@@ -30,17 +30,19 @@ const HIGH_AI_SIGNALS = [
   'why', 'how', 'secret', 'paradox', 'psychology', 'history', 'science', 'space', 'universe', 'ocean', 'nature',
   'finance', 'money', 'invest', 'inflation', 'economy', 'salary', 'market', 'data', 'chart', 'percent', 'fact',
   'facts', 'explained', 'til', 'todayilearned', 'story', 'myth', 'effect', 'trick', 'brain', 'future', '2050',
-  '2090', 'ai', 'tech', 'experiment', 'mystery', 'ancient', 'animation', 'comic', 'cartoon', '3d', 'visual',
+  '2090', 'ai generated', 'ai animation', 'ai short', 'veo', 'sora', 'midjourney', 'kling', 'experiment', 'mystery',
+  'ancient', 'animation', 'comic', 'cartoon', '3d', 'visual', 'recession', 'crash', 'bubble',
   'tại sao', 'vì sao', 'bí mật', 'nghịch lý', 'tâm lý', 'lịch sử', 'khoa học', 'vũ trụ', 'thiên nhiên',
   'tài chính', 'tiền', 'đầu tư', 'lạm phát', 'kinh tế', 'số liệu', 'biểu đồ', 'sự thật', 'kể chuyện',
   'hiệu ứng', 'câu chuyện', 'thí nghiệm', 'bí ẩn', 'hoạt hình', 'kiến thức', 'phân tích', 'so sánh',
-  '科普', '为什么', '揭秘', '历史', '心理', '财经', '经济', '数据', '宇宙', '动画', '故事', 'AI', '实验',
+  '科普', '为什么', '揭秘', '历史', '心理', '财经', '经济', '数据', '宇宙', '动画', '故事', '实验',
 ];
 
 const LOW_AI_SIGNALS = [
   'vlog', 'grwm', 'ootd', 'dance', 'choreography', 'lip sync', 'lipsync', 'mukbang', 'asmr eating', 'unboxing',
   'haul', 'concert', 'fancam', 'highlight', 'goal', 'goals', 'match highlights', 'trailer', 'reaction', 'reacts',
-  'twitch clip', 'stream clip', 'prank', 'street interview', 'birthday', 'my knees', 'my own', "guess i'm",
+  'twitch clip', 'stream clip', 'prank', 'street interview', 'podcast', 'interview', 'debate', 'commentary',
+  'talk show', 'vtc news', 'vtv', 'q&a', 'full episode', 'birthday', 'my knees', 'my own', "guess i'm",
   'me when', 'pov', 'selfie', 'boyfriend', 'girlfriend', 'my mom', 'my dad', 'my dog', 'my cat', 'pet', 'baby',
   'couple', 'wedding', 'party', 'pool', 'beach', 'gym', 'workout', 'fitness', 'makeup', 'skincare', 'outfit',
   'fashion', 'cooking', 'recipe', 'food', 'travel', 'trip', 'vacation', 'fail', 'fails', 'funny', 'comedy',
@@ -186,11 +188,38 @@ export function assessAiAndStudio(
 
   if (raw.isTopicRadarOnly) {
     aiReasons.push('Nguồn radar chủ đề nóng — rất thuận lợi chuyển thẳng thành kịch bản AI gốc');
-  } else if (highHits.length === 0 && lowHits.length === 0) {
+  }
+
+  // Layer 1B: 0-Token Computer Vision Thumbnail Signals (YuNet Face Detection + 2D Flatness)
+  const vis = raw.visualSignals;
+  let visualCap = 97;
+  if (vis && !raw.isTopicRadarOnly) {
+    if (vis.visualClass === 'human_talking_head') {
+      aiScore -= 38;
+      visualCap = 36;
+      aiReasons.unshift(
+        `👁️ CV phát hiện mặt người thật cận cảnh (Talking-Head: ${vis.faceCount} mặt, ${vis.maxFaceAreaPct}% khung hình, độ tin cậy ${Math.round(vis.maxFaceConf * 100)}%)`
+      );
+    } else if (vis.visualClass === 'human_on_camera') {
+      aiScore -= 24;
+      visualCap = 48;
+      aiReasons.unshift(
+        `👁️ CV phát hiện người thật trên khung hình (${vis.faceCount} mặt, ${vis.maxFaceAreaPct}% khung hình)`
+      );
+    } else if (vis.visualClass === 'faceless_2d_graphic') {
+      aiScore += 28;
+      aiReasons.unshift(
+        `👁️ CV xác nhận không mặt người · phong cách Hoạt hình 2D / Đồ họa phẳng (flat ${vis.flatRatioPct}%)`
+      );
+    } else if (vis.visualClass === 'faceless_visual') {
+      aiScore += 14;
+      aiReasons.unshift('👁️ CV xác nhận không có mặt người cận cảnh (Faceless / 3D / Cảnh quay)');
+    }
+  } else if (!raw.isTopicRadarOnly && highHits.length === 0 && lowHits.length === 0) {
     aiReasons.push('Ước tính sơ bộ từ tiêu đề/thời lượng (0-token) — bấm Bước 1 & 2 để AI xem hình 4×4 kiểm định chính xác');
   }
 
-  let aiFeasibility = Math.max(10, Math.min(97, Math.round(aiScore)));
+  let aiFeasibility = Math.max(10, Math.min(visualCap, Math.round(aiScore)));
   if (cachedDna?.aiAndMonetizationAudit && Number.isFinite(cachedDna.aiAndMonetizationAudit.aiFeasibilityPct)) {
     aiFeasibility = Math.max(5, Math.min(99, Math.round(cachedDna.aiAndMonetizationAudit.aiFeasibilityPct)));
     aiReasons.unshift(
@@ -226,6 +255,12 @@ export function assessAiAndStudio(
     ) {
       score += 0.35;
     }
+    if (vis?.visualClass === 'faceless_2d_graphic' && (fmt.baseEngine === 'threejs-2d3d' || fmt.baseEngine === 'hyperframes-remotion')) {
+      score += 1.25;
+    }
+    if (vis?.visualClass === 'faceless_visual' && fmt.baseEngine === 'ai-video') {
+      score += 0.85;
+    }
 
     if (score > bestMatchScore) {
       bestMatchScore = score;
@@ -233,10 +268,11 @@ export function assessAiAndStudio(
     }
   }
 
+  const isHumanCamera = vis?.visualClass === 'human_talking_head' || vis?.visualClass === 'human_on_camera';
   const studioThreshold = 1.15;
-  const studioReady = aiFeasibility >= 45 && bestFormat !== null && bestMatchScore >= studioThreshold;
-  const hasVerifiedOrPositiveSignal = Boolean(cachedDna) || raw.isTopicRadarOnly || highHits.length > 0;
-  const isNewFormatCandidate = aiFeasibility >= 68 && hasVerifiedOrPositiveSignal && !studioReady;
+  const studioReady = !isHumanCamera && aiFeasibility >= 45 && bestFormat !== null && bestMatchScore >= studioThreshold;
+  const hasVerifiedOrPositiveSignal = Boolean(cachedDna) || raw.isTopicRadarOnly || highHits.length > 0 || vis?.visualClass === 'faceless_2d_graphic';
+  const isNewFormatCandidate = !isHumanCamera && aiFeasibility >= 68 && hasVerifiedOrPositiveSignal && !studioReady;
 
   if (studioReady && bestFormat) {
     return {
@@ -398,6 +434,7 @@ export function scoreRawItem(
     region: raw.region,
     hashtags: raw.hashtags,
     isTopicRadarOnly: raw.isTopicRadarOnly,
+    visualSignals: raw.visualSignals,
     metrics,
     aiAssessment,
     monetization,
