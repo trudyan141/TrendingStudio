@@ -45,8 +45,8 @@ import {
   buildDnaAnalysisPrompt,
   inspectTrendUrl,
   listTrendsFromCache,
-  prepareFlashVisionAuditGrid,
   readInspectedData,
+  runDirectGeminiVisionAudit,
   readTrendSettings,
   sanitizeItemId,
   saveTrendSettings,
@@ -1109,49 +1109,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
   if (method === 'POST' && path === '/api/trends/vision-audit') {
     const body = await readBody(req);
     const itemIds = Array.isArray(body.itemIds) ? body.itemIds.map(String) : [];
-    const prep = await prepareFlashVisionAuditGrid(itemIds);
-    if (!prep.ok || !prep.promptText) {
-      return sendJson(res, 200, prep);
-    }
-    const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
-    const token = process.env.ANTIGRAVITY_CSRF_TOKEN;
-    if (!addr || !token) {
-      return sendJson(res, 200, {
-        ...prep,
-        sentToAntigravity: false,
-        reason: `Đã ghép lưới ${prep.manifest?.length ?? 0} clip mới (bỏ qua ${prep.skippedCached} clip đã cache · ~${prep.estTokens} tokens). Dán lệnh vào chat Antigravity (Flash) rồi bấm Reload.`,
-      });
-    }
-    try {
-      const reqBody: Record<string, unknown> = {
-        title: `Vision Audit (${prep.manifest?.length ?? 0} clips)`,
-        model: 'flash',
-        tags: ['trend-vision-audit'],
-        prompt: [{ text: prep.promptText }],
-      };
-      if (process.env.ANTIGRAVITY_PROJECT_ID) reqBody.projectId = process.env.ANTIGRAVITY_PROJECT_ID;
-      const r = await fetch(`http://${addr}/product.v1.ConversationService/CreateConversation`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Connect-Protocol-Version': '1',
-          'x-antigravity-csrf-token': token,
-        },
-        body: JSON.stringify(reqBody),
-      });
-      const text = await r.text();
-      if (!r.ok) throw new Error(`HTTP ${r.status}: ${text.slice(0, 120)}`);
-      const parsed = JSON.parse(text) as { conversationId?: string; id?: string };
-      const conversationId = String(parsed.conversationId ?? parsed.id ?? '');
-      if (conversationId) pinnedConversationId = conversationId;
-      return sendJson(res, 200, { ...prep, sentToAntigravity: true, conversationId });
-    } catch (err) {
-      return sendJson(res, 200, {
-        ...prep,
-        sentToAntigravity: false,
-        reason: `Không gọi được Antigravity (${(err as Error).message}) — đã sao chép lệnh duyệt lưới 4×4 vào clipboard.`,
-      });
-    }
+    const result = await runDirectGeminiVisionAudit(itemIds);
+    return sendJson(res, 200, result);
   }
 
   if (method === 'POST' && path === '/api/trends/analyze') {

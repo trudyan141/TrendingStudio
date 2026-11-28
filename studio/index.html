@@ -603,8 +603,22 @@
 
   <dialog id="trend-settings-dialog" closedby="any" aria-labelledby="trend-settings-title">
     <h1 id="trend-settings-title" data-i18n="dlgSettingsTitle">Cài đặt Nguồn Trend Radar</h1>
-    <p class="hint">Tất cả 8 nguồn đã chạy mặc định 0-Key. Các ô bên dưới là tuỳ chọn nếu bạn muốn tăng quota hoặc dùng API chính chủ (lưu vào <code>workspace/trends/settings.json</code>, không cần sửa file env).</p>
+    <p class="hint">Tất cả 14 nguồn đã chạy mặc định 0-Key + Local CLIP ONNX (0 token). Điền <strong>Gemini API Key</strong> miễn phí bên dưới nếu bạn muốn dùng nút <em>Duyệt chuẩn 16 clip</em> gọi thẳng Gemini Flash API (~1.5K token/16 clip, không qua Agent).</p>
     <div class="form-grid">
+      <label for="set-gemini-key" class="wide">Gemini API Key (cho nút Duyệt chuẩn 16 clip · <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Lấy API Key miễn phí tại Google AI Studio ↗</a>)
+        <input id="set-gemini-key" type="password" placeholder="AIzaSy... (dán key từ Google AI Studio)">
+      </label>
+      <label for="set-gemini-model" class="wide">Model Gemini Vision (<a href="https://aistudio.google.com/docs/models" target="_blank" rel="noopener noreferrer">Xem danh sách model mới nhất ↗</a>)
+        <input id="set-gemini-model" type="text" list="gemini-models-list" value="gemini-3.5-flash-lite" placeholder="gemini-3.5-flash-lite">
+        <datalist id="gemini-models-list">
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Khuyên dùng · Ổn định &amp; siêu rẻ)</option>
+          <option value="gemini-3.8-flash">gemini-3.8-flash (Mới nhất · Rất thông minh)</option>
+          <option value="gemini-3.6-flash">gemini-3.6-flash (Tốc độ cao)</option>
+          <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Độ trễ siêu thấp)</option>
+          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Ổn định)</option>
+          <option value="gemini-2.5-flash">gemini-2.5-flash (Ổn định)</option>
+        </datalist>
+      </label>
       <label for="set-yt-key" class="wide">YouTube Data API v3 Key (tùy chọn — miễn phí 10.000 quota/ngày)
         <input id="set-yt-key" type="text" placeholder="Để trống vẫn dùng Innertube 0-Key bình thường">
       </label>

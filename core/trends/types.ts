@@ -247,6 +247,8 @@ export interface ViralDnaSpec {
 }
 
 export interface TrendSettings {
+  geminiApiKey?: string;
+  geminiVisionModel?: string;
   youtubeApiKey?: string;
   redditClientId?: string;
   redditClientSecret?: string;

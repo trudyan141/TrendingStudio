@@ -349,6 +349,150 @@ export async function prepareFlashVisionAuditGrid(itemIds: string[]): Promise<{
   };
 }
 
+const VALID_VISUAL_CLASSES = new Set([
+  'human_talking_head',
+  'human_on_camera',
+  'ai_3d_pixar',
+  'anime_donghua',
+  'faceless_2d_graphic',
+  'faceless_visual',
+]);
+
+export async function runDirectGeminiVisionAudit(itemIds: string[]): Promise<{
+  ok: boolean;
+  needsApiKey?: boolean;
+  model?: string;
+  updatedCount?: number;
+  skippedCached: number;
+  usage?: { promptTokenCount: number; candidatesTokenCount: number; totalTokenCount: number };
+  gridUrl?: string;
+  error?: string;
+}> {
+  const settings = readTrendSettings();
+  const apiKey = (settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+  const model = (settings.geminiVisionModel || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
+
+  if (!apiKey) {
+    return {
+      ok: false,
+      needsApiKey: true,
+      skippedCached: 0,
+      error: 'Chưa điền Gemini API Key — hãy dán key miễn phí từ Google AI Studio vào Cài đặt nguồn (không dùng Agent để tránh tốn token).',
+    };
+  }
+
+  const prep = await prepareFlashVisionAuditGrid(itemIds);
+  if (!prep.ok || !prep.gridRelPath || !prep.manifest?.length) {
+    return {
+      ok: Boolean(prep.ok),
+      skippedCached: prep.skippedCached,
+      updatedCount: 0,
+      model,
+      error: prep.error,
+    };
+  }
+
+  const gridAbs = resolve(process.cwd(), prep.gridRelPath);
+  const b64 = readFileSync(gridAbs).toString('base64');
+  const slotList = prep.manifest.map((m) => `#${m.slot}=${m.id}`).join(', ');
+  const compactPrompt = [
+    `Classify each numbered tile in this 4x4 grid (${slotList}) into EXACTLY one class:`,
+    `- "human_talking_head": real camera photo/video of real human person(s)`,
+    `- "ai_3d_pixar": 3D Pixar/CGI cartoon character, anthropomorphic fruit/animal, or AI 3D film`,
+    `- "anime_donghua": 2D anime, 3D Chinese donghua, or game trailer CGI character`,
+    `- "faceless_2d_graphic": flat 2D stick figure, whiteboard cartoon, or financial chart/infographic`,
+    `- "faceless_visual": cinematic nature/space/3D object/documentary scene without talking head`,
+    `Return ONLY a JSON object mapping each video id to its class string.`,
+  ].join('\n');
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [
+        {
+          parts: [
+            { inline_data: { mime_type: 'image/jpeg', data: b64 } },
+            { text: compactPrompt },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.1,
+        maxOutputTokens: 512,
+      },
+    }),
+    signal: AbortSignal.timeout(25_000),
+  });
+
+  const rawText = await resp.text();
+  if (!resp.ok) {
+    let msg = `Gemini API HTTP ${resp.status}`;
+    try {
+      const errJson = JSON.parse(rawText) as { error?: { message?: string } };
+      if (errJson.error?.message) msg = `Gemini API (${model}): ${errJson.error.message}`;
+    } catch {
+      // keep status message
+    }
+    return { ok: false, model, skippedCached: prep.skippedCached, error: msg };
+  }
+
+  const data = JSON.parse(rawText) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
+  };
+  const jsonText = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('').trim() ?? '{}';
+  let parsedMap: Record<string, string> = {};
+  try {
+    const cleaned = jsonText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    parsedMap = JSON.parse(cleaned) as Record<string, string>;
+  } catch {
+    return { ok: false, model, skippedCached: prep.skippedCached, error: 'Gemini trả về JSON không hợp lệ.' };
+  }
+
+  const existing = readVisionCache();
+  const now = new Date().toISOString();
+  const patch: Record<string, VisualThumbnailSignals> = {};
+  let updatedCount = 0;
+
+  for (const m of prep.manifest) {
+    const rawCls = String(parsedMap[m.id] ?? parsedMap[`#${m.slot}`] ?? '').trim();
+    if (!VALID_VISUAL_CLASSES.has(rawCls)) continue;
+    const prev = existing[m.id];
+    patch[m.id] = {
+      visualClass: rawCls as VisualThumbnailSignals['visualClass'],
+      clipLabel: prev?.clipLabel,
+      clipConfidence: 99,
+      source: 'flash_vision',
+      faceCount: prev?.faceCount ?? 0,
+      maxFaceAreaPct: prev?.maxFaceAreaPct ?? 0,
+      totalFaceAreaPct: prev?.totalFaceAreaPct ?? 0,
+      maxFaceConf: prev?.maxFaceConf ?? 0,
+      flatRatioPct: prev?.flatRatioPct ?? 0,
+      top3ColorPct: prev?.top3ColorPct ?? 0,
+      verifiedAt: now,
+    };
+    updatedCount += 1;
+  }
+
+  if (updatedCount > 0) saveVisionCache(patch);
+
+  return {
+    ok: true,
+    model,
+    updatedCount,
+    skippedCached: prep.skippedCached,
+    gridUrl: prep.gridUrl,
+    usage: {
+      promptTokenCount: Number(data.usageMetadata?.promptTokenCount ?? 0),
+      candidatesTokenCount: Number(data.usageMetadata?.candidatesTokenCount ?? 0),
+      totalTokenCount: Number(data.usageMetadata?.totalTokenCount ?? 0),
+    },
+  };
+}
+
 export async function scanTrends(opts: {
   forceRefresh?: boolean;
   filter?: TrendScanFilter;

@@ -2201,29 +2201,37 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     if (visionAuditBtn) {
       attachActionTooltip(
         visionAuditBtn,
-        '👁️ Duyệt chuẩn 16 clip bằng AI Vision (Tuỳ chọn · Mặc định TẮT)',
+        '👁️ Duyệt chuẩn 16 clip bằng Gemini Flash API (Tuỳ chọn · Mặc định TẮT)',
         [
-          'Mặc định khi Quét Trend đã dùng Local CLIP ONNX (0 token) phân loại Người thật vs 3D Pixar/AI vs Anime vs 2D.',
-          'Chỉ bấm nút này khi bạn muốn AI Vision (Flash) nhìn lại 16 clip đang hiển thị qua 1 ảnh lưới 4×4 (~1.8K tokens/lần).',
-          'Tự động bỏ qua các clip đã kiểm định trong vision_cache.json nên không bao giờ đốt token 2 lần.',
+          'Mặc định đã dùng Local CLIP ONNX (0 token) phân loại Người thật vs 3D Pixar/AI vs Anime vs 2D.',
+          'Bấm nút này sẽ gọi THẲNG Gemini Flash API (VD: gemini-3.5-flash-lite) cho 1 ảnh lưới 4×4 (~1.5K–1.8K tokens / 16 clip, KHÔNG mở Agent 125K token).',
+          'Tự động bỏ qua các clip đã duyệt trong vision_cache.json nên không bao giờ tốn token 2 lần.',
         ]
       );
       visionAuditBtn.addEventListener('click', () => {
         const visibleIds = (st.scanResult?.items ?? []).filter((x) => !x.isTopicRadarOnly && x.thumbnail).slice(0, 16).map((x) => x.id);
         if (visibleIds.length === 0) { toast('Chưa có video nào có thumbnail để duyệt.', 'error'); return; }
-        withButtonLoading(visionAuditBtn, 'Đang ghép lưới 4×4…', async () => {
-          const task = startGlobalTask({ title: 'Đang ghép lưới 4×4 kiểm định AI Vision', detail: `${visibleIds.length} clip`, indeterminate: true });
+        withButtonLoading(visionAuditBtn, 'Đang gọi Gemini Flash…', async () => {
+          const task = startGlobalTask({ title: 'Đang duyệt chuẩn 16 clip bằng Gemini Flash API', detail: `${visibleIds.length} clip · lưới 4×4`, indeterminate: true });
           try {
             const out = await postJson('/api/trends/vision-audit', { itemIds: visibleIds });
-            if (out.sentToAntigravity) {
-              if (out.conversationId) onPinnedSession?.(out.conversationId);
-              toast(`Đã gửi lưới ${out.manifest?.length ?? 0} clip mới sang Flash Vision (~${out.estTokens} tokens, bỏ qua ${out.skippedCached} clip đã cache)!`);
-              onSwitchTab?.('#tab-monitor');
-            } else if (out.promptText) {
-              try { await navigator.clipboard.writeText(out.promptText); } catch {}
-              toast(out.reason || 'Đã sao chép lệnh duyệt lưới 4×4 vào clipboard.');
+            if (out.needsApiKey) {
+              toast(out.error || 'Chưa điền Gemini API Key — đang mở Cài đặt nguồn.', 'error');
+              await openSettingsDialog();
+              $('#set-gemini-key')?.focus();
+              return;
+            }
+            if (!out.ok) {
+              toast(out.error || 'Lỗi gọi Gemini Vision API', 'error');
+              return;
+            }
+            if ((out.updatedCount ?? 0) > 0) {
+              await refreshCachedList();
+              renderInspector();
+              const tok = out.usage?.totalTokenCount ? ` · thực tế tốn ${out.usage.totalTokenCount.toLocaleString()} tokens` : '';
+              toast(`✅ Đã duyệt ${out.updatedCount} clip bằng ${out.model}${tok} (bỏ qua ${out.skippedCached} clip đã cache)!`);
             } else {
-              toast(out.error || 'Tất cả clip đã nằm trong vision_cache.json (0 token)!', out.ok ? 'info' : 'error');
+              toast(out.error || `Tất cả ${out.skippedCached} clip đã có trong cache (0 token)!`);
             }
           } finally {
             task.done();
@@ -2288,6 +2296,8 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     $('#settings-save-btn')?.addEventListener('click', () => {
       withButtonLoading($('#settings-save-btn'), 'Đang lưu…', async () => {
         await postJson('/api/trends/settings', {
+          geminiApiKey: $('#set-gemini-key').value.trim(),
+          geminiVisionModel: $('#set-gemini-model').value.trim() || 'gemini-3.5-flash-lite',
           youtubeApiKey: $('#set-yt-key').value.trim(),
           redditClientId: $('#set-rd-id').value.trim(),
           redditClientSecret: $('#set-rd-secret').value.trim(),
@@ -2297,7 +2307,7 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
           autoScanMinutes: Number($('#set-autoscan').value) || 0,
         });
         settingsDlg.close();
-        toast('Đã lưu cài đặt nguồn Trend Radar.');
+        toast('Đã lưu cài đặt nguồn & Gemini Vision API.');
       });
     });
     $('#fmt-cancel-btn')?.addEventListener('click', () => $('#format-save-dialog').close());
@@ -2309,6 +2319,8 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     try {
       const res = await fetch('/api/trends/providers').then((r) => r.json());
       if (res.ok && res.settings) {
+        $('#set-gemini-key').value = res.settings.geminiApiKey || '';
+        $('#set-gemini-model').value = res.settings.geminiVisionModel || 'gemini-3.5-flash-lite';
         $('#set-yt-key').value = res.settings.youtubeApiKey || '';
         $('#set-rd-id').value = res.settings.redditClientId || '';
         $('#set-rd-secret').value = res.settings.redditClientSecret || '';
