@@ -1,0 +1,13 @@
+{
+  "name": "trending-studio-desktop",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Tauri v2 Desktop Wrapper for TrendingStudio (macOS / Windows / Linux)",
+  "scripts": {
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

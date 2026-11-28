@@ -1,0 +1,222 @@
+export type PlatformId =
+  | 'youtube'
+  | 'tiktok'
+  | 'bilibili'
+  | 'douyin'
+  | 'reddit'
+  | 'google_trends'
+  | 'weibo'
+  | 'zhihu'
+  | 'instagram'
+  | 'facebook'
+  | 'x'
+  | 'other';
+
+export type PlatformTier = 'priority' | 'extended';
+
+export type HotBadge = 'exploding' | 'rising' | 'outlier' | 'steady';
+
+export type MonetizationVerdict = 'safe' | 'caution' | 'risky';
+
+export type EngineId = 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video';
+
+export interface RawTrendItem {
+  id: string;
+  platform: PlatformId;
+  tier: PlatformTier;
+  title: string;
+  description?: string;
+  url: string;
+  thumbnail: string;
+  author: string;
+  authorUrl?: string;
+  channelId?: string;
+  channelMedianViews?: number;
+  publishedAt: string;
+  durationSec: number;
+  category: string;
+  region: string;
+  hashtags: string[];
+  views: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  coins?: number;
+  sixSecRetentionPct?: number;
+  isTopicRadarOnly?: boolean;
+}
+
+export interface TrendMetrics {
+  views: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  coins?: number;
+  vph: number;
+  outlierScore: number;
+  engagementRate: number;
+  hotScore: number;
+  hotBadge: HotBadge;
+}
+
+export interface AiAssessment {
+  aiFeasibility: number;
+  aiVerdict: 'high' | 'medium' | 'low';
+  aiReasons: string[];
+  studioReady: boolean;
+  matchedFormatId: string | null;
+  matchedFormatName: string | null;
+  matchedFormatNameEn: string | null;
+  matchedFormatEngine: EngineId | 'custom' | null;
+  matchedFormatBuiltIn: boolean;
+  isNewFormatCandidate: boolean;
+  suggestedFormatNote: string;
+}
+
+export interface MonetizationAssessment {
+  verdict: MonetizationVerdict;
+  label: string;
+  labelEn: string;
+  reasons: string[];
+  aiDisclosureRequired: boolean;
+}
+
+export interface TrendVideoItem {
+  id: string;
+  platform: PlatformId;
+  tier: PlatformTier;
+  title: string;
+  description?: string;
+  url: string;
+  thumbnail: string;
+  author: string;
+  authorUrl?: string;
+  channelMedianViews?: number;
+  publishedAt: string;
+  ageHours: number;
+  durationSec: number;
+  category: string;
+  region: string;
+  hashtags: string[];
+  isTopicRadarOnly?: boolean;
+  metrics: TrendMetrics;
+  aiAssessment: AiAssessment;
+  monetization: MonetizationAssessment;
+  hasLocalInspection?: boolean;
+  hasCachedDna?: boolean;
+}
+
+export interface ProviderMeta {
+  id: PlatformId;
+  name: string;
+  nameEn: string;
+  tier: PlatformTier;
+  kind: 'video' | 'topic_radar' | 'inspector_only';
+  enabledByDefault: boolean;
+  requiresDockerOrCookie: boolean;
+  supportsSearch: boolean;
+  regions: string[];
+  note: string;
+}
+
+export interface ProviderStatus {
+  platform: PlatformId;
+  ok: boolean;
+  count: number;
+  source: string;
+  error?: string;
+  durationMs: number;
+}
+
+export interface TrendScanFilter {
+  platforms?: PlatformId[];
+  query?: string;
+  category?: string;
+  region?: string;
+  timeRange?: '24h' | '7d' | '30d' | 'all';
+  durationBucket?: 'short' | 'medium' | 'long' | 'all';
+  minHotScore?: number;
+  minOutlier?: number;
+  minAiScore?: number;
+  monetization?: MonetizationVerdict | 'all';
+  studioReady?: 'all' | 'ready' | 'new_candidate';
+  sortBy?: 'hotScore' | 'outlierScore' | 'vph' | 'views' | 'aiFeasibility';
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface TrendScanResult {
+  ok: true;
+  items: TrendVideoItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  platformCounts: Record<string, number>;
+  providerStatuses: ProviderStatus[];
+  scannedAt: string;
+  fromCache: boolean;
+}
+
+export interface FormatMatchSignals {
+  keywords: string[];
+  hashtags: string[];
+  visualStyleTags: string[];
+  narrativeArchetypes: string[];
+  durationRange: [number, number];
+  platforms?: PlatformId[];
+}
+
+export interface ViralDnaTopicIdea {
+  title: string;
+  hook: string;
+  angle: string;
+  targetEngine: EngineId;
+  targetDurationSec: number;
+}
+
+export interface ViralDnaSpec {
+  id: string;
+  sourceUrl: string;
+  sourcePlatform: PlatformId;
+  sourceTitle: string;
+  analyzedAt: string;
+  coreFormula: {
+    hookPattern: string;
+    hookDurationSec: number;
+    emotionalArc: string;
+    retentionBeats: string[];
+    twistOrPayoff: string;
+  };
+  cameraAndPacing: {
+    estimatedShots: number;
+    avgShotSec: number;
+    cameraStyle: string;
+    visualLanguage: string;
+  };
+  castAndStaging: {
+    characterCount: number;
+    roles: string[];
+    dialogueStyle: string;
+    keyProps: string[];
+  };
+  aiAndMonetizationAudit: {
+    aiFeasibilityPct: number;
+    recommendedEngine: EngineId;
+    studioReady: boolean;
+    proposedNewFormatName?: string;
+    monetizationVerdict: MonetizationVerdict;
+    monetizationNotes: string;
+    aiDisclosureRequired: boolean;
+  };
+  matchSignals: FormatMatchSignals;
+  newTopicIdeas: ViralDnaTopicIdea[];
+}
+
+export interface TrendSettings {
+  youtubeApiKey?: string;
+  douyinApiBaseUrl?: string;
+  autoScanMinutes?: number;
+  defaultRegion?: string;
+}

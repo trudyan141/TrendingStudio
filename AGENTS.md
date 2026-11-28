@@ -1,19 +1,20 @@
-# Workspace Rules — `makeVideoTrending` (Option C Hybrid)
+# Workspace Rules — `TrendingStudio` (Option C Hybrid)
 
 0. **Mandatory Cross-Session Memory (`workspace/STUDIO_MEMORY.md`) — NEVER SKIP:**
-   - **Auto-Read on Task Start:** On the VERY FIRST turn of ANY new chat or task — creating a video, building/updating a Phase/engine, adding features, or fixing a bug — **automatically read `workspace/STUDIO_MEMORY.md`** before planning or editing, WITHOUT waiting for the user to remind you.
-   - **Mandatory Write-Back Before Completion:** Whenever you create/finish a video, fix a bug, change CLI/workflows, or add/modify a Phase or engine, **always update `workspace/STUDIO_MEMORY.md`** (Episode Registry, Phase Status & Change Log, Commands, or Golden Cheat Sheet) before delivering your final response so every fresh chat inherits complete, accurate state (`< 2K` tokens).
+   - **Auto-Read on Task Start:** On the VERY FIRST turn of ANY new chat or task — creating a video, scanning viral trends, building/updating a format/engine, adding features, or fixing a bug — **automatically read `workspace/STUDIO_MEMORY.md`** before planning or editing, WITHOUT waiting for the user to remind you.
+   - **Mandatory Write-Back Before Completion:** Whenever you create/finish a video, fix a bug, change CLI/workflows, or add/modify a format/engine, **always update `workspace/STUDIO_MEMORY.md`** (Episode Registry, Format Status & Change Log, Commands, or Golden Cheat Sheet) before delivering your final response so every fresh chat inherits complete, accurate state (`< 2K` tokens).
 
 This workspace implements a 3-layer modular AI video production pipeline compatible with both **Antigravity** and **Claude Code**:
 
-1. **Layer 1 — Reference Analysis & Scripting (`.agents/skills/` & `core/`):**
-   - Download reference shorts/reels with `yt-dlp` into `workspace/references/<channel>/`.
-   - Transcribe with `whisper-cpp` and extract frame contact sheets with `ffmpeg`.
-   - Output `STYLE_SPEC.md`, `SCRIPT_FORMULA.md`, and `ASSET_SPEC.json` before rendering.
+1. **Layer 1 — Trend Radar, Reference Analysis & Scripting (`.agents/skills/` & `core/`):**
+   - Scan multi-platform trends at **0 tokens** (`npm run trends:scan`, `core/trends/`) across priority (`YouTube Shorts`, `TikTok`, `Bilibili`, `Douyin`) and extended sources (`Reddit`, `Google Trends`, `Weibo`, `Zhihu`, plus URL inspection for Reels/X).
+   - Download & extract single viral videos (`npm run trends:inspect` / `core/analyze/inspect_single_video.py`) or reference channels (`yt-dlp` + `faster-whisper` + single `4x4` contact sheet) at 0 tokens before passing compact files to `channel-analyst` (`Model: "flash"`) to emit `VIRAL_DNA.json` or `STYLE_SPEC.md`/`SCRIPT_FORMULA.md`.
+   - Save reusable discovered formats into `workspace/formats/registry.json` (`core/formats/registry.ts`) with `matchSignals` + Export/Import Backup so future trend scans auto-tag matching formats at 0 tokens.
 2. **Layer 2 — Pluggable Render Engines (`engines/`):**
-   - **Phase 1 (`engines/threejs-2d3d/`):** Procedural 2D characters in 3D scenes with continuous camera drift (0 API cost).
-   - **Phase 2 (`engines/hyperframes-remotion/`):** Motion graphics, explainers, finance/news templates.
-   - **Phase 3 (`engines/ai-video/`):** Paid AI generation connectors (Kling / Veo / ElevenLabs) with mandatory cost confirmation gate.
+   - **Hoạt hình 2D trong cảnh 3D (`engines/threejs-2d3d/`):** Procedural 2D characters in 3D scenes with continuous camera drift (0 API cost).
+   - **Đồ họa chuyển động & Số liệu (`engines/hyperframes-remotion/`):** Motion graphics, charts, explainers, finance/news templates (0 API cost).
+   - **Video AI điện ảnh (`engines/ai-video/`):** Google Flow Credit / Veo 3.1 / Kling AI generation connectors with mandatory cost confirmation gate & multi-shot continuity anchors.
+   - **Tauri v2 Desktop Wrapper (`desktop-tauri/`):** Lightweight macOS / Windows / Linux desktop app wrapping `studio/server.ts` with 1-click boot, Always-on-Top monitor HUD, and System Tray.
 3. **Layer 3 — Audio, Subtitles & QA (`core/tts/` & `engines/postprocess/`):**
    - Prefer local Apache-2.0 **VieNeu-TTS** (`core/tts/vieneu-tts.ts` via `--engine vieneu`, 25 North/Central/South preset voices + `faster-whisper` word alignment + multi-voice `dialogueActor` split, SHA-256 cached) for commercial/YouTube-safe voiceovers; keep `core/tts/edge-tts.ts` as fast fallback.
    - Mix clean YouTube Audio Library or CC0 BGM (`workspace/assets/bgm/`) normalized independently to **`-30 LUFS`** (`~15.5 dB` below voiceover pre-normalized to `-14.5 LUFS`) with vocal-pocket EQ and sidechain ducking + transition/beat SFX (`workspace/assets/sfx/`), then normalize final master audio to **`-14 LUFS`** (`true peak <= -1.0 dBTP`) via `ffmpeg`.
@@ -25,7 +26,7 @@ This workspace implements a 3-layer modular AI video production pipeline compati
    - **Visual-First Staging:** Prefer animated 3D objects and crisp `CanvasTexture` vector graphics (`prefabs.js`) over text walls or system Unicode emoji glyphs; keep camera sightlines clear of poles/trees and anchor feet at `y >= 0`.
    - **Content-Driven Shot & Cast Sizing (Never Fixed Cut or Character Count):** Let each story's natural time jumps, location shifts, and actual roles dictate BOTH how many shots (`scenes`, e.g., 5–14) and how many named hero characters (`cast`, e.g., 2–6+) a video uses — never hardcode `6` or `12` cuts or `5` characters.
    - **Object & Character Continuity:** Visual traits established earlier (e.g. wing bullet holes, thin metal patches, armor plates, props, outfits) MUST persist faithfully across all subsequent shots until the story ends. Use realistic metallic/charcoal textures for damage rather than bright polka-dots.
-   - **Phase 3 Multi-Shot Continuity (`ai-video`):** NEVER generate 4+ disconnected Text-to-Video clips. Always define `ai.anchors` (`1–3` Master Anchors for character/environment/prop via Nano Banana 2 / Image mode) + `ai.worldContext`, and assign `aiShot.continuityMode` (`ingredients`, `chain_last_frame`, `first_last_frame`, or `extend`) per cut; extract end-frames with `npm run ai:anchors -- --timeline <timeline.json> --extract-chain`.
+   - **Video AI điện ảnh Multi-Shot Continuity (`ai-video`):** NEVER generate 4+ disconnected Text-to-Video clips. Always define `ai.anchors` (`1–3` Master Anchors for character/environment/prop via Nano Banana 2 / Image mode) + `ai.worldContext`, and assign `aiShot.continuityMode` (`ingredients`, `chain_last_frame`, `first_last_frame`, or `extend`) per cut; extract end-frames with `npm run ai:anchors -- --timeline <timeline.json> --extract-chain`.
 5. **Blind Director QA Loop & Guardrails (Option B+ Protocol):**
    - Always render `--stills-only` first (`stills_qa.jpg` + `qa_metrics.json` 0-token Box3/Frustum/Raycast checks) before full MP4 rendering.
    - Invoke the isolated `director-qa` subagent (`.agents/agents/director-qa.md`, read-only blind review passing ONLY `stills_qa.jpg`, `script.json`, and `qa_metrics.json` — never code reasoning).

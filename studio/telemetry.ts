@@ -154,7 +154,7 @@ interface SpawnedSubagent {
 }
 
 interface CliHit {
-  nodeId: 'cli-audio' | 'cli-qa' | 'cli-master';
+  nodeId: 'cli-trend' | 'cli-audio' | 'cli-qa' | 'cli-master';
   tsMs: number;
   label: string;
 }
@@ -260,15 +260,16 @@ function extractUserTitle(raw: string): string {
   return body.length > 68 ? `${body.slice(0, 65)}...` : body;
 }
 
-function classifyCliCommand(cmd: string): 'cli-audio' | 'cli-qa' | 'cli-master' | null {
+function classifyCliCommand(cmd: string): 'cli-trend' | 'cli-audio' | 'cli-qa' | 'cli-master' | null {
   if (!cmd) return null;
+  if (/\b(trends:scan|trends:inspect|inspect_single_video|download_refs|analyze_refs|deep_analyze_refs)\b/.test(cmd)) return 'cli-trend';
   if (/\b(audio:preview|validate|build:tts|tts)\b/.test(cmd)) return 'cli-audio';
   if (/(--stills-only|\bqa:gate\b|\btest:motion\b|\btest:ai\b|\bai:anchors\b|\bsheet\b)/.test(cmd)) return 'cli-qa';
   if (/\b(render:2d3d|render:motion|render:ai|master|remux)\b/.test(cmd)) return 'cli-master';
   return null;
 }
 
-function classifyToolNode(name: string, cmd: string): 'cli-audio' | 'cli-qa' | 'cli-master' | 'tool-files' | 'tool-shell' | 'tool-web' | 'tool-plan' | null {
+function classifyToolNode(name: string, cmd: string): 'cli-trend' | 'cli-audio' | 'cli-qa' | 'cli-master' | 'tool-files' | 'tool-shell' | 'tool-web' | 'tool-plan' | null {
   if (name === 'read_file' || name === 'edit_file' || name === 'write_file') return 'tool-files';
   if (name === 'search_web') return 'tool-web';
   if (name === 'exit_plan_mode' || name === 'enter_plan_mode' || name === 'update_steps' || name === 'update_focus') return 'tool-plan';
@@ -451,7 +452,7 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
 
         const cmd = name === 'run_command' ? unquoteArg(args.CommandLine) : '';
         const targetNode = classifyToolNode(name, cmd);
-        if (targetNode === 'cli-audio' || targetNode === 'cli-qa' || targetNode === 'cli-master') {
+        if (targetNode === 'cli-trend' || targetNode === 'cli-audio' || targetNode === 'cli-qa' || targetNode === 'cli-master') {
           state.cliHits.push({
             nodeId: targetNode,
             tsMs: tsMs || state.lastUpdatedMs,
@@ -617,7 +618,8 @@ function mapSubagentNodeId(typeName: string): string {
   return 'channel-analyst';
 }
 
-function mapStudioActionToCliNode(action: string): 'cli-audio' | 'cli-qa' | 'cli-master' {
+function mapStudioActionToCliNode(action: string): 'cli-trend' | 'cli-audio' | 'cli-qa' | 'cli-master' {
+  if (action === 'trends:scan' || action === 'trends:inspect') return 'cli-trend';
   if (action === 'validate' || action === 'audio:preview') return 'cli-audio';
   if (action === 'sheet' || action === 'stills' || action === 'dry-run') return 'cli-qa';
   return 'cli-master';
@@ -697,12 +699,13 @@ const CANONICAL_NODE_DEFS: Array<{ id: string; label: string; subtitle: string; 
   { id: 'tool-files', label: 'Code & Files', subtitle: 'read / edit / write', kind: 'tool' },
   { id: 'tool-shell', label: 'Terminal & Git', subtitle: 'shell / tsc / git / gh', kind: 'tool' },
   { id: 'tool-web', label: 'Web Search', subtitle: 'search_web / docs', kind: 'tool' },
-  { id: 'channel-analyst', label: 'channel-analyst', subtitle: 'Phân tích kênh mẫu', kind: 'subagent' },
+  { id: 'channel-analyst', label: 'channel-analyst', subtitle: 'Phân tích Trend & DNA', kind: 'subagent' },
   { id: 'script-architect', label: 'script-architect', subtitle: 'Biên kịch & Cast', kind: 'subagent' },
   { id: 'scene-builder', label: 'scene-builder', subtitle: 'Dựng cảnh 3D / Motion', kind: 'subagent' },
   { id: 'director-qa', label: 'director-qa', subtitle: 'Đạo diễn duyệt mù', kind: 'subagent' },
   { id: 'browser', label: 'browser', subtitle: 'Google Flow / Web', kind: 'subagent' },
   { id: 'pipeline-runner', label: 'pipeline-runner', subtitle: 'Render & Master', kind: 'subagent' },
+  { id: 'cli-trend', label: 'CLI Trend Radar', subtitle: '0-Token · Scan/Whisper/Cut', kind: 'cli' },
   { id: 'cli-audio', label: 'CLI Audio Gate', subtitle: '0-Token · VieNeu TTS', kind: 'cli' },
   { id: 'cli-qa', label: 'CLI Stills & QA', subtitle: '0-Token · Box3/DOM QA', kind: 'cli' },
   { id: 'cli-master', label: 'CLI Render/Master', subtitle: '0-Token · MP4 -14 LUFS', kind: 'cli' },
@@ -1114,6 +1117,7 @@ export function buildSessionSnapshot(
     subEdge('director-qa', 'Blind QA'),
     subEdge('browser', 'Flow Web'),
     subEdge('pipeline-runner', 'Render/Master'),
+    subEdge('cli-trend', '0-Token Trend', 'cli'),
     subEdge('cli-audio', '0-Token TTS', 'cli'),
     subEdge('cli-qa', '0-Token Stills', 'cli'),
     subEdge('cli-master', '0-Token MP4', 'cli'),

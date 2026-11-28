@@ -1,6 +1,5 @@
 import {
   applyStaticI18n,
-  getActionButtons,
   getDurationPresets,
   getEngineLabel,
   getProviderInfo,
@@ -13,46 +12,15 @@ import {
   setUiLang,
   t,
 } from '/i18n.js';
+import { initTrendsTab } from '/trends.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
-
-const TEMPLATE_INFO = {
-  hook_stat: ['Số nổi bật mở đầu', 'Con số lớn đếm lên trong vòng tròn'],
-  bar_chart: ['Biểu đồ cột so sánh', 'Cột mọc lên, có đường mốc'],
-  line_chart: ['Đường tăng trưởng', 'Đường vẽ dần, ghim các mốc'],
-  comparison_split: ['Đối chiếu hai bên', 'Hai thẻ và nhãn VS'],
-  timeline_steps: ['Lộ trình từng bước', 'Các bước sáng lên lần lượt'],
-  news_card: ['Thẻ bản tin', 'Đoạn chính được gạch nổi bật'],
-  pie_donut: ['Biểu đồ tròn tỷ trọng', 'Cung tròn quét ra, có chú giải'],
-  takeaway_cta: ['Công thức chốt', 'Công thức và các ý cần nhớ'],
-};
-
-const THEME_INFO = {
-  editorial_dark: ['Tối biên tập', ['#080d18', '#f59e0b', '#10b981']],
-  clean_finance: ['Sáng tài chính', ['#f7f5ef', '#1d4ed8', '#059669']],
-  cyber_terminal: ['Terminal xanh', ['#040c14', '#06b6d4', '#22c55e']],
-  newsroom_crimson: ['Bản tin đỏ', ['#0f1117', '#ef4444', '#f59e0b']],
-  emerald_wealth: ['Ngọc lục bảo', ['#051611', '#eab308', '#34d399']],
-};
-
-const TRANSITION_LABEL = { slide_up: 'Trượt lên', zoom_in: 'Phóng vào', fade: 'Mờ dần', wipe: 'Quét ngang', none: 'Không có' };
-
-const SAMPLES = {
-  hook_stat: { template: 'hook_stat', kicker: 'CON SỐ NÓNG', headline: 'Lạm phát ăn mòn sức mua nhanh hơn bạn nghĩ', metric: { from: 0, to: 42, suffix: '%', label: 'Sức mua mất sau 10 năm' }, badge: '+4,2% mỗi năm', series: [100, 94, 88, 81, 75, 67, 58], footerNote: 'Giữ tiền mặt đứng yên là mất giá mỗi ngày.' },
-  bar_chart: { template: 'bar_chart', kicker: 'SO SÁNH KÊNH ĐẦU TƯ', headline: '100 triệu sau 10 năm thành bao nhiêu?', unit: 'tr', bars: [{ label: 'Tiền mặt', value: 65 }, { label: 'Tiết kiệm', value: 162 }, { label: 'Trái phiếu', value: 215 }, { label: 'Cổ phiếu', value: 310, highlight: true }], benchmark: { value: 100, label: 'Vốn gốc 100tr' }, footerNote: 'Chênh lệch gần 5 lần.' },
-  line_chart: { template: 'line_chart', kicker: 'LÃI KÉP', headline: 'Đường cong tăng trưởng theo thời gian', unit: 'tr', badge: 'Lãi 12% mỗi năm', points: [{ label: 'Năm 0', value: 100, milestone: true, note: '100tr' }, { label: 'Năm 6', value: 200 }, { label: 'Năm 12', value: 400, milestone: true, note: '400tr' }, { label: 'Năm 18', value: 800, milestone: true, note: '800tr' }], footerNote: 'Những năm cuối tạo ra phần lớn lợi nhuận.' },
-  comparison_split: { template: 'comparison_split', kicker: 'HAI LỰA CHỌN', headline: 'Bắt đầu tuổi 25 hay đợi tới 35?', left: { tag: 'Bắt đầu sớm', title: 'Đầu tư từ tuổi 25', value: '3,2 tỷ', subtext: 'Góp 3 triệu mỗi tháng trong 10 năm', tone: 'positive' }, right: { tag: 'Bắt đầu muộn', title: 'Đầu tư từ tuổi 35', value: '1,9 tỷ', subtext: 'Góp 3 triệu mỗi tháng suốt 25 năm', tone: 'negative' }, delta: 'Đi trước 10 năm lời hơn 1,3 tỷ' },
-  timeline_steps: { template: 'timeline_steps', kicker: 'QUY TRÌNH 3 BƯỚC', headline: '3 bước khóa chặt dòng tiền', steps: [{ stepLabel: 'B1', title: 'Quỹ khẩn cấp 6 tháng', detail: 'Tách riêng tài khoản thanh khoản cao' }, { stepLabel: 'B2', title: 'Tự động trích 20% thu nhập', detail: 'Chuyển ngay đầu tháng', highlight: true }, { stepLabel: 'B3', title: 'Tái đầu tư cổ tức', detail: 'Không rút lãi non trong 5 năm' }], footerNote: 'Kỷ luật tự động thắng cảm xúc.' },
-  news_card: { template: 'news_card', kicker: 'DỮ LIỆU VĨ MÔ', headline: 'Vì sao dòng tiền quay lại tài sản thực?', source: 'BẢN TIN THỊ TRƯỜNG', date: 'Q4 / 2026', highlightText: 'Hơn 68% quỹ tổ chức tăng tỷ trọng tài sản tạo dòng tiền.', quote: 'Không ai giàu lên nhờ giữ tiền mất giá.', badge: 'Báo cáo dòng vốn mới nhất' },
-  pie_donut: { template: 'pie_donut', kicker: 'PHÂN BỔ DANH MỤC', headline: 'Quy tắc cân bằng 50/30/20', centerValue: '100%', centerLabel: 'Thu nhập tháng', slices: [{ label: 'Thiết yếu', value: 50, highlight: true }, { label: 'Tự do cá nhân', value: 30 }, { label: 'Đầu tư dài hạn', value: 20 }], footerNote: 'Chia rõ từng giỏ để không vung tay quá trán.' },
-  takeaway_cta: { template: 'takeaway_cta', kicker: 'TỔNG KẾT', headline: 'Công thức nhân đôi tài sản', formula: '72 ÷ Lãi suất (%) = Số năm nhân đôi', bullets: ['Lãi 6% mất 12 năm', 'Lãi 12% chỉ mất 6 năm', 'Lưu lại để kiểm tra mọi kèo'], cta: 'Theo dõi để xem phần tiếp' },
-};
 
 const STARTERS = {
   auto: ['Bí mật tâm lý giá 99k khiến bạn mua nhiều hơn', 'Vì sao đường băng sân bay không bao giờ thẳng tắp hoàn toàn', 'Cách người Nhật tiết kiệm tiền mà không thấy thiếu thốn'],
   'hyperframes-remotion': ['Vì sao lạm phát làm tiền tiết kiệm mất giá', 'Quy tắc 72: nhân đôi tiền trong 3 giây', 'So sánh lãi suất ngân hàng và trái phiếu'],
   'threejs-2d3d': ['Một nghịch lý thống kê đời thường', 'Câu chuyện hiệu ứng ngược trong kinh doanh', 'Vì sao thiết kế quen thuộc lại tồn tại'],
-  'ai-video': ['Tại sao thành phố dưới biển sâu sẽ trông như thế nào vào năm 2090', 'Hành trình 1 giọt nước từ đại dương đến đám mây trong 60 giây', 'Nếu Trái Đất ngừng quay trong 5 giây điều gì xảy ra'],
+  'ai-video': ['Thành phố dưới biển sâu sẽ trông như thế nào vào năm 2090', 'Hành trình 1 giọt nước từ đại dương đến đám mây trong 60 giây', 'Nếu Trái Đất ngừng quay trong 5 giây điều gì xảy ra'],
 };
 
 const STARTERS_EN = {
@@ -62,33 +30,20 @@ const STARTERS_EN = {
   'ai-video': ['What a deep-ocean city could look like in 2090', 'The 60-second journey of one raindrop from ocean to cloud', 'What happens if Earth stops spinning for 5 seconds'],
 };
 
-const PROVIDER_INFO = {
-  'google-flow': ['Google Flow Credit', 'Tạo clip trên labs.google/fx/tools/flow bằng credit có sẵn, import 1-click về ghép audio', '0 USD API · Khuyên dùng'],
-  'veo-api': ['Google Veo 3.1 API', 'Gọi trực tiếp Gemini API (predictLongRunning) bằng GEMINI_API_KEY', 'Tính phí theo giây'],
-  'kling-api': ['Kling AI API', 'Gọi Kling REST API qua KLING_ACCESS_KEY / SECRET_KEY', 'Tính phí theo giây'],
-  mock: ['Mock Test (0đ)', 'Sinh clip thử nghiệm nội bộ bằng FFmpeg để test timeline & phụ đề', '0 đồng · test nhanh'],
-};
-
 const FLOW_TIER_LABELS = {
   veo3_fast: 'Veo 3.1 Fast (20 cr Pro / 10 cr Ultra)',
   veo3_quality: 'Veo 3.1 Quality (100 cr / clip)',
   veo3_lite: 'Veo 3.1 Lite (10 cr / clip)',
 };
 
-const DURATION_PRESETS = [
-  [30, '30 giây'],
-  [60, '60 giây (Shorts)'],
-  [90, '90 giây'],
-  [120, '2 phút'],
-  [180, '3 phút (Shorts dài)'],
-];
-
 const state = {
   overview: null,
   briefMode: 'manual',
-  engine: 'hyperframes-remotion',
+  engine: 'threejs-2d3d',
+  selectedFormatId: 'threejs-2d3d',
+  activeViralDna: null,
   template: 'hook_stat',
-  theme: 'editorial_dark',
+  theme: 'emerald_wealth',
   transition: 'slide_up',
   aiProvider: 'google-flow',
   aiModel: 'veo3_fast',
@@ -106,6 +61,7 @@ const state = {
   aiStatus: null,
   jobTimer: null,
   telemetry: null,
+  trends: null,
 };
 
 const DURATION = 6;
@@ -145,24 +101,26 @@ function toast(msg, kind = 'ok') {
 
 /* ---------- Tabs ---------- */
 const tabs = [...document.querySelectorAll('.tablist button')];
-const panels = tabs.map((t) => document.querySelector(`[role="tabpanel"][aria-labelledby="${t.id}"]`));
+const panels = tabs.map((tEl) => document.querySelector(`[role="tabpanel"][aria-labelledby="${tEl.id}"]`));
 
 function selectTab(tab, focus = false) {
-  tabs.forEach((t, i) => {
-    const on = t === tab;
-    t.ariaSelected = String(on);
-    t.toggleAttribute('focusgroupstart', on);
+  if (!tab) return;
+  tabs.forEach((tEl, i) => {
+    const on = tEl === tab;
+    tEl.ariaSelected = String(on);
+    tEl.toggleAttribute('focusgroupstart', on);
     if (on) { panels[i].hidden = false; panels[i].tabIndex = 0; }
     else { panels[i].hidden = 'until-found'; panels[i].removeAttribute('tabindex'); }
   });
   if (focus) tab.focus();
   if (tab.id === 'tab-manage') renderEpisodes();
+  if (tab.id === 'tab-create' && state.engine === 'hyperframes-remotion') refreshFrame();
 }
 
-tabs.forEach((t, i) => {
-  t.addEventListener('click', () => selectTab(t));
+tabs.forEach((tEl, i) => {
+  tEl.addEventListener('click', () => selectTab(tEl));
   if (!('focusGroup' in HTMLElement.prototype)) {
-    t.addEventListener('keydown', (e) => {
+    tEl.addEventListener('keydown', (e) => {
       let next = -1;
       if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
       else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
@@ -194,7 +152,7 @@ function openImage(src, title) {
   dialog.showModal();
 }
 
-/* ---------- Monitor (Tab 1) ---------- */
+/* ---------- Preview Monitor (Tab 2 Create & Formats) ---------- */
 const frame = $('#preview-frame');
 const monitorVideo = $('#preview-video');
 
@@ -227,8 +185,8 @@ frame.addEventListener('load', async () => {
   await refreshFrame();
 });
 
-function setT(t) {
-  state.t = Math.max(0, Math.min(DURATION - 0.01, t));
+function setT(sec) {
+  state.t = Math.max(0, Math.min(DURATION - 0.01, sec));
   $('#scrub').value = String(Math.round((state.t / DURATION) * 1000));
   if (state.frameReady && !frame.hidden) frame.contentWindow.renderFrame(state.t);
 }
@@ -237,9 +195,9 @@ function tick(now) {
   if (!state.playing) return;
   const dt = (now - state.lastTick) / 1000;
   state.lastTick = now;
-  let t = state.t + dt;
-  if (t >= DURATION - 0.02) t = 0;
-  setT(t);
+  let next = state.t + dt;
+  if (next >= DURATION - 0.02) next = 0;
+  setT(next);
   requestAnimationFrame(tick);
 }
 
@@ -254,10 +212,10 @@ $('#scrub').addEventListener('input', (e) => { setPlaying(false); setT((Number(e
 
 function showMonitor(mode, caption) {
   const isFrame = mode === 'frame';
-  const isP3 = mode === 'p3card';
+  const isAi = mode === 'aicard';
   $('#frame-wrap').hidden = !isFrame;
-  $('#phase3-preview-card').hidden = !isP3;
-  monitorVideo.hidden = isFrame || isP3;
+  $('#ai-preview-card').hidden = !isAi;
+  monitorVideo.hidden = isFrame || isAi;
   $('#transport').hidden = !isFrame;
   $('#monitor-caption').textContent = caption;
   if (!isFrame) setPlaying(false);
@@ -272,7 +230,7 @@ function modelsForProvider(provider) {
   return [['mock-v1', 'Mock FFmpeg Clip (0đ)']];
 }
 
-function estimatePhase3Stats(sec, provider, model, flowPlan) {
+function estimateAiStats(sec, provider, model, flowPlan) {
   const shots = Math.max(4, Math.round(sec / 7));
   const clipSec = provider === 'kling-api' ? 5 : 8;
   if (provider === 'google-flow') {
@@ -286,8 +244,8 @@ function estimatePhase3Stats(sec, provider, model, flowPlan) {
   return { shots, usd: Number((shots * clipSec * rate).toFixed(2)), credits: 0, perShotCredits: 0 };
 }
 
-function renderPhase3Preview() {
-  const est = estimatePhase3Stats(state.targetDurationSec, state.aiProvider, state.aiModel, state.aiFlowPlan);
+function renderAiPreview() {
+  const est = estimateAiStats(state.targetDurationSec, state.aiProvider, state.aiModel, state.aiFlowPlan);
   const pInfo = getProviderInfo()[state.aiProvider] ?? [state.aiProvider, '', ''];
   const costBox = $('#p3-cost-box');
   const isUiEn = getUiLang() === 'en';
@@ -310,15 +268,15 @@ function renderPhase3Preview() {
   const sampleEp = state.overview.episodes.find((e) => e.engine === 'ai-video' && e.hasFinalMp4);
   if (sampleEp) {
     monitorVideo.src = `/media/output/${sampleEp.id}/final.mp4?t=${sampleEp.mtimeMs}`;
-    showMonitor('video', `${isUiEn ? 'AI Sample' : 'Mẫu AI'}: ${sampleEp.title}`);
+    showMonitor('video', `${isUiEn ? 'AI Cinema Sample' : 'Mẫu Video AI'}: ${sampleEp.title}`);
     return;
   }
 
-  const card = $('#phase3-preview-card');
+  const card = $('#ai-preview-card');
   const styleObj = state.overview.phase3.visualStyles.find((s) => s.id === state.aiStyle);
   card.innerHTML = `
     <div>
-      <span class="p3-badge-pill">9:16 · PHASE 3 AI VIDEO</span>
+      <span class="p3-badge-pill">9:16 · AI CINEMA VIDEO</span>
       <h3 style="margin-top:12px">${pInfo[0]}</h3>
       <p class="hint">${pInfo[1]}</p>
     </div>
@@ -330,19 +288,127 @@ function renderPhase3Preview() {
     </ul>
     <p class="hint" style="margin:0">${isUiEn ? 'Word-synced ASS karaoke captions included.' : 'Phụ đề ASS karaoke tự động bám sát giọng đọc.'}</p>
   `;
-  showMonitor('p3card', `Phase 3 · ${pInfo[0]}`);
+  showMonitor('aicard', pInfo[0]);
 }
 
-/* ---------- Tab 1 controls ---------- */
+/* ---------- Format Library & Pickers (Tab 2) ---------- */
+function renderFormatCards() {
+  const box = $('#format-cards');
+  if (!box || !state.overview) return;
+  box.replaceChildren();
+  const isUiEn = getUiLang() === 'en';
+  const formats = state.overview.formats ?? [];
+
+  for (const fmt of formats) {
+    const card = document.createElement('div');
+    card.className = `engine-card-wrap${fmt.builtIn ? '' : ' is-custom'}`;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'engine-card';
+    btn.dataset.formatId = fmt.id;
+    btn.setAttribute('aria-pressed', String(state.selectedFormatId === fmt.id));
+
+    const title = document.createElement('strong');
+    title.textContent = isUiEn ? (fmt.nameEn || fmt.name) : fmt.name;
+    const desc = document.createElement('span');
+    desc.textContent = isUiEn ? (fmt.descriptionEn || fmt.description) : fmt.description;
+    const cost = document.createElement('em');
+    cost.textContent = isUiEn ? (fmt.costLabelEn || fmt.costLabel) : fmt.costLabel;
+
+    btn.append(title, desc, cost);
+    btn.addEventListener('click', () => selectFormat(fmt));
+    card.append(btn);
+
+    if (!fmt.builtIn) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'fmt-del-btn';
+      del.title = isUiLangEn() ? 'Delete custom format' : 'Xoá dạng video tự lưu';
+      del.textContent = '×';
+      del.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        await fetch(`/api/formats/${encodeURIComponent(fmt.id)}`, { method: 'DELETE' });
+        await loadOverview();
+        renderFormatCards();
+        state.trends?.refreshCachedList();
+        toast(`Đã xoá dạng "${fmt.name}".`);
+      });
+      card.append(del);
+    }
+
+    box.append(card);
+  }
+}
+
+function isUiLangEn() {
+  return getUiLang() === 'en';
+}
+
+function selectFormat(fmt) {
+  state.selectedFormatId = fmt.id;
+  const eng = fmt.baseEngine === 'custom' ? 'threejs-2d3d' : fmt.baseEngine;
+  setEngine(eng);
+  if (fmt.viralDna) state.activeViralDna = fmt.viralDna;
+  if (fmt.defaults?.targetDurationSec) {
+    state.targetDurationSec = Math.min(300, Math.max(15, fmt.defaults.targetDurationSec));
+    $('#f-duration').value = String(state.targetDurationSec);
+  }
+  $('#f-engine').value = eng;
+  onEngineFieldChange();
+  suggestId();
+  renderFormatCards();
+  renderDnaBanner();
+  updateFormDurationEstimate();
+  updatePrompt();
+}
+
 function setEngine(engine) {
   state.engine = engine;
-  document.querySelectorAll('.engine-card').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.engine === engine)));
-  $('#phase2-picker').hidden = engine !== 'hyperframes-remotion';
-  $('#phase1-picker').hidden = engine !== 'threejs-2d3d';
-  $('#phase3-picker').hidden = engine !== 'ai-video';
-  if (engine === 'hyperframes-remotion') showMonitor('frame', `${t('previewSamplePrefix')} ${getTemplateInfo()[state.template]?.[0] ?? state.template}`);
-  else if (engine === 'threejs-2d3d') showMonitor('video', getUiLang() === 'en' ? 'Pick a sample episode to preview' : 'Chọn một tập mẫu để xem lại');
-  else renderPhase3Preview();
+  $('#motion-picker').hidden = engine !== 'hyperframes-remotion';
+  $('#anim-picker').hidden = engine !== 'threejs-2d3d';
+  $('#ai-picker').hidden = engine !== 'ai-video';
+  if (engine === 'hyperframes-remotion') {
+    showMonitor('frame', `${t('previewSamplePrefix')} ${getTemplateInfo()[state.template]?.[0] ?? state.template}`);
+  } else if (engine === 'threejs-2d3d') {
+    const firstSample = state.overview?.episodes?.find((e) => e.engine === 'threejs-2d3d' && e.hasFinalMp4);
+    if (firstSample) {
+      monitorVideo.src = `/media/output/${firstSample.id}/final.mp4?t=${firstSample.mtimeMs}`;
+      showMonitor('video', firstSample.title);
+    } else {
+      showMonitor('video', isUiLangEn() ? 'Pick a sample episode to preview' : 'Chọn một tập mẫu để xem lại');
+    }
+  } else {
+    renderAiPreview();
+  }
+}
+
+function renderDnaBanner() {
+  const banner = $('#active-dna-banner');
+  if (!banner) return;
+  if (!state.activeViralDna && state.selectedFormatId === state.engine) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  banner.hidden = false;
+  banner.replaceChildren();
+  const txt = document.createElement('span');
+  txt.textContent = state.activeViralDna
+    ? `🧬 Đang bám theo DNA Video Hot: "${state.activeViralDna.sourceTitle || state.activeViralDna.id}" (Nội dung mới 100%)`
+    : `📌 Đang dùng Dạng Video đã lưu: ${state.selectedFormatId}`;
+  const clr = document.createElement('button');
+  clr.type = 'button';
+  clr.className = 'btn btn-sm';
+  clr.textContent = 'Gỡ DNA';
+  clr.addEventListener('click', () => {
+    state.activeViralDna = null;
+    if (state.selectedFormatId !== state.engine) state.selectedFormatId = state.engine;
+    renderFormatCards();
+    renderDnaBanner();
+    updatePrompt();
+  });
+  banner.append(txt, clr);
 }
 
 function renderPickers() {
@@ -351,6 +417,8 @@ function renderPickers() {
   const themeInfo = getThemeInfo();
   const transLabel = getTransitionLabels();
   const provInfo = getProviderInfo();
+
+  renderFormatCards();
 
   const grid = $('#template-grid');
   grid.replaceChildren();
@@ -390,6 +458,7 @@ function renderPickers() {
     b.append(chip, label);
     b.addEventListener('click', () => {
       state.theme = id;
+      $('#f-theme').value = id;
       row.querySelectorAll('.swatch').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
       refreshFrame();
     });
@@ -407,7 +476,7 @@ function renderPickers() {
   sel.value = state.transition;
   sel.onchange = () => { state.transition = sel.value; state.t = 0; refreshFrame(); setPlaying(true); };
 
-  const list = $('#phase1-samples');
+  const list = $('#anim-samples');
   list.replaceChildren();
   ov.episodes.filter((e) => e.engine === 'threejs-2d3d' && e.hasFinalMp4).forEach((e) => {
     const b = document.createElement('button');
@@ -425,10 +494,10 @@ function renderPickers() {
     list.append(b);
   });
   if (!list.children.length) {
-    list.innerHTML = `<p class="hint">${getUiLang() === 'en' ? 'No rendered 2D-in-3D episodes yet.' : 'Chưa có tập hoạt hình 3D nào có final.mp4.'}</p>`;
+    list.innerHTML = `<p class="hint">${isUiLangEn() ? 'No rendered 2D-in-3D episodes yet.' : 'Chưa có tập hoạt hình 3D nào có final.mp4.'}</p>`;
   }
 
-  // Phase 3 pickers
+  // AI Cinema pickers
   const pGrid = $('#p3-provider-grid');
   pGrid.replaceChildren();
   const fillP3Model = (selEl, prov, current) => {
@@ -453,17 +522,20 @@ function renderPickers() {
     b.children[2].textContent = badge;
     b.addEventListener('click', () => {
       state.aiProvider = pid;
+      $('#f-ai-provider').value = pid;
       pGrid.querySelectorAll('.provider-card').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
       state.aiModel = fillP3Model($('#p3-model'), pid);
+      syncFormAiModels(state.aiModel);
       $('#p3-plan-wrap').hidden = pid !== 'google-flow';
-      renderPhase3Preview();
+      renderAiPreview();
+      updatePrompt();
     });
     pGrid.append(b);
   });
   state.aiModel = fillP3Model($('#p3-model'), state.aiProvider, state.aiModel);
   $('#p3-plan-wrap').hidden = state.aiProvider !== 'google-flow';
-  $('#p3-model').onchange = () => { state.aiModel = $('#p3-model').value; renderPhase3Preview(); };
-  $('#p3-flow-plan').onchange = () => { state.aiFlowPlan = $('#p3-flow-plan').value; renderPhase3Preview(); };
+  $('#p3-model').onchange = () => { state.aiModel = $('#p3-model').value; $('#f-ai-model').value = state.aiModel; renderAiPreview(); updatePrompt(); };
+  $('#p3-flow-plan').onchange = () => { state.aiFlowPlan = $('#p3-flow-plan').value; $('#f-ai-plan').value = state.aiFlowPlan; renderAiPreview(); updatePrompt(); };
 
   const sGrid = $('#p3-style-grid');
   sGrid.replaceChildren();
@@ -477,18 +549,13 @@ function renderPickers() {
     b.lastChild.textContent = st.id;
     b.addEventListener('click', () => {
       state.aiStyle = st.id;
+      $('#f-ai-style').value = st.id;
       sGrid.querySelectorAll('.tpl-btn').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-      renderPhase3Preview();
+      renderAiPreview();
+      updatePrompt();
     });
     sGrid.append(b);
   });
-
-  renderDurationPresets('#style-dur-row', (sec) => {
-    state.targetDurationSec = sec;
-    updateStyleDurationHint();
-    if (state.engine === 'ai-video') renderPhase3Preview();
-  });
-  updateStyleDurationHint();
 }
 
 function durationEstimateText(sec, engine, lang = state.language) {
@@ -530,12 +597,6 @@ function syncDurationButtons(selector, currentSec) {
   });
 }
 
-function updateStyleDurationHint() {
-  syncDurationButtons('#style-dur-row', state.targetDurationSec);
-  const suffix = getUiLang() === 'en' ? ' (custom 15–300s in New Episode tab)' : ' (có thể nhập tuỳ ý 15–300 giây ở tab Tạo tập mới)';
-  $('#style-dur-hint').textContent = `${durationEstimateText(state.targetDurationSec, state.engine, state.language)}${suffix}`;
-}
-
 function setAutoDuration(sec) {
   state.autoDurationSec = Number(sec) || 0;
   document.querySelectorAll('#auto-dur-row .auto-dur-btn').forEach((b) => {
@@ -547,9 +608,6 @@ function setAutoDuration(sec) {
 function setLanguage(lang) {
   const next = String(lang || 'vi').startsWith('en') ? 'en' : 'vi';
   state.language = next;
-  document.querySelectorAll('#style-lang-row .lang-btn').forEach((b) => {
-    b.setAttribute('aria-pressed', String(b.dataset.lang === next));
-  });
   const sel = $('#f-language');
   if (sel && sel.value !== next) sel.value = next;
 
@@ -572,55 +630,15 @@ function setLanguage(lang) {
   }
 
   renderStarters();
-  updateStyleDurationHint();
   updateFormDurationEstimate();
   updatePrompt();
 }
 
-document.querySelectorAll('#style-lang-row .lang-btn').forEach((b) => {
-  b.addEventListener('click', () => setLanguage(b.dataset.lang));
-});
 document.querySelectorAll('#auto-dur-row .auto-dur-btn').forEach((b) => {
   b.addEventListener('click', () => setAutoDuration(Number(b.dataset.sec)));
 });
 
-document.querySelectorAll('.engine-card').forEach((b) => b.addEventListener('click', () => { setEngine(b.dataset.engine); updateStyleDurationHint(); }));
-
-$('#use-config').addEventListener('click', () => {
-  $('#f-engine').value = state.engine;
-  setLanguage(state.language);
-  $('#f-theme').value = state.theme;
-  $('#f-duration').value = String(state.targetDurationSec);
-  syncDurationButtons('#form-dur-row', state.targetDurationSec);
-  document.querySelectorAll('#f-templates input').forEach((c) => { c.checked = c.value === state.template; });
-  if (state.engine === 'ai-video') {
-    $('#f-ai-provider').value = state.aiProvider;
-    syncFormAiModels(state.aiModel);
-    $('#f-ai-plan').value = state.aiFlowPlan;
-    $('#f-ai-style').value = state.aiStyle;
-    $('#f-ai-sub').value = state.aiSubtitleStyle;
-  }
-  setBriefMode('manual');
-  onEngineFieldChange();
-  selectTab($('#tab-new'));
-  updateFormDurationEstimate();
-  updatePrompt();
-  toast('Đã chuyển cấu hình sang tab Tạo tập mới.');
-});
-
-$('#go-auto').addEventListener('click', () => {
-  $('#f-engine').value = state.engine;
-  setLanguage(state.language);
-  setAutoDuration([30, 60, 90].includes(Number(state.targetDurationSec)) ? Number(state.targetDurationSec) : 0);
-  if (state.engine === 'ai-video') $('#f-auto-provider').value = state.aiProvider;
-  setBriefMode('auto');
-  onEngineFieldChange();
-  selectTab($('#tab-new'));
-  $('#f-topic').focus();
-  toast('Chế độ Tự động A–Z: giữ kiểu video & ngôn ngữ bạn chọn, Antigravity tự lo phần còn lại.');
-});
-
-/* ---------- Tab 2 ---------- */
+/* ---------- Tab 2 Form ---------- */
 const form = $('#brief-form');
 
 function setBriefMode(mode) {
@@ -677,9 +695,14 @@ function syncFormAiModels(preferred) {
 
 function onEngineFieldChange() {
   const eng = $('#f-engine').value;
-  $('#phase2-fields').hidden = eng !== 'hyperframes-remotion';
-  $('#phase3-fields').hidden = eng !== 'ai-video';
+  $('#motion-fields').hidden = eng !== 'hyperframes-remotion';
+  $('#ai-fields').hidden = eng !== 'ai-video';
   $('#auto-p3-row').hidden = !(state.briefMode === 'auto' && eng === 'ai-video');
+  setEngine(eng);
+  if (state.selectedFormatId === 'threejs-2d3d' || state.selectedFormatId === 'hyperframes-remotion' || state.selectedFormatId === 'ai-video') {
+    state.selectedFormatId = eng;
+    renderFormatCards();
+  }
   renderStarters();
 }
 
@@ -687,11 +710,24 @@ function collectBrief() {
   const engine = $('#f-engine').value;
   const language = $('#f-language')?.value === 'en' ? 'en' : 'vi';
   const ttsEngine = language === 'en' ? 'edge' : 'vieneu';
+  const customFormatId = state.selectedFormatId !== engine ? state.selectedFormatId : undefined;
+  const viralDna = state.activeViralDna
+    ? {
+        id: state.activeViralDna.id,
+        sourceTitle: state.activeViralDna.sourceTitle,
+        sourcePlatform: state.activeViralDna.sourcePlatform,
+        hookPattern: state.activeViralDna.coreFormula?.hookPattern,
+        emotionalArc: state.activeViralDna.coreFormula?.emotionalArc,
+      }
+    : undefined;
+
   if (state.briefMode === 'auto') {
     const out = {
       mode: 'auto',
       episodeId: $('#f-id').value.trim(),
       engine,
+      customFormatId,
+      viralDna,
       language,
       ttsEngine,
       topic: $('#f-topic').value.trim(),
@@ -714,6 +750,8 @@ function collectBrief() {
     mode: 'manual',
     episodeId: $('#f-id').value.trim(),
     engine,
+    customFormatId,
+    viralDna,
     language,
     ttsEngine,
     targetDurationSec: dur,
@@ -758,13 +796,18 @@ function localPrompt(brief) {
   const langRule = isEn
     ? 'NGÔN NGỮ BẮT BUỘC: Tiếng Anh ("language": "en", "ttsEngine": "edge", TOÀN BỘ lời thoại narration, hội thoại nhân vật, phụ đề word-sync, biển báo/chữ trên màn hình, tiêu đề đều viết bằng tiếng Anh tự nhiên sắc nét; dùng giọng Edge Neural tiếng Anh như en-US-AndrewNeural, en-US-EmmaNeural, en-US-GuyNeural, en-US-AriaNeural).'
     : 'NGÔN NGỮ: Tiếng Việt ("language": "vi", "ttsEngine": "vieneu", giọng VieNeu).';
+  const dnaPart = brief.viralDna
+    ? ` DỰA TRÊN DNA VIDEO HOT (${brief.viralDna.id} · "${brief.viralDna.sourceTitle}" — giữ nguyên cấu trúc hook/nhịp cắt nhưng NỘI DUNG MỚI 100%).`
+    : brief.customFormatId
+      ? ` Áp dụng Dạng Video đã lưu "${brief.customFormatId}" trong workspace/formats/${brief.customFormatId}.json.`
+      : '';
 
   if (brief.mode === 'auto') {
     const engineText = brief.engine === 'threejs-2d3d'
-      ? 'Phase 1 Hoạt hình 2D trong 3D (engine: "threejs-2d3d")'
+      ? 'Hoạt hình 2D trong cảnh 3D (engine: "threejs-2d3d")'
       : brief.engine === 'ai-video'
-        ? `Phase 3 Video AI điện ảnh (engine: "ai-video", provider: "${aiProv}")`
-        : 'Phase 2 Motion graphics (engine: "hyperframes-remotion")';
+        ? `Video AI điện ảnh (engine: "ai-video", provider: "${aiProv}")`
+        : 'Đồ họa chuyển động & Số liệu (engine: "hyperframes-remotion")';
     const topicPart = brief.topic
       ? ` về chủ đề "${brief.topic}"`
       : ' (tự đề xuất 1 chủ đề mới hấp dẫn, không trùng các tập cũ trong STUDIO_MEMORY.md)';
@@ -775,14 +818,14 @@ function localPrompt(brief) {
       ? 'nếu kho nhạc hiện tại chưa có track thật khớp cảm xúc, tự chạy "./scripts/env_node.sh npm run bgm:fetch -- --query \\"<mood tiếng Anh>\\"" để tải nhạc nền CC0 mới vào workspace/assets/bgm/'
       : 'chọn nhạc nền hợp nhất trong workspace/assets/bgm/';
     if (brief.engine === 'ai-video') {
-      return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule} Thiết kế mạch chuyện liền mạch kèm 1–3 Master Anchors (ai.anchors) và gán continuityMode (ingredients / chain_last_frame / first_last_frame) cho từng cảnh, viết kịch bản + prompt tiếng Anh chuẩn điện ảnh, qua Audio Gate (audio:preview), chạy "npm run render:ai -- --timeline workspace/output/${id}/timeline.json --dry-run" và "--stills-only" để xuất Google Flow Prompt Pack (flow_prompts.md) / báo giá. Nếu dùng Google Flow credit hãy dừng gửi bảng prompt (kèm Bước 0 ảnh neo) & hướng dẫn nạp vào Studio UI Tab 3 trước khi ghép final.mp4 (-14 LUFS).`;
+      return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Thiết kế mạch chuyện liền mạch kèm 1–3 Master Anchors (ai.anchors) và gán continuityMode (ingredients / chain_last_frame / first_last_frame) cho từng cảnh, viết kịch bản + prompt tiếng Anh chuẩn điện ảnh, qua Audio Gate (audio:preview), chạy "npm run render:ai -- --timeline workspace/output/${id}/timeline.json --dry-run" và "--stills-only" để xuất Google Flow Prompt Pack (flow_prompts.md) / báo giá. Nếu dùng Google Flow credit hãy dừng gửi bảng prompt (kèm Bước 0 ảnh neo) & hướng dẫn nạp vào tab Quản lý & Render trước khi ghép final.mp4 (-14 LUFS).`;
     }
-    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule} Tự quyết định bảng màu/bối cảnh, mẫu cảnh, dàn nhân vật và ${bgmPart}. Điều phối các subagent (script-architect -> Audio Gate audio:preview -> scene-builder -> --stills-only + Blind director-qa -> pipeline-runner Render MP4 + Master -14 LUFS), cập nhật workspace/STUDIO_MEMORY.md rồi báo cáo kết quả kèm file final.mp4.`;
+    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Tự quyết định bảng màu/bối cảnh, mẫu cảnh, dàn nhân vật và ${bgmPart}. Điều phối các subagent (script-architect -> Audio Gate audio:preview -> scene-builder -> --stills-only + Blind director-qa -> pipeline-runner Render MP4 + Master -14 LUFS), cập nhật workspace/STUDIO_MEMORY.md rồi báo cáo kết quả kèm file final.mp4.`;
   }
   if (brief.engine === 'ai-video') {
-    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (Phase 3 AI Video, provider "${aiProv}", mục tiêu ${dur} giây, ${minW}–${maxW} từ). ${langRule} Viết script.json có ai.anchors (1–3 ảnh neo đồng nhất) + continuityMode cho từng cảnh + aiShot.prompt tiếng Anh, chạy audio:preview + render:ai --dry-run + --stills-only rồi gửi tao duyệt prompt & chi phí/credit trước khi tạo clip.`;
+    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (Video AI điện ảnh, provider "${aiProv}", mục tiêu ${dur} giây, ${minW}–${maxW} từ). ${langRule}${dnaPart} Viết script.json có ai.anchors (1–3 ảnh neo đồng nhất) + continuityMode cho từng cảnh + aiShot.prompt tiếng Anh, chạy audio:preview + render:ai --dry-run + --stills-only rồi gửi tao duyệt prompt & chi phí/credit trước khi tạo clip.`;
   }
-  return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (thời lượng mục tiêu ${dur} giây, khoảng ${minW}–${maxW} từ, ghi targetDurationSec=${dur} vào script.json). ${langRule} Viết kịch bản, qua Audio Gate (audio:preview) và gửi tao duyệt trước khi dựng.`;
+  return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (thời lượng mục tiêu ${dur} giây, khoảng ${minW}–${maxW} từ, ghi targetDurationSec=${dur} vào script.json). ${langRule}${dnaPart} Viết kịch bản, qua Audio Gate (audio:preview) và gửi tao duyệt trước khi dựng.`;
 }
 
 function updateFormDurationEstimate() {
@@ -793,7 +836,7 @@ function updateFormDurationEstimate() {
     : 'Nhập số từ 15 đến 300 giây để xem ước lượng từ và cảnh.';
 }
 
-/* ---------- Post-interaction ARIA validation (validate-input-after-interaction) ---------- */
+/* ---------- Post-interaction ARIA validation ---------- */
 const flaggedFields = new WeakSet();
 const announcedFields = new WeakSet();
 function linkFieldError(el, shown) {
@@ -930,6 +973,7 @@ function setupForm() {
       box.innerHTML = `<p class="hint">Lỗi tìm nhạc: ${err.message}</p>`;
     }
   });
+
   renderDurationPresets('#form-dur-row', (sec) => {
     state.targetDurationSec = sec;
     $('#f-duration').value = String(sec);
@@ -949,6 +993,27 @@ function setupForm() {
   $('#f-language').addEventListener('change', () => setLanguage($('#f-language').value));
   form.addEventListener('input', updatePrompt);
   form.addEventListener('submit', (e) => e.preventDefault());
+
+  // Import Formats Backup
+  $('#import-formats-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const txt = await f.text();
+      const payload = JSON.parse(txt);
+      const res = await post('/api/formats/import', { payload, mode: 'merge' });
+      if (!res.ok) { toast(res.error || 'Import thất bại', 'error'); return; }
+      await loadOverview();
+      renderFormatCards();
+      state.trends?.refreshCachedList();
+      toast(`Đã khôi phục ${res.importedCount} dạng video (tổng ${res.totalCustom} dạng tự lưu).`);
+    } catch (err) {
+      toast(`File backup JSON không hợp lệ: ${err.message}`, 'error');
+    } finally {
+      e.target.value = '';
+    }
+  });
+
   onEngineFieldChange();
   setBriefMode('manual');
   updateFormDurationEstimate();
@@ -985,25 +1050,7 @@ function setupForm() {
   });
 }
 
-/* ---------- Tab 3 ---------- */
-const ACTION_BUTTONS = [
-  ['validate', 'Kiểm tra kịch bản'],
-  ['audio:preview', 'Tạo và nghe thử audio'],
-  ['sheet', 'Bảng nhân vật'],
-  ['dry-run', 'Báo giá / Flow Pack'],
-  ['stills', 'Xuất ảnh QA'],
-  ['render', 'Render MP4'],
-  ['master', 'Master âm thanh'],
-  ['remux:check', 'Kiểm tra độ lệch'],
-  ['remux', 'Ghép lại audio'],
-];
-
-function engineLabel(e) {
-  if (e === 'hyperframes-remotion') return 'Motion';
-  if (e === 'ai-video') return 'AI Video';
-  return 'Hoạt hình 3D';
-}
-
+/* ---------- Tab 3: Guided 5-Step Stepper & Render ---------- */
 const costDialog = $('#cost-dialog');
 let pendingPaidRun = null;
 costDialog.addEventListener('close', () => {
@@ -1022,10 +1069,7 @@ async function uploadAnchorFile(episodeId, anchorId, file) {
     body: file,
   });
   const res = await r.json();
-  if (!res.ok) {
-    toast(res.error ?? 'Không nạp được ảnh neo', 'error');
-    return;
-  }
+  if (!res.ok) { toast(res.error ?? 'Không nạp được ảnh neo', 'error'); return; }
   state.aiStatus = res.aiStatus;
   toast(`Đã nạp ảnh neo ${anchorId} (${res.relPath}).`);
   await loadOverview();
@@ -1055,10 +1099,7 @@ async function uploadClipFile(episodeId, sceneId, file) {
     body: file,
   });
   const res = await r.json();
-  if (!res.ok) {
-    toast(res.error ?? 'Không nạp được clip', 'error');
-    return;
-  }
+  if (!res.ok) { toast(res.error ?? 'Không nạp được clip', 'error'); return; }
   state.aiStatus = res.aiStatus;
   toast(`Đã nạp cảnh ${sceneId}: ${res.imported.meta.durationSec}s (${res.imported.meta.width}x${res.imported.meta.height})`);
   await loadOverview();
@@ -1075,10 +1116,7 @@ async function loadAiWorkbench(episodeId) {
   }
   wb.hidden = false;
   const res = await fetch(`/api/episodes/${encodeURIComponent(episodeId)}/ai-status`).then((r) => r.json());
-  if (!res.ok) {
-    wb.hidden = true;
-    return;
-  }
+  if (!res.ok) { wb.hidden = true; return; }
   state.aiStatus = res;
   renderAiWorkbench(ep, res);
 }
@@ -1124,7 +1162,7 @@ function renderAiWorkbench(ep, status) {
       state.aiStatus = out.aiStatus;
       await loadOverview();
       renderAiWorkbench(ep, out.aiStatus);
-      toast('Đã cập nhật cấu hình Phase 3.');
+      toast('Đã cập nhật cấu hình Video AI.');
     }
   };
   wbProv.onchange = () => saveWbConfig(true);
@@ -1135,23 +1173,14 @@ function renderAiWorkbench(ep, status) {
   $('#ai-open-flow').href = status.flowUrl || 'https://labs.google/fx/tools/flow';
   $('#ai-extract-chains-btn').onclick = async () => {
     const out = await post(`/api/episodes/${encodeURIComponent(ep.id)}/ai-extract-chains`, {});
-    if (!out.ok) {
-      toast(out.error ?? 'Không trích được khung cuối', 'error');
-      return;
-    }
+    if (!out.ok) { toast(out.error ?? 'Không trích được khung cuối', 'error'); return; }
     const n = out.extracted?.length ?? 0;
     toast(n > 0 ? `Đã trích ${n} khung cuối (chain_from_scene_XX.jpg).` : 'Chưa có cảnh chain nào sẵn clip trước để trích.');
-    if (out.aiStatus) {
-      state.aiStatus = out.aiStatus;
-      renderAiWorkbench(ep, out.aiStatus);
-    }
+    if (out.aiStatus) { state.aiStatus = out.aiStatus; renderAiWorkbench(ep, out.aiStatus); }
   };
   $('#ai-refresh-btn').onclick = () => loadAiWorkbench(ep.id);
   $('#ai-placeholder-btn').onclick = () => {
-    if (!status.hasTimeline) {
-      toast('Hãy chạy "Tạo và nghe thử audio" trước khi dựng nháp Mock.', 'error');
-      return;
-    }
+    if (!status.hasTimeline) { toast('Hãy chạy Bước 2 (Tạo & nghe thử audio) trước khi dựng nháp Mock.', 'error'); return; }
     runAction(ep.id, 'render', 'Dựng nháp Mock', { allowPlaceholder: true });
   };
 
@@ -1248,25 +1277,20 @@ function renderAiWorkbench(ep, status) {
   est.shots.forEach((shot) => {
     const card = document.createElement('div');
     card.className = 'ai-shot-card';
-
     const top = document.createElement('div');
     top.className = 'ai-shot-top';
     const badgeClass = shot.status === 'needs_generation' ? 'badge' : 'badge ok';
     const statusText = shot.status === 'local_clip' ? 'Đã có clip' : shot.status === 'cached' ? 'Cached SHA-256' : est.provider === 'google-flow' ? `Chờ Flow (${shot.flowCredits} cr)` : `Chờ API ($${shot.usdCost.toFixed(2)})`;
     top.innerHTML = `<strong>Cảnh ${shot.sceneId} · ${shot.beat} (${shot.sceneDurationSec.toFixed(1)}s)</strong><span><span class="ai-continuity-pill">${continuityBadgeLabel(shot)}</span> <span class="${badgeClass}">${statusText}</span></span>`;
-
     const nar = document.createElement('p');
     nar.className = 'hint';
     nar.style.margin = '0';
     nar.textContent = `Thoại: ${shot.narration}`;
-
     const pre = document.createElement('pre');
     pre.className = 'ai-shot-prompt';
     pre.textContent = shot.fullPrompt || '(Chưa có aiShot.prompt)';
-
     const actions = document.createElement('div');
     actions.className = 'ai-shot-actions';
-
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn';
@@ -1275,18 +1299,13 @@ function renderAiWorkbench(ep, status) {
       const ok = await copyText(shot.fullPrompt);
       toast(ok ? `Đã chép prompt cảnh ${shot.sceneId} để dán vào Google Flow.` : 'Không sao chép được.', ok ? 'ok' : 'error');
     });
-
     const fileLbl = document.createElement('label');
     fileLbl.className = 'file-pick-label';
     const fileInp = document.createElement('input');
     fileInp.type = 'file';
     fileInp.accept = 'video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm';
-    fileInp.addEventListener('change', () => {
-      const f = fileInp.files?.[0];
-      if (f) uploadClipFile(ep.id, shot.sceneId, f);
-    });
+    fileInp.addEventListener('change', () => { const f = fileInp.files?.[0]; if (f) uploadClipFile(ep.id, shot.sceneId, f); });
     fileLbl.append(fileInp, document.createTextNode('Tải clip lên / Kéo thả'));
-
     actions.append(copyBtn, fileLbl);
 
     if (status.recentDownloads?.length) {
@@ -1304,15 +1323,9 @@ function renderAiWorkbench(ep, status) {
       impBtn.textContent = 'Gán từ Downloads';
       impBtn.addEventListener('click', async () => {
         impBtn.disabled = true;
-        const out = await post(`/api/episodes/${encodeURIComponent(ep.id)}/ai-import-download`, {
-          sceneId: shot.sceneId,
-          filename: dlSel.value,
-        });
+        const out = await post(`/api/episodes/${encodeURIComponent(ep.id)}/ai-import-download`, { sceneId: shot.sceneId, filename: dlSel.value });
         impBtn.disabled = false;
-        if (!out.ok) {
-          toast(out.error ?? 'Lỗi gán clip', 'error');
-          return;
-        }
+        if (!out.ok) { toast(out.error ?? 'Lỗi gán clip', 'error'); return; }
         toast(`Đã gán ${dlSel.value} vào cảnh ${shot.sceneId}.`);
         await loadOverview();
         renderEpisodes();
@@ -1328,10 +1341,112 @@ function renderAiWorkbench(ep, status) {
       const f = e.dataTransfer?.files?.[0];
       if (f) uploadClipFile(ep.id, shot.sceneId, f);
     });
-
     card.append(top, nar, pre, actions);
     list.append(card);
   });
+}
+
+function buildStepperSteps(ep) {
+  const en = isUiLangEn();
+  const isAnim = ep.engine === 'threejs-2d3d';
+  const isAi = ep.engine === 'ai-video';
+
+  const step3Action = 'stills';
+  const step3Title = isAnim
+    ? (en ? '3. Preview Characters & Stills QA' : '3. Duyệt Nhân vật & Ảnh tĩnh QA')
+    : isAi
+      ? (en ? '3. Export Storyboard & Flow Prompts' : '3. Xuất Bảng cảnh & Prompt Flow')
+      : (en ? '3. Check Motion Frames & Layout QA' : '3. Kiểm tra khung hình Motion & QA');
+  const step3Done = isAi ? (ep.hasStillsQa || ep.hasFlowPack) : ep.hasStillsQa;
+
+  const rawSteps = [
+    {
+      num: 1,
+      action: 'validate',
+      title: en ? '1. Validate Script' : '1. Kiểm tra kịch bản',
+      desc: en ? 'Verify word count, duration cap, and scene structure.' : 'Kiểm tra số từ, giới hạn thời lượng và cấu trúc các cảnh.',
+      cost: '0 Token',
+      done: ep.hasScript && ep.hasAudioPreview,
+      ready: ep.hasScript,
+      btnLabel: en ? 'Validate' : 'Kiểm tra kịch bản',
+    },
+    {
+      num: 2,
+      action: 'audio:preview',
+      title: en ? '2. Voiceover & Timing Gate' : '2. Tạo giọng đọc & Duyệt thời lượng',
+      desc: en ? 'Synthesize VieNeu/Edge speech + word timestamps & preview audio.' : 'Sinh giọng đọc + word timestamps và nghe thử âm thanh trước khi render.',
+      cost: '0 Token',
+      done: ep.hasAudioPreview,
+      ready: ep.hasScript,
+      btnLabel: en ? 'Generate Audio' : 'Tạo & Nghe thử Audio',
+    },
+    {
+      num: 3,
+      action: step3Action,
+      title: step3Title,
+      desc: isAnim
+        ? (en ? 'Render still frames + 0-token Box3/Frustum geometry check.' : 'Xuất ảnh tĩnh các cảnh & kiểm tra va chạm 3D (không tốn render video).')
+        : isAi
+          ? (en ? 'Create storyboard preview + check credit/cost estimate.' : 'Xuất ảnh bảng cảnh & kiểm tra prompt / số credit Flow cần dùng.')
+          : (en ? 'Verify all templates & subtitle safe bounds before MP4.' : 'Kiểm tra chữ tràn lề & bố cục các cảnh Motion trước khi xuất MP4.'),
+      cost: '0 Token',
+      done: step3Done,
+      ready: ep.hasAudioPreview,
+      btnLabel: en ? 'Run Stills QA' : 'Xuất ảnh QA',
+      extraAction: isAnim ? { action: 'sheet', label: en ? 'Character Sheet' : 'Bảng nhân vật', done: ep.hasCharSheet } : null,
+    },
+    {
+      num: 4,
+      action: 'render',
+      title: en ? '4. Render Video Track' : '4. Render video thô (MP4)',
+      desc: isAi
+        ? (en ? 'Assemble imported Flow clips or run Veo/Kling API + karaoke captions.' : 'Ghép các clip Flow đã nạp (hoặc gọi API) + chèn phụ đề karaoke.')
+        : (en ? 'Render full 1080×1920 30fps video frames locally.' : 'Kết xuất toàn bộ khung hình 1080×1920 30fps trên máy.'),
+      cost: isAi ? 'Flow / API' : '0 Token',
+      done: ep.hasVideoRaw || ep.hasFinalMp4,
+      ready: ep.hasAudioPreview,
+      btnLabel: en ? 'Render Video' : 'Render Video',
+    },
+    {
+      num: 5,
+      action: 'master',
+      title: en ? '5. Mix BGM & Master Final MP4' : '5. Ghép nhạc nền & Xuất bản cuối (-14 LUFS)',
+      desc: en ? 'Duck BGM at -30 LUFS under voiceover & export final.mp4 + 4x4 QA grid.' : 'Trộn nhạc nền tự né giọng đọc + chuẩn âm lượng -14 LUFS ra final.mp4.',
+      cost: '0 Token',
+      done: ep.hasFinalMp4,
+      ready: ep.hasVideoRaw,
+      btnLabel: en ? 'Master final.mp4' : 'Xuất bản final.mp4',
+    },
+  ];
+
+  // Pick single clear "Next Step" CTA
+  let foundNext = false;
+  for (const s of rawSteps) {
+    if (!s.done && !foundNext && s.ready) {
+      s.isNext = true;
+      foundNext = true;
+    } else {
+      s.isNext = false;
+    }
+  }
+  return rawSteps;
+}
+
+function triggerEpisodeAction(ep, action, label) {
+  if (action === 'render' && ep.engine === 'ai-video' && state.aiStatus?.estimate) {
+    const est = state.aiStatus.estimate;
+    if (est.requiresPaidConfirmation) {
+      pendingPaidRun = { episodeId: ep.id, action, label };
+      $('#cost-dialog-body').textContent = `Cần gọi API ${est.provider} (${est.model}) cho ${est.missingShots} cảnh còn thiếu. Chi phí ước tính: ~$${est.estimatedUsd.toFixed(2)} USD.`;
+      costDialog.showModal();
+      return;
+    }
+    if (est.provider === 'google-flow' && est.missingShots > 0) {
+      toast(`Còn thiếu ${est.missingShots}/${est.totalShots} clip từ Google Flow. Hãy gán clip ở bên dưới hoặc bấm "Dựng nháp Mock".`, 'error');
+      return;
+    }
+  }
+  runAction(ep.id, action, label);
 }
 
 function renderEpisodes() {
@@ -1365,22 +1480,35 @@ function renderStage() {
   const video = $('#ep-video');
   const audio = $('#ep-audio');
   const thumbs = $('#ep-thumbs');
-  const pipe = $('#pipeline');
+  const stepperList = $('#stepper-list');
+  const advBox = $('#pipeline-advanced');
+  const revealBtn = $('#ep-reveal-btn');
+
   thumbs.replaceChildren();
-  pipe.replaceChildren();
+  stepperList.replaceChildren();
+  advBox.replaceChildren();
+
   if (!e) {
     $('#h-stage').textContent = t('hStageDefault');
+    $('#stepper-panel').hidden = true;
     $('#ai-workbench').hidden = true;
+    revealBtn.hidden = true;
     video.hidden = true; audio.hidden = true;
     return;
   }
+
+  $('#stepper-panel').hidden = false;
+  revealBtn.hidden = false;
+  revealBtn.onclick = () => post(`/api/episodes/${encodeURIComponent(e.id)}/reveal`, {});
   $('#h-stage').textContent = `${e.id} · ${e.title}`;
+
   const bust = `?t=${e.mtimeMs}`;
   const base = `/media/output/${e.id}`;
   const vSrc = e.hasFinalMp4 ? `${base}/final.mp4${bust}` : e.hasVideoRaw ? `${base}/video_raw.mp4${bust}` : '';
   if (vSrc) { if (!video.src.endsWith(vSrc)) video.src = vSrc; video.hidden = false; } else { video.removeAttribute('src'); video.hidden = true; }
   if (e.hasAudioPreview) { audio.src = `${base}/audio_mastered.mp3${bust}`; audio.hidden = false; } else { audio.removeAttribute('src'); audio.hidden = true; }
-  const isUiEn = getUiLang() === 'en';
+
+  const isUiEn = isUiLangEn();
   [['hasStillsQa', 'stills_qa.jpg', isUiEn ? 'Stills QA' : 'Ảnh QA'], ['hasQaGrid', 'qa_grid.jpg', isUiEn ? 'QA Grid' : 'Lưới khung hình'], ['hasCharSheet', 'bang_nhan_vat.png', isUiEn ? 'Character Sheet' : 'Bảng nhân vật']].forEach(([flag, file, label]) => {
     if (!e[flag]) return;
     const b = document.createElement('button');
@@ -1390,38 +1518,85 @@ function renderStage() {
     b.addEventListener('click', () => openImage(`${base}/${file}${bust}`, `${e.id}: ${label}`));
     thumbs.append(b);
   });
-  getActionButtons().forEach(([action, label]) => {
+
+  // Render 5-Step Guided Stepper
+  const steps = buildStepperSteps(e);
+  const doneCount = steps.filter((s) => s.done).length;
+  $('#stepper-summary').textContent = isUiEn
+    ? `${doneCount}/5 steps completed · Format: ${getEngineLabel(e.engine)}`
+    : `Hoàn tất ${doneCount}/5 bước · Dạng: ${getEngineLabel(e.engine)}`;
+
+  steps.forEach((step) => {
+    const li = document.createElement('li');
+    li.className = `step-item${step.done ? ' is-done' : step.isNext ? ' is-next' : ' is-pending'}`;
+
+    const info = document.createElement('div');
+    info.className = 'step-info';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'step-title-row';
+    const strong = document.createElement('strong');
+    strong.textContent = step.title;
+    const statusBadge = document.createElement('span');
+    statusBadge.className = `badge${step.done ? ' ok' : ''}`;
+    statusBadge.textContent = step.done
+      ? (isUiEn ? '✅ Done' : '✅ Đã xong')
+      : step.isNext
+        ? (isUiEn ? '🔵 Next Step' : '🔵 Bước tiếp theo')
+        : (isUiEn ? '⚪ Pending' : '⚪ Chưa tới');
+    const costBadge = document.createElement('span');
+    costBadge.className = 'badge';
+    costBadge.textContent = step.cost;
+    titleRow.append(strong, statusBadge, costBadge);
+
+    const desc = document.createElement('p');
+    desc.className = 'hint';
+    desc.style.margin = '2px 0 0';
+    desc.textContent = step.desc;
+    info.append(titleRow, desc);
+
+    const actions = document.createElement('div');
+    actions.className = 'step-actions';
+
+    if (step.extraAction) {
+      const eb = document.createElement('button');
+      eb.type = 'button';
+      eb.className = 'btn btn-sm';
+      eb.textContent = step.extraAction.label;
+      eb.dataset.action = step.extraAction.action;
+      eb.addEventListener('click', () => triggerEpisodeAction(e, step.extraAction.action, step.extraAction.label));
+      actions.append(eb);
+    }
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `btn btn-sm${step.isNext ? ' primary' : ''}`;
+    btn.textContent = step.btnLabel;
+    btn.dataset.action = step.action;
+    btn.addEventListener('click', () => triggerEpisodeAction(e, step.action, step.btnLabel));
+    actions.append(btn);
+
+    li.append(info, actions);
+    stepperList.append(li);
+  });
+
+  // Secondary / Advanced buttons tucked neatly inside <details>
+  const advActions = [
+    ['remux:check', isUiEn ? 'Check Audio Drift' : 'Kiểm tra độ lệch audio'],
+    ['remux', isUiEn ? 'Fast Audio Remux (3s)' : 'Ghép lại audio nhanh (3s)'],
+  ];
+  if (e.engine === 'ai-video') {
+    advActions.unshift(['dry-run', isUiEn ? 'Cost / Flow Pack' : 'Báo giá / Flow Pack']);
+  }
+  advActions.forEach(([action, label]) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = `btn${action === 'render' ? ' primary' : ''}`;
+    b.className = 'btn btn-sm';
     b.textContent = label;
     b.dataset.action = action;
-    if (action === 'sheet' && e.engine !== 'threejs-2d3d') {
-      b.disabled = true;
-      b.title = 'Chỉ áp dụng cho kiểu hoạt hình 3D';
-    }
-    if (action === 'dry-run' && e.engine !== 'ai-video') {
-      b.disabled = true;
-      b.title = 'Chỉ áp dụng cho Video AI (Phase 3)';
-    }
-    b.addEventListener('click', () => {
-      if (action === 'render' && e.engine === 'ai-video' && state.aiStatus?.estimate) {
-        const est = state.aiStatus.estimate;
-        if (est.requiresPaidConfirmation) {
-          pendingPaidRun = { episodeId: e.id, action, label };
-          $('#cost-dialog-body').textContent = `Cần gọi API ${est.provider} (${est.model}) cho ${est.missingShots} cảnh còn thiếu. Chi phí ước tính: ~$${est.estimatedUsd.toFixed(2)} USD.`;
-          costDialog.showModal();
-          return;
-        }
-        if (est.provider === 'google-flow' && est.missingShots > 0) {
-          toast(`Còn thiếu ${est.missingShots}/${est.totalShots} clip từ Google Flow. Hãy gán clip ở bên dưới hoặc bấm "Dựng nháp Mock".`, 'error');
-          return;
-        }
-      }
-      runAction(e.id, action, label);
-    });
-    pipe.append(b);
+    b.addEventListener('click', () => triggerEpisodeAction(e, action, label));
+    advBox.append(b);
   });
+
   loadAiWorkbench(e.id).catch(() => {});
 }
 
@@ -1429,7 +1604,7 @@ async function runAction(episodeId, action, label, extra = {}) {
   const r = await post('/api/run', { episodeId, action, ...extra });
   if (!r.ok) { toast(r.error ?? 'Không chạy được lệnh', 'error'); return; }
   state.telemetry?.refreshNow();
-  document.querySelectorAll('#pipeline button').forEach((b) => { b.disabled = true; });
+  document.querySelectorAll('#stepper-panel button').forEach((b) => { b.disabled = true; });
   $('#log').firstElementChild.textContent = `$ ${r.command}\n`;
   toast(`Đang chạy: ${label}`);
   clearInterval(state.jobTimer);
@@ -1448,6 +1623,25 @@ async function runAction(episodeId, action, label, extra = {}) {
       state.telemetry?.refreshNow();
     }
   }, 1000);
+}
+
+/* ---------- Tauri v2 Desktop Progressive Enhancement ---------- */
+function setupDesktopHooks() {
+  const tauriInvoke = window.__TAURI__?.core?.invoke;
+  const aotBtn = $('#desktop-aot-btn');
+  if (!tauriInvoke || !aotBtn) return;
+  aotBtn.hidden = false;
+  let pinned = false;
+  aotBtn.addEventListener('click', async () => {
+    pinned = !pinned;
+    try {
+      await tauriInvoke('set_always_on_top', { on: pinned });
+      aotBtn.dataset.pressed = String(pinned);
+      aotBtn.textContent = pinned ? '📌 Đã ghim nổi' : '📌 Ghim nổi';
+    } catch {
+      // ignore if unsupported
+    }
+  });
 }
 
 /* ---------- Boot ---------- */
@@ -1500,6 +1694,8 @@ onUiLangChange(() => refreshUiLanguage());
 async function boot() {
   document.documentElement.lang = getUiLang();
   applyStaticI18n();
+  setupDesktopHooks();
+
   try {
     const { initAgentMonitor } = await import('/agent_graph.js');
     state.telemetry = initAgentMonitor({ onOpenTab: () => selectTab($('#tab-monitor')) });
@@ -1507,12 +1703,42 @@ async function boot() {
     const badge = $('#topbar-telemetry-badge');
     if (badge) badge.textContent = 'Telemetry offline';
   }
+
   await loadOverview();
   renderPickers();
   setupForm();
-  setEngine('hyperframes-remotion');
+  setEngine('threejs-2d3d');
   state.selectedEpisode = state.overview.episodes[0]?.id ?? null;
-  setPlaying(true);
+
+  state.trends = initTrendsTab({
+    toast,
+    openImage,
+    onFormatsUpdated: async () => {
+      await loadOverview();
+      renderFormatCards();
+    },
+    onPinnedSession: (cid) => state.telemetry?.pinSession(cid),
+    onSwitchTab: (tabSel) => selectTab($(tabSel)),
+    onUseDnaForEpisode: ({ item, dna, topic, engine, durationSec, customFormatId }) => {
+      state.activeViralDna = dna || { id: item.id, sourceTitle: item.title, sourcePlatform: item.platform };
+      state.selectedFormatId = customFormatId || engine;
+      $('#f-engine').value = engine;
+      onEngineFieldChange();
+      suggestId();
+      if (topic) $('#f-topic').value = topic;
+      if (durationSec) {
+        const clamped = Math.min(300, Math.max(15, Math.round(durationSec)));
+        state.targetDurationSec = clamped;
+        $('#f-duration').value = String(clamped);
+      }
+      renderFormatCards();
+      renderDnaBanner();
+      updateFormDurationEstimate();
+      updatePrompt();
+      selectTab($('#tab-create'));
+      toast('Đã chuyển DNA & chủ đề mới sang Tab Tạo tập mới!');
+    },
+  });
 }
 
 boot().catch((err) => toast(`Không tải được dữ liệu: ${err.message}`, 'error'));

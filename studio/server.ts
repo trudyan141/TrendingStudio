@@ -33,6 +33,26 @@ import {
 import { MOTION_TEMPLATES, MOTION_THEMES, MOTION_TRANSITIONS } from '../engines/hyperframes-remotion/schema.js';
 import type { Timeline } from '../engines/postprocess/tts_pipeline.js';
 import {
+  deleteCustomFormat,
+  exportFormatsBackup,
+  importFormatsBackup,
+  listAllFormats,
+  saveCustomFormat,
+  type SaveFormatInput,
+} from '../core/formats/registry.js';
+import { PROVIDER_CATALOG } from '../core/trends/providers/registry.js';
+import {
+  buildDnaAnalysisPrompt,
+  inspectTrendUrl,
+  listTrendsFromCache,
+  readInspectedData,
+  readTrendSettings,
+  sanitizeItemId,
+  saveTrendSettings,
+  scanTrends,
+} from '../core/trends/radar.js';
+import type { PlatformId, TrendScanFilter } from '../core/trends/types.js';
+import {
   buildSessionSnapshot,
   listTelemetrySessions,
   probeAntigravityRunState,
@@ -44,6 +64,7 @@ const ROOT = resolve('.');
 const STUDIO_DIR = resolve(ROOT, 'studio');
 const MOTION_DIR = resolve(ROOT, 'engines/hyperframes-remotion');
 const OUTPUT_DIR = resolve(ROOT, 'workspace/output');
+const TRENDS_DIR = resolve(ROOT, 'workspace/trends');
 const BGM_DIR = resolve(ROOT, 'workspace/assets/bgm');
 const BRIEF_PATH = resolve(ROOT, 'workspace/STUDIO_BRIEF.json');
 
@@ -67,11 +88,12 @@ const MIME: Record<string, string> = {
 const ID_RE = /^[a-zA-Z0-9_-]+$/;
 const ACTIONS = ['validate', 'audio:preview', 'sheet', 'dry-run', 'stills', 'render', 'master', 'remux:check', 'remux'] as const;
 type Action = (typeof ACTIONS)[number];
+type JobAction = Action | 'trends:scan' | 'trends:inspect';
 
 interface Job {
   id: string;
   episodeId: string;
-  action: Action;
+  action: JobAction;
   command: string;
   status: 'running' | 'done' | 'failed';
   exitCode: number | null;
@@ -82,6 +104,23 @@ interface Job {
 const jobs = new Map<string, Job>();
 const MAX_OUTPUT = 200 * 1024;
 let pinnedConversationId: string | null = null;
+
+function recordCliJob(episodeId: string, action: JobAction, command: string): Job {
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const job: Job = {
+    id,
+    episodeId,
+    action,
+    command,
+    status: 'running',
+    exitCode: null,
+    startedAt: Date.now(),
+    finishedAt: null,
+    output: '',
+  };
+  jobs.set(id, job);
+  return job;
+}
 
 function getFlag(name: string): string | undefined {
   const idx = process.argv.indexOf(name);
@@ -159,7 +198,7 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
   for await (const c of req) {
     const b = c as Buffer;
     total += b.length;
-    if (total > 1024 * 1024) throw new Error('Body too large');
+    if (total > 5 * 1024 * 1024) throw new Error('Body too large');
     chunks.push(b);
   }
   if (!chunks.length) return {};
@@ -243,13 +282,21 @@ function buildPrompt(brief: Record<string, unknown>): string {
     ? `NGÔN NGỮ BẮT BUỘC: Tiếng Anh ("language": "en", "ttsEngine": "edge", TOÀN BỘ lời thoại narration, hội thoại nhân vật, phụ đề word-sync, biển báo/chữ trên màn hình, tiêu đề đều viết bằng tiếng Anh tự nhiên sắc nét; dùng giọng Edge Neural tiếng Anh như en-US-AndrewNeural, en-US-EmmaNeural, en-US-GuyNeural, en-US-AriaNeural).`
     : `NGÔN NGỮ: Tiếng Việt ("language": "vi", "ttsEngine": "vieneu", giọng VieNeu).`;
 
+  const dna = (brief.viralDna && typeof brief.viralDna === 'object' ? brief.viralDna : null) as Record<string, unknown> | null;
+  const customFmtId = brief.customFormatId ? String(brief.customFormatId) : '';
+  const dnaPart = dna
+    ? ` DỰA TRÊN DNA VIDEO HOT (${String(dna.id ?? '')} · "${String(dna.sourceTitle ?? '')}" — đọc file workspace/trends/dna_cache/${sanitizeItemId(String(dna.id ?? ''))}.json nếu cần, GIỮ NGUYÊN cấu trúc hook/nhịp cắt/dàn dựng nhưng đổi sang NỘI DUNG MỚI 100%, không sao chép sự kiện gốc).`
+    : customFmtId
+      ? ` Áp dụng cấu trúc Dạng Video Đã Lưu "${customFmtId}" trong workspace/formats/${customFmtId}.json.`
+      : '';
+
   if (brief.mode === 'auto') {
     const engineText =
       brief.engine === 'threejs-2d3d'
-        ? 'Phase 1 Hoạt hình 2D trong 3D (engine: "threejs-2d3d")'
+        ? 'Hoạt hình 2D trong cảnh 3D (engine: "threejs-2d3d")'
         : brief.engine === 'ai-video'
-          ? `Phase 3 Video AI điện ảnh (engine: "ai-video", provider: "${aiProvider}")`
-          : 'Phase 2 Motion graphics (engine: "hyperframes-remotion")';
+          ? `Video AI điện ảnh (engine: "ai-video", provider: "${aiProvider}")`
+          : 'Đồ họa chuyển động & Số liệu (engine: "hyperframes-remotion")';
     const topic = String(brief.topic ?? '').trim();
     const allowBgm = brief.allowDownloadBgm !== false;
     const topicPart = topic
@@ -262,14 +309,14 @@ function buildPrompt(brief: Record<string, unknown>): string {
       ? 'nếu kho nhạc hiện tại chưa có track thật khớp cảm xúc, tự chạy "./scripts/env_node.sh npm run bgm:fetch -- --query \\"<mood tiếng Anh>\\"" để tải nhạc nền CC0 mới vào workspace/assets/bgm/'
       : 'chọn nhạc nền hợp nhất trong workspace/assets/bgm/';
     if (brief.engine === 'ai-video') {
-      return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule} Thiết kế mạch chuyện liền mạch kèm 1–3 Master Anchors (ai.anchors) và gán continuityMode (ingredients / chain_last_frame / first_last_frame) cho từng cảnh, viết kịch bản + prompt tiếng Anh chuẩn điện ảnh, qua Audio Gate (audio:preview), chạy "npm run render:ai -- --timeline workspace/output/${id}/timeline.json --dry-run" và "--stills-only" để xuất Google Flow Prompt Pack (flow_prompts.md) / báo giá. Nếu dùng Google Flow credit hãy dừng gửi bảng prompt (kèm Bước 0 ảnh neo) & hướng dẫn nạp vào Studio UI Tab 3 trước khi ghép final.mp4 (-14 LUFS).`;
+      return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Thiết kế mạch chuyện liền mạch kèm 1–3 Master Anchors (ai.anchors) và gán continuityMode (ingredients / chain_last_frame / first_last_frame) cho từng cảnh, viết kịch bản + prompt tiếng Anh chuẩn điện ảnh, qua Audio Gate (audio:preview), chạy "npm run render:ai -- --timeline workspace/output/${id}/timeline.json --dry-run" và "--stills-only" để xuất Google Flow Prompt Pack (flow_prompts.md) / báo giá. Nếu dùng Google Flow credit hãy dừng gửi bảng prompt (kèm Bước 0 ảnh neo) & hướng dẫn nạp vào tab Quản lý & Render trước khi ghép final.mp4 (-14 LUFS).`;
     }
-    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule} Tự quyết định bảng màu/bối cảnh, mẫu cảnh, dàn nhân vật và ${bgmPart}. Điều phối các subagent (script-architect -> Audio Gate audio:preview -> scene-builder -> --stills-only + Blind director-qa -> pipeline-runner Render MP4 + Master -14 LUFS), cập nhật workspace/STUDIO_MEMORY.md rồi báo cáo kết quả kèm file final.mp4.`;
+    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Tự quyết định bảng màu/bối cảnh, mẫu cảnh, dàn nhân vật và ${bgmPart}. Điều phối các subagent (script-architect -> Audio Gate audio:preview -> scene-builder -> --stills-only + Blind director-qa -> pipeline-runner Render MP4 + Master -14 LUFS), cập nhật workspace/STUDIO_MEMORY.md rồi báo cáo kết quả kèm file final.mp4.`;
   }
   if (brief.engine === 'ai-video') {
-    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (Phase 3 AI Video, provider "${aiProvider}", mục tiêu ${dur} giây, ${minW}–${maxW} từ). ${langRule} Viết script.json có ai.anchors (1–3 ảnh neo đồng nhất) + continuityMode cho từng cảnh + aiShot.prompt tiếng Anh, chạy audio:preview + render:ai --dry-run + --stills-only rồi gửi tao duyệt prompt & chi phí/credit trước khi tạo clip.`;
+    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (Video AI điện ảnh, provider "${aiProvider}", mục tiêu ${dur} giây, ${minW}–${maxW} từ). ${langRule}${dnaPart} Viết script.json có ai.anchors (1–3 ảnh neo đồng nhất) + continuityMode cho từng cảnh + aiShot.prompt tiếng Anh, chạy audio:preview + render:ai --dry-run + --stills-only rồi gửi tao duyệt prompt & chi phí/credit trước khi tạo clip.`;
   }
-  return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (thời lượng mục tiêu ${dur} giây, khoảng ${minW}–${maxW} từ, ghi targetDurationSec=${dur} vào script.json). ${langRule} Viết kịch bản, qua Audio Gate (audio:preview) và gửi tao duyệt trước khi dựng.`;
+  return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (thời lượng mục tiêu ${dur} giây, khoảng ${minW}–${maxW} từ, ghi targetDurationSec=${dur} vào script.json). ${langRule}${dnaPart} Viết kịch bản, qua Audio Gate (audio:preview) và gửi tao duyệt trước khi dựng.`;
 }
 
 function saveBrief(brief: Record<string, unknown>) {
@@ -470,6 +517,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         vi: ['Minh Đức', 'Trúc Ly', 'Adam bựa', 'Thái Sơn', 'Hải Đăng', 'Ngọc Huyền', 'Vĩnh', 'Bình', 'Ngọc', 'Dung'],
         en: [...ENGLISH_VOICE_LIST],
       },
+      formats: listAllFormats(),
       episodes: listEpisodes(),
       brief: readJson(BRIEF_PATH),
     });
@@ -679,7 +727,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const dir = resolve(OUTPUT_DIR, id);
     const timeline = readJson<Timeline>(resolve(dir, 'timeline.json'));
     if (!timeline || timeline.engine !== 'ai-video') {
-      return sendJson(res, 400, { ok: false, error: 'Tập chưa có timeline.json Phase 3' });
+      return sendJson(res, 400, { ok: false, error: 'Tập chưa có timeline.json Video AI' });
     }
     const chainResult = extractEpisodeChainFrames(timeline, dir);
     return sendJson(res, 200, { ok: true, ...chainResult, aiStatus: buildAiStatus(id) });
@@ -819,6 +867,213 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     return;
   }
 
+  /* ---------- Trend Radar & Format Registry APIs ---------- */
+  if (method === 'GET' && path === '/api/trends/providers') {
+    return sendJson(res, 200, {
+      ok: true,
+      providers: PROVIDER_CATALOG,
+      settings: readTrendSettings(),
+      envKeys: {
+        youtube: Boolean(process.env.YOUTUBE_API_KEY?.trim()),
+        douyinDocker: Boolean(process.env.DOUYIN_API_BASE_URL?.trim()),
+      },
+    });
+  }
+
+  if (method === 'POST' && path === '/api/trends/settings') {
+    const body = await readBody(req);
+    const saved = saveTrendSettings({
+      youtubeApiKey: typeof body.youtubeApiKey === 'string' ? body.youtubeApiKey.trim() : undefined,
+      douyinApiBaseUrl: typeof body.douyinApiBaseUrl === 'string' ? body.douyinApiBaseUrl.trim() : undefined,
+      autoScanMinutes: typeof body.autoScanMinutes === 'number' ? Math.max(0, Math.round(body.autoScanMinutes)) : undefined,
+      defaultRegion: typeof body.defaultRegion === 'string' ? body.defaultRegion.trim().toUpperCase() : undefined,
+    });
+    return sendJson(res, 200, { ok: true, settings: saved });
+  }
+
+  if (method === 'GET' && path === '/api/trends/list') {
+    const platformsRaw = (url.searchParams.get('platforms') ?? '').trim();
+    const filter: TrendScanFilter = {
+      platforms: platformsRaw ? (platformsRaw.split(',').map((s) => s.trim()).filter(Boolean) as PlatformId[]) : undefined,
+      query: url.searchParams.get('q') ?? undefined,
+      category: url.searchParams.get('category') ?? undefined,
+      region: url.searchParams.get('region') ?? undefined,
+      timeRange: (url.searchParams.get('timeRange') as TrendScanFilter['timeRange']) ?? undefined,
+      durationBucket: (url.searchParams.get('duration') as TrendScanFilter['durationBucket']) ?? undefined,
+      minHotScore: Number(url.searchParams.get('minHot') ?? 0) || undefined,
+      minOutlier: Number(url.searchParams.get('minOutlier') ?? 0) || undefined,
+      minAiScore: Number(url.searchParams.get('minAi') ?? 0) || undefined,
+      monetization: (url.searchParams.get('monetization') as TrendScanFilter['monetization']) ?? undefined,
+      studioReady: (url.searchParams.get('studioReady') as TrendScanFilter['studioReady']) ?? undefined,
+      sortBy: (url.searchParams.get('sortBy') as TrendScanFilter['sortBy']) ?? 'hotScore',
+      sortDir: (url.searchParams.get('sortDir') as TrendScanFilter['sortDir']) ?? 'desc',
+      page: Number(url.searchParams.get('page') ?? 1) || 1,
+      pageSize: Number(url.searchParams.get('pageSize') ?? 20) || 20,
+    };
+    return sendJson(res, 200, listTrendsFromCache(filter));
+  }
+
+  if (method === 'POST' && path === '/api/trends/scan') {
+    const body = await readBody(req);
+    const filter = (body.filter && typeof body.filter === 'object' ? body.filter : {}) as TrendScanFilter;
+    const job = recordCliJob('trend-radar', 'trends:scan', './scripts/env_node.sh npm run trends:scan');
+    try {
+      const result = await scanTrends({
+        forceRefresh: body.forceRefresh !== false,
+        filter,
+        limitPerPlatform: Number(body.limitPerPlatform ?? 14) || 14,
+      });
+      job.status = 'done';
+      job.exitCode = 0;
+      job.finishedAt = Date.now();
+      return sendJson(res, 200, result);
+    } catch (err) {
+      job.status = 'failed';
+      job.exitCode = 1;
+      job.finishedAt = Date.now();
+      throw err;
+    }
+  }
+
+  if (method === 'POST' && path === '/api/trends/inspect') {
+    const body = await readBody(req);
+    const targetUrl = String(body.url ?? '').trim();
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      return sendJson(res, 400, { ok: false, error: 'Nhập URL hợp lệ bắt đầu bằng http:// hoặc https://' });
+    }
+    const itemId = body.itemId ? sanitizeItemId(String(body.itemId)) : 'url-inspect';
+    const job = recordCliJob(itemId, 'trends:inspect', `./scripts/env_node.sh npm run trends:inspect -- --url "${targetUrl}"`);
+    try {
+      const inspected = await inspectTrendUrl({ url: targetUrl, itemId: body.itemId ? String(body.itemId) : undefined });
+      job.status = 'done';
+      job.exitCode = 0;
+      job.finishedAt = Date.now();
+      return sendJson(res, 200, { ok: true, ...inspected });
+    } catch (err) {
+      job.status = 'failed';
+      job.exitCode = 1;
+      job.finishedAt = Date.now();
+      return sendJson(res, 500, { ok: false, error: (err as Error).message });
+    }
+  }
+
+  const inspectedMatch = /^\/api\/trends\/inspected\/([^/]+)$/.exec(path);
+  if (method === 'GET' && inspectedMatch) {
+    const id = sanitizeItemId(inspectedMatch[1]);
+    return sendJson(res, 200, { ok: true, ...readInspectedData(id) });
+  }
+
+  if (method === 'POST' && path === '/api/trends/analyze') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const data = readInspectedData(itemId);
+    if (data.dna && !body.forceRefresh) {
+      return sendJson(res, 200, { ok: true, cached: true, ...data });
+    }
+    if (!data.inspection) {
+      return sendJson(res, 400, { ok: false, error: 'Chưa tải & bóc tách thô video (Bước 1). Hãy chạy Bước 1 trước để tiết kiệm token.' });
+    }
+    const promptText = buildDnaAnalysisPrompt({
+      itemId,
+      title: String(body.title ?? data.inspection.title ?? itemId),
+      url: String(body.url ?? data.inspection.url ?? ''),
+      platform: (String(body.platform ?? 'youtube') as PlatformId),
+      metricsSummary: String(body.metricsSummary ?? `Views: ${String(data.inspection.viewCount ?? 0)}, Shots: ${String(data.inspection.totalShots ?? 0)}`),
+      outDirRel: data.outDirRel,
+      dnaCacheRel: `workspace/trends/dna_cache/${itemId}.json`,
+    });
+
+    const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
+    const token = process.env.ANTIGRAVITY_CSRF_TOKEN;
+    if (!addr || !token) {
+      return sendJson(res, 200, {
+        ok: false,
+        fallbackCopy: true,
+        promptText,
+        reason: 'Studio chạy ngoài Antigravity — đã tạo lệnh phân tích siêu gọn (Flash). Hãy dán vào chat Antigravity rồi bấm Tải lại DNA.',
+      });
+    }
+    try {
+      const reqBody: Record<string, unknown> = {
+        title: `DNA Trend: ${String(body.title ?? itemId).slice(0, 42)}`,
+        model: 'flash',
+        tags: ['trend-dna'],
+        prompt: [{ text: promptText }],
+      };
+      if (process.env.ANTIGRAVITY_PROJECT_ID) reqBody.projectId = process.env.ANTIGRAVITY_PROJECT_ID;
+      const r = await fetch(`http://${addr}/product.v1.ConversationService/CreateConversation`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': token,
+        },
+        body: JSON.stringify(reqBody),
+      });
+      const text = await r.text();
+      if (!r.ok) {
+        return sendJson(res, 200, { ok: false, fallbackCopy: true, promptText, reason: `Antigravity HTTP ${r.status}: ${text.slice(0, 180)}` });
+      }
+      const respJson = JSON.parse(text) as { conversation?: { id?: string } };
+      if (respJson.conversation?.id) pinnedConversationId = respJson.conversation.id;
+      return sendJson(res, 200, { ok: true, conversationId: respJson.conversation?.id ?? null, promptText, dnaCachePath: `workspace/trends/dna_cache/${itemId}.json` });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, fallbackCopy: true, promptText, reason: (err as Error).message });
+    }
+  }
+
+  if (method === 'GET' && path === '/api/formats') {
+    return sendJson(res, 200, { ok: true, formats: listAllFormats() });
+  }
+
+  if (method === 'POST' && path === '/api/formats') {
+    const body = await readBody(req) as unknown as SaveFormatInput;
+    if (!body.name || !body.matchSignals) {
+      return sendJson(res, 400, { ok: false, error: 'Thiếu name hoặc matchSignals cho dạng video mới' });
+    }
+    const format = saveCustomFormat(body);
+    return sendJson(res, 200, { ok: true, format, formats: listAllFormats() });
+  }
+
+  if (method === 'GET' && path === '/api/formats/export') {
+    const payload = exportFormatsBackup();
+    if (url.searchParams.get('download') === '1') {
+      const buf = Buffer.from(JSON.stringify(payload, null, 2));
+      res.writeHead(200, {
+        'Content-Type': MIME['.json'],
+        'Content-Length': buf.length,
+        'Content-Disposition': 'attachment; filename="trendingstudio-formats-backup.json"',
+      });
+      res.end(buf);
+      return;
+    }
+    return sendJson(res, 200, { ok: true, backup: payload });
+  }
+
+  if (method === 'POST' && path === '/api/formats/import') {
+    const body = await readBody(req);
+    const mode = body.mode === 'replace' ? 'replace' : 'merge';
+    const result = importFormatsBackup(body.payload ?? body, mode);
+    return sendJson(res, 200, { ok: true, ...result, allFormats: listAllFormats() });
+  }
+
+  const fmtDeleteMatch = /^\/api\/formats\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && fmtDeleteMatch) {
+    const deleted = deleteCustomFormat(decodeURIComponent(fmtDeleteMatch[1]));
+    return sendJson(res, 200, { ok: deleted, formats: listAllFormats() });
+  }
+
+  const revealMatch = /^\/api\/episodes\/([^/]+)\/reveal$/.exec(path);
+  if (method === 'POST' && revealMatch) {
+    const id = revealMatch[1];
+    const dir = ID_RE.test(id) ? resolve(OUTPUT_DIR, id) : null;
+    if (!dir || !existsSync(dir)) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy thư mục tập' });
+    const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
+    spawn(cmd, [dir], { detached: true, stdio: 'ignore' }).unref();
+    return sendJson(res, 200, { ok: true, path: dir });
+  }
+
   sendJson(res, 404, { ok: false, error: 'Unknown API route' });
 }
 
@@ -844,11 +1099,12 @@ const server = createServer((req, res) => {
   let target: string | null = null;
   if (path === '/' || path === '/index.html' || path === '/monitor' || path === '/monitor.html') {
     target = resolve(STUDIO_DIR, 'index.html');
-  } else if (path === '/styles.css' || path === '/app.js' || path === '/agent_graph.js' || path === '/i18n.js') {
+  } else if (path === '/styles.css' || path === '/app.js' || path === '/trends.js' || path === '/agent_graph.js' || path === '/i18n.js') {
     target = resolve(STUDIO_DIR, path.slice(1));
   } else if (path.startsWith('/motion/')) target = safeJoin(MOTION_DIR, path.slice('/motion/'.length));
   else if (path.startsWith('/compositions/')) target = safeJoin(resolve(MOTION_DIR, 'compositions'), path.slice('/compositions/'.length));
   else if (path.startsWith('/media/output/')) target = safeJoin(OUTPUT_DIR, path.slice('/media/output/'.length));
+  else if (path.startsWith('/media/trends/')) target = safeJoin(TRENDS_DIR, path.slice('/media/trends/'.length));
   else if (path.startsWith('/media/bgm/')) target = safeJoin(BGM_DIR, path.slice('/media/bgm/'.length));
 
   if (!target) {
@@ -860,5 +1116,5 @@ const server = createServer((req, res) => {
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`Studio đang chạy: http://127.0.0.1:${port}`);
+  console.log(`TrendingStudio đang chạy: http://127.0.0.1:${port}`);
 });

@@ -1,9 +1,9 @@
 {
-  "name": "make-video-trending",
-  "version": "0.1.0",
+  "name": "trending-studio",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Option C Hybrid Agentic Video Production Studio for Antigravity & Claude Code",
+  "description": "TrendingStudio — Multi-Platform Trend Radar, Viral DNA Remix & Agentic Video Production Studio",
   "scripts": {
     "tts": "tsx core/tts/cli.ts",
     "test:tts": "tsx core/tts/smoke-test.ts",
@@ -17,7 +17,11 @@
     "ai:anchors": "tsx engines/ai-video/anchors.ts",
     "test:ai": "tsx engines/ai-video/verify_ai_engine.ts",
     "bgm:fetch": "tsx core/audio/bgm_fetch.ts",
+    "trends:scan": "tsx core/trends/radar.ts scan",
+    "trends:inspect": "tsx core/trends/radar.ts inspect",
     "studio": "tsx studio/server.ts",
+    "desktop:dev": "npm --prefix desktop-tauri run tauri:dev",
+    "desktop:build": "npm --prefix desktop-tauri run tauri:build",
     "master": "tsx engines/postprocess/master.ts",
     "remux": "tsx engines/postprocess/remux.ts",
     "validate": "tsx core/analyze/validate_script.ts",
@@ -27,7 +31,8 @@
     "@types/three": "^0.187.0",
     "playwright-core": "^1.65.1",
     "three": "^0.187.0",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "youtubei.js": "^18.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
@@ -36,5 +41,6 @@
     "ffprobe-static": "^3.1.0",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0"
-  }
+  },
+  "packageManager": "pnpm@11.25.0+sha512.5cde925b4f075f725eb71fbae18a42ffe784524789f19b61c731cb8721ec28aaee160e01a8d5af4fedb2a42cdbf300efe23db356b0d4a17b4d63e11f8ab7c956"
 }

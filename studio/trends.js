@@ -1,0 +1,811 @@
+import { getUiLang, onUiLangChange } from '/i18n.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+
+function fmtCompact(n) {
+  const v = Number(n || 0);
+  if (v >= 1_000_000_000) return `${(v / 1_000_000_000).toFixed(1)}B`;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+  return String(v);
+}
+
+function fmtAge(hours) {
+  const h = Number(hours || 0);
+  const en = getUiLang() === 'en';
+  if (h < 24) return en ? `${Math.round(h)}h` : `${Math.round(h)}g`;
+  const d = Math.round(h / 24);
+  return en ? `${d}d` : `${d} ngày`;
+}
+
+function platformLabel(id) {
+  const map = {
+    youtube: 'YouTube',
+    tiktok: 'TikTok',
+    bilibili: 'Bilibili',
+    douyin: 'Douyin',
+    reddit: 'Reddit',
+    google_trends: 'Google Trends',
+    weibo: 'Weibo',
+    zhihu: 'Zhihu',
+    instagram: 'Instagram',
+    facebook: 'Facebook',
+    x: 'X',
+    other: 'Web',
+  };
+  return map[id] || id;
+}
+
+export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForEpisode, onPinnedSession, onSwitchTab }) {
+  const st = {
+    providers: [],
+    selectedPlatforms: new Set(['youtube', 'bilibili', 'tiktok', 'douyin', 'reddit', 'google_trends']),
+    filter: {
+      query: '',
+      region: 'all',
+      timeRange: 'all',
+      durationBucket: 'all',
+      studioReady: 'all',
+      monetization: 'all',
+      minOutlier: 0,
+      sortBy: 'hotScore',
+      sortDir: 'desc',
+      page: 1,
+      pageSize: 20,
+    },
+    scanResult: null,
+    selectedItemId: null,
+    inspected: null,
+    selectedTopicIdx: 0,
+    customTopicText: '',
+    lastDnaPrompt: '',
+  };
+
+  async function postJson(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return r.json();
+  }
+
+  function renderPlatformChips() {
+    const priBox = $('#trend-platforms-priority');
+    const extBox = $('#trend-platforms-extended');
+    if (!priBox || !extBox) return;
+    priBox.replaceChildren();
+    extBox.replaceChildren();
+
+    const counts = st.scanResult?.platformCounts ?? {};
+    for (const p of st.providers) {
+      if (p.kind === 'inspector_only') continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'plat-chip';
+      btn.dataset.platform = p.id;
+      const active = st.selectedPlatforms.has(p.id);
+      btn.setAttribute('aria-pressed', String(active));
+      const cnt = counts[p.id] ? ` (${counts[p.id]})` : '';
+      btn.textContent = `${p.name}${cnt}`;
+      btn.title = p.note;
+      btn.addEventListener('click', () => {
+        if (st.selectedPlatforms.has(p.id)) st.selectedPlatforms.delete(p.id);
+        else st.selectedPlatforms.add(p.id);
+        st.filter.page = 1;
+        renderPlatformChips();
+        refreshCachedList();
+      });
+      (p.tier === 'priority' ? priBox : extBox).append(btn);
+    }
+  }
+
+  function buildListQuery() {
+    const qs = new URLSearchParams();
+    if (st.selectedPlatforms.size > 0) {
+      qs.set('platforms', [...st.selectedPlatforms].join(','));
+    }
+    if (st.filter.query) qs.set('q', st.filter.query);
+    if (st.filter.region !== 'all') qs.set('region', st.filter.region);
+    if (st.filter.timeRange !== 'all') qs.set('timeRange', st.filter.timeRange);
+    if (st.filter.durationBucket !== 'all') qs.set('duration', st.filter.durationBucket);
+    if (st.filter.studioReady !== 'all') qs.set('studioReady', st.filter.studioReady);
+    if (st.filter.monetization !== 'all') qs.set('monetization', st.filter.monetization);
+    if (st.filter.minOutlier > 0) qs.set('minOutlier', String(st.filter.minOutlier));
+    qs.set('sortBy', st.filter.sortBy);
+    qs.set('sortDir', st.filter.sortDir);
+    qs.set('page', String(st.filter.page));
+    qs.set('pageSize', String(st.filter.pageSize));
+    return qs.toString();
+  }
+
+  async function refreshCachedList() {
+    const res = await fetch(`/api/trends/list?${buildListQuery()}`).then((r) => r.json());
+    if (res.ok) {
+      st.scanResult = res;
+      renderPlatformChips();
+      renderStatusStrip();
+      renderTable();
+      renderPagination();
+    }
+  }
+
+  async function runScan(forceRefresh = true) {
+    const btn = $('#trend-scan-btn');
+    const en = getUiLang() === 'en';
+    btn.disabled = true;
+    btn.textContent = en ? 'Scanning…' : 'Đang quét…';
+    try {
+      const platforms = [...st.selectedPlatforms];
+      const res = await postJson('/api/trends/scan', {
+        forceRefresh,
+        limitPerPlatform: 14,
+        filter: {
+          ...st.filter,
+          platforms: platforms.length > 0 ? platforms : undefined,
+        },
+      });
+      if (!res.ok) {
+        toast(res.error || 'Quét trend thất bại', 'error');
+        return;
+      }
+      st.scanResult = res;
+      renderPlatformChips();
+      renderStatusStrip();
+      renderTable();
+      renderPagination();
+      if (res.items.length > 0 && !st.selectedItemId) {
+        selectItem(res.items[0].id);
+      } else if (st.selectedItemId) {
+        renderInspector();
+      }
+      toast(en ? `Found ${res.total} trending items (0 tokens).` : `Đã quét được ${res.total} video/chủ đề hot (0 tokens).`);
+    } catch (err) {
+      toast(`Lỗi quét trend: ${err.message}`, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = en ? 'Scan Trends (0 Token)' : 'Quét Trend (0 Token)';
+    }
+  }
+
+  async function inspectUrl(url, itemId) {
+    const en = getUiLang() === 'en';
+    const btn = $('#trend-url-btn');
+    btn.disabled = true;
+    toast(en ? 'Downloading & extracting transcript + 4x4 grid (0 tokens)…' : 'Đang tải & bóc tách transcript + lưới 4x4 (0 tokens)…');
+    try {
+      const res = await postJson('/api/trends/inspect', { url, itemId });
+      if (!res.ok) {
+        toast(res.error || 'Không bóc tách được video này', 'error');
+        return;
+      }
+      st.selectedItemId = res.item.id;
+      st.inspected = {
+        inspection: res.inspection,
+        dna: res.dna,
+        hasGrid: Boolean(res.gridUrl),
+        gridUrl: res.gridUrl,
+        outDirRel: res.outDirRel,
+      };
+      await refreshCachedList();
+      renderInspector();
+      toast(en ? 'Inspection done (0 tokens)! Ready for DNA analysis.' : 'Đã bóc tách thô xong (0 tokens)! Có thể bấm Phân tích DNA.');
+    } catch (err) {
+      toast(`Lỗi bóc tách: ${err.message}`, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function renderStatusStrip() {
+    const strip = $('#trend-status-strip');
+    if (!strip || !st.scanResult) return;
+    strip.replaceChildren();
+    const en = getUiLang() === 'en';
+
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'hint';
+    metaSpan.style.margin = '0';
+    if (!st.scanResult.scannedAt) {
+      metaSpan.textContent = en
+        ? 'No cached scan yet — click "Scan Trends (0 Token)" or paste any video URL above.'
+        : 'Chưa có dữ liệu quét — bấm "Quét Trend (0 Token)" hoặc dán link video bất kỳ ở trên.';
+      strip.append(metaSpan);
+      return;
+    }
+
+    const dt = new Date(st.scanResult.scannedAt);
+    const hm = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+    metaSpan.textContent = en
+      ? `${st.scanResult.total} matching items · Scanned ${hm} ${st.scanResult.fromCache ? '(cached)' : '(fresh)'}`
+      : `${st.scanResult.total} kết quả khớp bộ lọc · Quét lúc ${hm} ${st.scanResult.fromCache ? '(cache)' : '(mới)'}`;
+    strip.append(metaSpan);
+
+    for (const s of st.scanResult.providerStatuses ?? []) {
+      const pill = document.createElement('span');
+      pill.className = `badge${s.ok ? ' ok' : ' bad'}`;
+      pill.textContent = `${platformLabel(s.platform)}: ${s.ok ? s.count : '0'}`;
+      if (s.error) pill.title = s.error;
+      strip.append(pill);
+    }
+  }
+
+  function renderTable() {
+    const tbody = $('#trend-tbody');
+    if (!tbody) return;
+    tbody.replaceChildren();
+    const en = getUiLang() === 'en';
+    const items = st.scanResult?.items ?? [];
+
+    if (items.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7;
+      td.className = 'hint';
+      td.textContent = en
+        ? 'No items yet. Click "Scan Trends (0 Token)" or relax your filters.'
+        : 'Chưa có video nào khớp bộ lọc. Bấm "Quét Trend (0 Token)" hoặc nới bộ lọc.';
+      tr.append(td);
+      tbody.append(tr);
+      return;
+    }
+
+    for (const it of items) {
+      const tr = document.createElement('tr');
+      tr.dataset.itemId = it.id;
+      tr.tabIndex = 0;
+      if (it.id === st.selectedItemId) tr.classList.add('is-selected');
+
+      // Col 1: Video & Source
+      const th = document.createElement('th');
+      th.scope = 'row';
+      const cell = document.createElement('div');
+      cell.className = 'trend-video-cell';
+      if (it.thumbnail) {
+        const img = document.createElement('img');
+        img.src = it.thumbnail;
+        img.alt = '';
+        img.loading = 'lazy';
+        img.referrerPolicy = 'no-referrer';
+        cell.append(img);
+      }
+      const meta = document.createElement('div');
+      meta.className = 'trend-video-meta';
+      const titleEl = document.createElement('strong');
+      titleEl.textContent = it.title;
+      const subEl = document.createElement('small');
+      const durTxt = it.isTopicRadarOnly ? 'Topic Radar' : `${it.durationSec}s`;
+      subEl.textContent = `${platformLabel(it.platform)} · ${it.author} · ${fmtAge(it.ageHours)} · ${durTxt}`;
+      meta.append(titleEl, subEl);
+      cell.append(meta);
+      th.append(cell);
+
+      // Col 2: Views
+      const cViews = document.createElement('td');
+      cViews.dataset.value = String(it.metrics.views);
+      cViews.textContent = fmtCompact(it.metrics.views);
+
+      // Col 3: VPH
+      const cVph = document.createElement('td');
+      cVph.dataset.value = String(it.metrics.vph);
+      cVph.textContent = `${fmtCompact(it.metrics.vph)}/h`;
+
+      // Col 4: Outlier
+      const cOut = document.createElement('td');
+      cOut.dataset.value = String(it.metrics.outlierScore);
+      const outBadge = document.createElement('span');
+      outBadge.className = `badge${it.metrics.outlierScore >= 3 ? ' ok' : ''}`;
+      outBadge.textContent = `${it.metrics.outlierScore}x`;
+      cOut.append(outBadge);
+
+      // Col 5: Hot Score
+      const cHot = document.createElement('td');
+      cHot.dataset.value = String(it.metrics.hotScore);
+      const hotIcon = it.metrics.hotBadge === 'outlier' ? '⭐' : it.metrics.hotBadge === 'exploding' ? '🔥' : it.metrics.hotBadge === 'rising' ? '📈' : '•';
+      cHot.textContent = `${hotIcon} ${it.metrics.hotScore}`;
+
+      // Col 6: AI & Studio
+      const cAi = document.createElement('td');
+      cAi.dataset.value = String(it.aiAssessment.aiFeasibility);
+      const aiWrap = document.createElement('div');
+      aiWrap.className = 'trend-ai-cell';
+      const aiPct = document.createElement('span');
+      aiPct.className = `badge${it.aiAssessment.aiFeasibility >= 70 ? ' ok' : it.aiAssessment.aiFeasibility < 40 ? ' bad' : ''}`;
+      aiPct.textContent = `AI ${it.aiAssessment.aiFeasibility}%`;
+      const studioTag = document.createElement('small');
+      if (it.aiAssessment.studioReady) {
+        studioTag.className = it.aiAssessment.matchedFormatBuiltIn ? 'tag-studio' : 'tag-studio-custom';
+        studioTag.textContent = en
+          ? (it.aiAssessment.matchedFormatNameEn || it.aiAssessment.matchedFormatName)
+          : it.aiAssessment.matchedFormatName;
+      } else if (it.aiAssessment.isNewFormatCandidate) {
+        studioTag.className = 'tag-new-fmt';
+        studioTag.textContent = en ? '✨ New Format' : '✨ Dạng mới';
+      } else {
+        studioTag.className = 'hint';
+        studioTag.textContent = en ? 'Low fit' : 'Ít hợp';
+      }
+      aiWrap.append(aiPct, studioTag);
+      cAi.append(aiWrap);
+
+      // Col 7: Monetization
+      const cMon = document.createElement('td');
+      const mBadge = document.createElement('span');
+      const v = it.monetization.verdict;
+      mBadge.className = `badge${v === 'safe' ? ' ok' : v === 'risky' ? ' bad' : ''}`;
+      mBadge.textContent = v === 'safe' ? (en ? '🟢 Safe' : '🟢 Bật được') : v === 'caution' ? (en ? '🟡 Remix' : '🟡 Biến tấu') : (en ? '🔴 Risky' : '🔴 Rủi ro');
+      cMon.append(mBadge);
+
+      tr.append(th, cViews, cVph, cOut, cHot, cAi, cMon);
+      const onPick = () => selectItem(it.id);
+      tr.addEventListener('click', onPick);
+      tr.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onPick();
+        }
+      });
+      tbody.append(tr);
+    }
+  }
+
+  function renderPagination() {
+    const box = $('#trend-pagination');
+    if (!box || !st.scanResult) return;
+    box.replaceChildren();
+    const { page, totalPages, total } = st.scanResult;
+    const en = getUiLang() === 'en';
+    const info = document.createElement('span');
+    info.className = 'hint';
+    info.style.margin = '0';
+    info.textContent = en ? `Page ${page} / ${totalPages} (${total} total)` : `Trang ${page} / ${totalPages} (tổng ${total})`;
+
+    const prev = document.createElement('button');
+    prev.type = 'button';
+    prev.className = 'btn btn-sm';
+    prev.textContent = en ? '← Prev' : '← Trước';
+    prev.disabled = page <= 1;
+    prev.addEventListener('click', () => {
+      st.filter.page = Math.max(1, page - 1);
+      refreshCachedList();
+    });
+
+    const next = document.createElement('button');
+    next.type = 'button';
+    next.className = 'btn btn-sm';
+    next.textContent = en ? 'Next →' : 'Sau →';
+    next.disabled = page >= totalPages;
+    next.addEventListener('click', () => {
+      st.filter.page = Math.min(totalPages, page + 1);
+      refreshCachedList();
+    });
+
+    box.append(prev, info, next);
+  }
+
+  async function selectItem(itemId) {
+    st.selectedItemId = itemId;
+    st.selectedTopicIdx = 0;
+    st.customTopicText = '';
+    st.lastDnaPrompt = '';
+    document.querySelectorAll('#trend-tbody tr').forEach((r) => {
+      r.classList.toggle('is-selected', r.dataset.itemId === itemId);
+    });
+    try {
+      const res = await fetch(`/api/trends/inspected/${encodeURIComponent(itemId)}`).then((r) => r.json());
+      st.inspected = res.ok ? res : null;
+    } catch {
+      st.inspected = null;
+    }
+    renderInspector();
+  }
+
+  function openSaveFormatDialog(item, dna) {
+    const dlg = $('#format-save-dialog');
+    const proposed = dna?.aiAndMonetizationAudit?.proposedNewFormatName || item.title.slice(0, 48);
+    $('#fmt-name').value = proposed;
+    $('#fmt-name-en').value = '';
+    $('#fmt-engine').value = dna?.aiAndMonetizationAudit?.recommendedEngine || item.aiAssessment.matchedFormatEngine || 'threejs-2d3d';
+    const kws = dna?.matchSignals?.keywords?.join(', ') || [...item.hashtags, ...item.title.toLowerCase().split(/\s+/).filter((w) => w.length > 3).slice(0, 5)].join(', ');
+    $('#fmt-keywords').value = kws;
+    $('#fmt-desc').value = dna
+      ? `${dna.coreFormula?.hookPattern || ''} · ${dna.cameraAndPacing?.cameraStyle || ''}`.trim()
+      : `Học theo phong cách video: ${item.title}`;
+
+    $('#fmt-confirm-btn').onclick = async () => {
+      const name = $('#fmt-name').value.trim();
+      if (!name) { toast('Nhập tên dạng video mới.', 'error'); return; }
+      const keywords = $('#fmt-keywords').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const out = await postJson('/api/formats', {
+        name,
+        nameEn: $('#fmt-name-en').value.trim() || name,
+        description: $('#fmt-desc').value.trim() || name,
+        baseEngine: $('#fmt-engine').value,
+        sourceUrl: item.url,
+        sourcePlatform: item.platform,
+        matchSignals: {
+          keywords: keywords.length ? keywords : [name.toLowerCase()],
+          hashtags: dna?.matchSignals?.hashtags ?? item.hashtags ?? [],
+          visualStyleTags: dna?.matchSignals?.visualStyleTags ?? [],
+          narrativeArchetypes: dna?.matchSignals?.narrativeArchetypes ?? [],
+          durationRange: dna?.matchSignals?.durationRange ?? [Math.max(15, item.durationSec - 20), item.durationSec + 25],
+          platforms: [item.platform],
+        },
+        viralDna: dna || undefined,
+        defaults: { targetDurationSec: Math.min(90, Math.max(30, item.durationSec || 60)) },
+      });
+      if (!out.ok) {
+        toast(out.error || 'Không lưu được dạng video mới', 'error');
+        return;
+      }
+      dlg.close();
+      await onFormatsUpdated?.();
+      await refreshCachedList();
+      renderInspector();
+      toast(`Đã lưu "${out.format.name}" vào Thư viện Studio — các lần quét trend sẽ tự nhận diện dạng này!`);
+    };
+
+    dlg.showModal();
+  }
+
+  function renderInspector() {
+    const empty = $('#inspector-empty');
+    const body = $('#inspector-body');
+    const item = (st.scanResult?.items ?? []).find((x) => x.id === st.selectedItemId);
+    if (!item) {
+      empty.hidden = false;
+      body.hidden = true;
+      return;
+    }
+    empty.hidden = true;
+    body.hidden = false;
+    body.replaceChildren();
+
+    const en = getUiLang() === 'en';
+    const insp = st.inspected?.inspection;
+    const dna = st.inspected?.dna;
+
+    // Header
+    const head = document.createElement('div');
+    head.className = 'insp-head';
+    const h2 = document.createElement('h2');
+    h2.textContent = item.title;
+    const srcLink = document.createElement('a');
+    srcLink.href = item.url;
+    srcLink.target = '_blank';
+    srcLink.rel = 'noopener noreferrer';
+    srcLink.className = 'hint';
+    srcLink.textContent = `${platformLabel(item.platform)} · ${item.author} ↗`;
+    head.append(h2, srcLink);
+
+    // Metrics Grid
+    const metrics = document.createElement('div');
+    metrics.className = 'insp-metrics';
+    const mRows = [
+      ['Views', fmtCompact(item.metrics.views)],
+      ['VPH', `${fmtCompact(item.metrics.vph)}/h`],
+      ['Outlier', `${item.metrics.outlierScore}x`],
+      ['Engage', `${item.metrics.engagementRate}%`],
+      ['Hot', `${item.metrics.hotScore}/100`],
+      ['AI Fit', `${item.aiAssessment.aiFeasibility}%`],
+    ];
+    for (const [k, v] of mRows) {
+      const box = document.createElement('div');
+      box.className = 'insp-stat';
+      const sk = document.createElement('span');
+      sk.textContent = k;
+      const sv = document.createElement('strong');
+      sv.textContent = v;
+      box.append(sk, sv);
+      metrics.append(box);
+    }
+
+    // AI + Studio + Monetization Card
+    const auditBox = document.createElement('div');
+    auditBox.className = 'insp-card';
+    const pStudio = document.createElement('p');
+    pStudio.innerHTML = `<strong>${en ? 'Studio Readiness:' : 'Đánh giá Studio:'}</strong> <span></span>`;
+    pStudio.querySelector('span').textContent = item.aiAssessment.suggestedFormatNote;
+    const pMoney = document.createElement('p');
+    pMoney.innerHTML = `<strong>${en ? 'Monetization:' : 'Bật kiếm tiền:'}</strong> <span></span>`;
+    pMoney.querySelector('span').textContent = `${en ? item.monetization.labelEn : item.monetization.label} — ${item.monetization.reasons[0] || ''}`;
+    auditBox.append(pStudio, pMoney);
+
+    // Step 1: 0-Token Inspection
+    const step1 = document.createElement('div');
+    step1.className = 'insp-card';
+    const s1Head = document.createElement('div');
+    s1Head.className = 'insp-step-head';
+    const s1Title = document.createElement('strong');
+    s1Title.textContent = en ? '1. Download & Local Extract (0 Token)' : '1. Tải & Bóc tách thô (0 Token)';
+    const s1Btn = document.createElement('button');
+    s1Btn.type = 'button';
+    s1Btn.className = `btn btn-sm${insp ? '' : ' primary'}`;
+    s1Btn.textContent = insp ? (en ? 'Re-extract (0 Tok)' : 'Bóc tách lại (0 Tok)') : (en ? 'Run Extract (0 Tok)' : 'Tải & Bóc tách (0 Tok)');
+    s1Btn.disabled = Boolean(item.isTopicRadarOnly && !/^https?:\/\/(www\.)?(youtube|youtu\.be|tiktok|bilibili|douyin|reddit)/i.test(item.url));
+    s1Btn.addEventListener('click', () => inspectUrl(item.url, item.id));
+    s1Head.append(s1Title, s1Btn);
+    step1.append(s1Head);
+
+    if (item.isTopicRadarOnly && !insp) {
+      const note = document.createElement('p');
+      note.className = 'hint';
+      note.textContent = en
+        ? 'This is a Topic Radar item (not a direct video file) — you can jump straight to creating an original video from this trending topic!'
+        : 'Đây là mục Radar Chủ Đề Nóng (không phải file video) — bạn có thể bấm tạo ngay video mới theo chủ đề này!';
+      step1.append(note);
+    }
+
+    if (insp) {
+      const tech = document.createElement('p');
+      tech.className = 'hint';
+      tech.textContent = `${insp.width}x${insp.height} · ${insp.durationSec}s · ${insp.totalShots} cảnh (~${insp.avgShotSec}s/cảnh) · ${insp.wordCount} từ (${insp.wordsPerSec} từ/s)`;
+      step1.append(tech);
+      if (st.inspected?.gridUrl) {
+        const gridImg = document.createElement('img');
+        gridImg.className = 'insp-grid-img';
+        gridImg.src = `${st.inspected.gridUrl}?t=${Date.now()}`;
+        gridImg.alt = '4x4 Contact Sheet';
+        gridImg.addEventListener('click', () => openImage(gridImg.src, `${item.title} · 4x4 Grid`));
+        step1.append(gridImg);
+      }
+      if (insp.fullText) {
+        const det = document.createElement('details');
+        const sum = document.createElement('summary');
+        sum.textContent = en ? 'View Transcript (faster-whisper)' : 'Xem lời thoại bóc tách (faster-whisper)';
+        const pre = document.createElement('pre');
+        pre.className = 'prompt-box';
+        pre.textContent = String(insp.fullText);
+        det.append(sum, pre);
+        step1.append(det);
+      }
+    }
+
+    // Step 2: Antigravity Flash DNA Analysis
+    const step2 = document.createElement('div');
+    step2.className = 'insp-card';
+    const s2Head = document.createElement('div');
+    s2Head.className = 'insp-step-head';
+    const s2Title = document.createElement('strong');
+    s2Title.textContent = en ? '2. Decode Viral DNA (Flash · Low Token)' : '2. Phân tích DNA bằng Antigravity (Flash)';
+    const s2Btns = document.createElement('div');
+    s2Btns.className = 'insp-btn-row';
+    const s2Btn = document.createElement('button');
+    s2Btn.type = 'button';
+    s2Btn.className = `btn btn-sm${insp && !dna ? ' primary' : ''}`;
+    s2Btn.textContent = dna ? (en ? 'Re-decode DNA' : 'Phân tích lại') : (en ? 'Analyze DNA (Flash)' : 'Phân tích DNA (Flash)');
+    s2Btn.disabled = !insp;
+    s2Btn.addEventListener('click', async () => {
+      const out = await postJson('/api/trends/analyze', {
+        itemId: item.id,
+        title: item.title,
+        url: item.url,
+        platform: item.platform,
+        metricsSummary: `Views ${item.metrics.views}, VPH ${item.metrics.vph}, Outlier ${item.metrics.outlierScore}x, Hot ${item.metrics.hotScore}`,
+        forceRefresh: Boolean(dna),
+      });
+      if (out.ok && out.dna) {
+        st.inspected.dna = out.dna;
+        renderInspector();
+        toast('Đã nạp DNA từ cache (0 token)!');
+        return;
+      }
+      if (out.ok) {
+        if (out.conversationId) onPinnedSession?.(out.conversationId);
+        toast('Đã gửi Antigravity (Flash) phân tích DNA — đang chuyển sang Tab Agent Live!');
+        onSwitchTab?.('#tab-monitor');
+      } else {
+        st.lastDnaPrompt = out.promptText || '';
+        renderInspector();
+        toast(out.reason || 'Đã tạo prompt phân tích DNA — sao chép dán vào chat Antigravity.', 'error');
+      }
+    });
+    const reloadDnaBtn = document.createElement('button');
+    reloadDnaBtn.type = 'button';
+    reloadDnaBtn.className = 'btn btn-sm';
+    reloadDnaBtn.textContent = en ? 'Reload DNA' : 'Tải lại DNA';
+    reloadDnaBtn.addEventListener('click', () => selectItem(item.id));
+    s2Btns.append(s2Btn, reloadDnaBtn);
+    s2Head.append(s2Title, s2Btns);
+    step2.append(s2Head);
+
+    if (st.lastDnaPrompt && !dna) {
+      const pPre = document.createElement('pre');
+      pPre.className = 'prompt-box';
+      pPre.textContent = st.lastDnaPrompt;
+      step2.append(pPre);
+    }
+
+    if (dna) {
+      const dnaSummary = document.createElement('div');
+      dnaSummary.className = 'dna-details';
+      dnaSummary.innerHTML = `
+        <p><strong>Hook (3s):</strong> <span class="d-hook"></span></p>
+        <p><strong>Mạch cảm xúc:</strong> <span class="d-arc"></span></p>
+        <p><strong>Quay & Nhịp cắt:</strong> <span class="d-cam"></span></p>
+        <p><strong>Nhân vật & Đạo cụ:</strong> <span class="d-cast"></span></p>
+      `;
+      dnaSummary.querySelector('.d-hook').textContent = dna.coreFormula?.hookPattern || '';
+      dnaSummary.querySelector('.d-arc').textContent = dna.coreFormula?.emotionalArc || '';
+      dnaSummary.querySelector('.d-cam').textContent = `${dna.cameraAndPacing?.estimatedShots ?? '?'} cảnh (~${dna.cameraAndPacing?.avgShotSec ?? '?'}s) · ${dna.cameraAndPacing?.cameraStyle || ''}`;
+      dnaSummary.querySelector('.d-cast').textContent = `${dna.castAndStaging?.characterCount ?? 0} vai (${(dna.castAndStaging?.roles ?? []).join(', ')}) · ${(dna.castAndStaging?.keyProps ?? []).join(', ')}`;
+      step2.append(dnaSummary);
+
+      const ideas = dna.newTopicIdeas ?? [];
+      if (ideas.length > 0) {
+        const ideasTitle = document.createElement('strong');
+        ideasTitle.textContent = en ? '3 Original New Topic Ideas (100% distinct):' : '3 Đề xuất Chủ đề MỚI 100% (giữ nguyên DNA giữ chân):';
+        const ideasList = document.createElement('div');
+        ideasList.className = 'dna-ideas-list';
+        ideas.forEach((idea, idx) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'dna-idea-btn';
+          b.setAttribute('aria-pressed', String(st.selectedTopicIdx === idx));
+          b.innerHTML = '<strong></strong><small></small>';
+          b.firstChild.textContent = idea.title;
+          b.lastChild.textContent = `Hook: ${idea.hook}`;
+          b.addEventListener('click', () => {
+            st.selectedTopicIdx = idx;
+            st.customTopicText = '';
+            renderInspector();
+          });
+          ideasList.append(b);
+        });
+        step2.append(ideasTitle, ideasList);
+      }
+    }
+
+    // Step 2b + Step 3: Save Format & Remix into New Video
+    const step3 = document.createElement('div');
+    step3.className = 'insp-card';
+    const s3Title = document.createElement('strong');
+    s3Title.textContent = en ? '3. Save Format or Create New Video' : '3. Lưu Dạng Mới hoặc Tạo Video Mới';
+
+    const customTopic = document.createElement('input');
+    customTopic.type = 'text';
+    customTopic.placeholder = en ? 'Or enter your own brand-new topic…' : 'Hoặc gõ chủ đề mới của riêng bạn…';
+    customTopic.value = st.customTopicText;
+    customTopic.addEventListener('input', () => { st.customTopicText = customTopic.value; });
+
+    const btnRow = document.createElement('div');
+    btnRow.className = 'insp-btn-row';
+
+    const saveFmtBtn = document.createElement('button');
+    saveFmtBtn.type = 'button';
+    saveFmtBtn.className = 'btn btn-sm';
+    saveFmtBtn.textContent = en ? '+ Save as New Studio Format' : '+ Lưu thành Dạng Video Mới';
+    saveFmtBtn.addEventListener('click', () => openSaveFormatDialog(item, dna));
+
+    const createBtn = document.createElement('button');
+    createBtn.type = 'button';
+    createBtn.className = 'btn btn-sm primary';
+    createBtn.textContent = en ? 'Create New Video from DNA →' : 'Tạo video mới từ DNA này →';
+    createBtn.addEventListener('click', () => {
+      const pickedIdea = dna?.newTopicIdeas?.[st.selectedTopicIdx];
+      const topic = st.customTopicText.trim() || pickedIdea?.title || (item.isTopicRadarOnly ? item.title : '');
+      const targetEngine = pickedIdea?.targetEngine || dna?.aiAndMonetizationAudit?.recommendedEngine || item.aiAssessment.matchedFormatEngine || 'threejs-2d3d';
+      onUseDnaForEpisode?.({
+        item,
+        dna: dna || null,
+        topic,
+        engine: targetEngine,
+        durationSec: pickedIdea?.targetDurationSec || Math.min(90, Math.max(30, item.durationSec || 60)),
+        customFormatId: !item.aiAssessment.matchedFormatBuiltIn ? item.aiAssessment.matchedFormatId : null,
+      });
+    });
+
+    btnRow.append(saveFmtBtn, createBtn);
+    step3.append(s3Title, customTopic, btnRow);
+
+    body.append(head, metrics, auditBox, step1, step2, step3);
+  }
+
+  function wireControls() {
+    $('#trend-scan-btn')?.addEventListener('click', () => runScan(true));
+    $('#trend-url-btn')?.addEventListener('click', () => {
+      const u = $('#trend-url-input').value.trim();
+      if (!u) { toast('Dán link video vào ô URL trước.', 'error'); return; }
+      inspectUrl(u);
+    });
+
+    let qTimer = null;
+    $('#trend-q')?.addEventListener('input', (e) => {
+      st.filter.query = e.target.value.trim();
+      st.filter.page = 1;
+      clearTimeout(qTimer);
+      qTimer = setTimeout(refreshCachedList, 200);
+    });
+
+    const bindSel = (selId, key, transform = (v) => v) => {
+      $(selId)?.addEventListener('change', (e) => {
+        st.filter[key] = transform(e.target.value);
+        st.filter.page = 1;
+        refreshCachedList();
+      });
+    };
+    bindSel('#trend-region', 'region');
+    bindSel('#trend-time', 'timeRange');
+    bindSel('#trend-duration', 'durationBucket');
+    bindSel('#trend-studio-filter', 'studioReady');
+    bindSel('#trend-monetization-filter', 'monetization');
+    bindSel('#trend-min-outlier', 'minOutlier', Number);
+    bindSel('#trend-sort', 'sortBy');
+    bindSel('#trend-pagesize', 'pageSize', Number);
+
+    // Modern sortable-table command invoker + fallback for browsers without Invoker Commands
+    const table = $('#trend-table');
+    const sortByButton = (button) => {
+      const th = button.closest('th');
+      const key = button.dataset.sortKey;
+      if (!th || !key) return;
+      const dir = th.getAttribute('aria-sort') === 'descending' ? 'ascending' : 'descending';
+      for (const h of table.tHead.rows[0].cells) h.removeAttribute('aria-sort');
+      th.setAttribute('aria-sort', dir);
+      st.filter.sortBy = key;
+      st.filter.sortDir = dir === 'ascending' ? 'asc' : 'desc';
+      st.filter.page = 1;
+      const status = $('#trend-sort-status');
+      if (status) status.textContent = `Sorted by ${button.textContent.trim()}, ${dir}`;
+      refreshCachedList();
+    };
+    table?.addEventListener('command', (ev) => {
+      if (ev.command === '--sort' && ev.source) sortByButton(ev.source);
+    });
+    if (!('commandForElement' in HTMLButtonElement.prototype)) {
+      table?.tHead?.querySelectorAll('button[command="--sort"]').forEach((btn) => {
+        btn.addEventListener('click', () => sortByButton(btn));
+      });
+    }
+
+    // Settings dialog
+    const settingsDlg = $('#trend-settings-dialog');
+    $('#trend-settings-btn')?.addEventListener('click', async () => {
+      const res = await fetch('/api/trends/providers').then((r) => r.json());
+      if (res.ok && res.settings) {
+        $('#set-yt-key').value = res.settings.youtubeApiKey || '';
+        $('#set-dy-url').value = res.settings.douyinApiBaseUrl || '';
+        $('#set-region').value = res.settings.defaultRegion || 'VN';
+        $('#set-autoscan').value = String(res.settings.autoScanMinutes ?? 0);
+      }
+      settingsDlg.showModal();
+    });
+    $('#settings-cancel-btn')?.addEventListener('click', () => settingsDlg.close());
+    $('#settings-save-btn')?.addEventListener('click', async () => {
+      await postJson('/api/trends/settings', {
+        youtubeApiKey: $('#set-yt-key').value.trim(),
+        douyinApiBaseUrl: $('#set-dy-url').value.trim(),
+        defaultRegion: $('#set-region').value,
+        autoScanMinutes: Number($('#set-autoscan').value) || 0,
+      });
+      settingsDlg.close();
+      toast('Đã lưu cài đặt nguồn Trend Radar.');
+    });
+    $('#fmt-cancel-btn')?.addEventListener('click', () => $('#format-save-dialog').close());
+  }
+
+  async function bootTrends() {
+    wireControls();
+    const provRes = await fetch('/api/trends/providers').then((r) => r.json());
+    if (provRes.ok) {
+      st.providers = provRes.providers ?? [];
+      renderPlatformChips();
+    }
+    await refreshCachedList();
+  }
+
+  onUiLangChange(() => {
+    renderPlatformChips();
+    renderStatusStrip();
+    renderTable();
+    renderPagination();
+    renderInspector();
+  });
+
+  bootTrends().catch(() => {});
+
+  return {
+    refreshCachedList,
+    runScan,
+  };
+}
