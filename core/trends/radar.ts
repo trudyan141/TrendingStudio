@@ -126,8 +126,12 @@ function scoreAndFormatScan(
   const scored: TrendVideoItem[] = rawItems.map((raw) => {
     const safe = sanitizeItemId(raw.id);
     const hasLocalInspection = existsSync(resolve(INSPECTED_DIR, safe, 'inspection.json'));
-    const hasCachedDna = existsSync(resolve(DNA_CACHE_DIR, `${safe}.json`));
-    return scoreRawItem(raw, allFormats, { hasLocalInspection, hasCachedDna });
+    const cachedDna = readCachedDna(safe);
+    return scoreRawItem(raw, allFormats, {
+      hasLocalInspection,
+      hasCachedDna: Boolean(cachedDna),
+      cachedDna,
+    });
   });
 
   const platformCounts: Record<string, number> = {};
@@ -365,15 +369,17 @@ export async function inspectTrendUrl(params: {
     )
   );
 
+  const cachedDna = readCachedDna(id);
   const scored = scoreRawItem(rawItem, listAllFormats(), {
     hasLocalInspection: true,
-    hasCachedDna: existsSync(resolve(DNA_CACHE_DIR, `${id}.json`)),
+    hasCachedDna: Boolean(cachedDna),
+    cachedDna,
   });
 
   return {
     item: scored,
     inspection,
-    dna: readCachedDna(id),
+    dna: cachedDna,
     gridUrl: existsSync(resolve(outDir, 'frames_4x4.jpg')) ? `/media/trends/inspected/${encodeURIComponent(id)}/frames_4x4.jpg` : null,
     outDirRel: `workspace/trends/inspected/${id}`,
   };

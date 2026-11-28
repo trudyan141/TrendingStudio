@@ -780,7 +780,14 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       aiWrap.className = 'trend-ai-cell';
       const aiPct = document.createElement('span');
       aiPct.className = `badge${it.aiAssessment.aiFeasibility >= 70 ? ' ok' : it.aiAssessment.aiFeasibility < 40 ? ' bad' : ''}`;
-      aiPct.textContent = `AI ${it.aiAssessment.aiFeasibility}%`;
+      aiPct.textContent = it.hasCachedDna
+        ? `✓ AI ${it.aiAssessment.aiFeasibility}%`
+        : `~AI ${it.aiAssessment.aiFeasibility}%`;
+      aiPct.title = it.hasCachedDna
+        ? (en ? 'Verified by AI Vision DNA analysis' : 'Đã kiểm định bằng AI Vision (DNA)')
+        : (en
+            ? '0-token heuristic from title/duration — run Step 1 & 2 for visual verification'
+            : 'Ước tính sơ bộ 0-token từ tiêu đề/thời lượng — chạy Bước 1 & 2 để AI xem hình kiểm định');
       const studioTag = document.createElement('small');
       if (it.aiAssessment.studioReady) {
         studioTag.className = it.aiAssessment.matchedFormatBuiltIn ? 'tag-studio' : 'tag-studio-custom';

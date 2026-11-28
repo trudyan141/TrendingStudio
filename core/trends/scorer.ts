@@ -8,6 +8,7 @@ import type {
   TrendMetrics,
   TrendScanFilter,
   TrendVideoItem,
+  ViralDnaSpec,
 } from './types.js';
 
 const PLATFORM_DEFAULT_BASELINES: Record<PlatformId, number> = {
@@ -39,8 +40,15 @@ const HIGH_AI_SIGNALS = [
 const LOW_AI_SIGNALS = [
   'vlog', 'grwm', 'ootd', 'dance', 'choreography', 'lip sync', 'lipsync', 'mukbang', 'asmr eating', 'unboxing',
   'haul', 'concert', 'fancam', 'highlight', 'goal', 'goals', 'match highlights', 'trailer', 'reaction', 'reacts',
-  'twitch clip', 'stream clip', 'prank', 'street interview', 'nhảy', 'cover dance', 'đi ăn', 'review quán',
-  'bóng đá', 'highlight bóng đá', 'hát live', 'vlog một ngày', '跳舞', '吃播', '开箱', '演唱会', '集锦',
+  'twitch clip', 'stream clip', 'prank', 'street interview', 'birthday', 'my knees', 'my own', "guess i'm",
+  'me when', 'pov', 'selfie', 'boyfriend', 'girlfriend', 'my mom', 'my dad', 'my dog', 'my cat', 'pet', 'baby',
+  'couple', 'wedding', 'party', 'pool', 'beach', 'gym', 'workout', 'fitness', 'makeup', 'skincare', 'outfit',
+  'fashion', 'cooking', 'recipe', 'food', 'travel', 'trip', 'vacation', 'fail', 'fails', 'funny', 'comedy',
+  'meme', 'memes', 'relatable', 'glow up', 'day in my life', 'get ready', 'football', 'soccer', 'basketball',
+  'nba', 'ufc', 'boxing', 'drift', 'car meet', 'music video', 'official mv', 'live performance', 'singing',
+  'karaoke', 'nhảy', 'cover dance', 'đi ăn', 'review quán', 'bóng đá', 'highlight bóng đá', 'hát live',
+  'vlog một ngày', 'sinh nhật', 'đi chơi', 'du lịch', 'nấu ăn', 'món ăn', 'tập gym', 'hài', 'bắt trend',
+  'biến hình', 'đời sống', 'tự quay', '跳舞', '吃播', '开箱', '演唱会', '集锦',
 ];
 
 const RISKY_MONETIZATION_SIGNALS = [
@@ -53,6 +61,25 @@ const CAUTION_MONETIZATION_SIGNALS = [
   'news', 'breaking', 'celebrity', 'politics', 'election', 'war', 'crime', 'drama', 'scandal',
   'tin nóng', 'showbiz', 'chính trị', 'drama', 'bóc phốt', 'tai nạn', 'vụ án', '热搜', '明星', '新闻',
 ];
+
+const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/;
+const SIGNAL_RE_CACHE = new Map<string, RegExp>();
+
+function matchesSignal(hay: string, rawSignal: string): boolean {
+  const s = rawSignal.trim().toLowerCase();
+  if (!s) return false;
+  // CJK scripts have no spaces between words, so substring match is appropriate.
+  if (CJK_RE.test(s)) return hay.includes(s);
+  // For Latin/Vietnamese/numeric signals, enforce Unicode word boundaries so
+  // e.g. 'ai' never matches 'captain'/'pain', and 'til' never matches 'still'/'until'.
+  let re = SIGNAL_RE_CACHE.get(s);
+  if (!re) {
+    const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    re = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u');
+    SIGNAL_RE_CACHE.set(s, re);
+  }
+  return re.test(hay);
+}
 
 function normalizeText(raw: RawTrendItem): string {
   return [raw.title, raw.description ?? '', raw.category, ...raw.hashtags].join(' ').toLowerCase();
@@ -109,26 +136,35 @@ export function scoreHotness(raw: RawTrendItem): { ageHours: number; metrics: Tr
   };
 }
 
-export function assessAiAndStudio(raw: RawTrendItem, allFormats: StudioFormatSpec[]): AiAssessment {
+export function assessAiAndStudio(
+  raw: RawTrendItem,
+  allFormats: StudioFormatSpec[],
+  cachedDna?: ViralDnaSpec | null
+): AiAssessment {
   const hay = normalizeText(raw);
   const tagSet = new Set(raw.hashtags.map((h) => h.replace(/^#/, '').toLowerCase()));
 
-  let aiScore = raw.isTopicRadarOnly ? 78 : 62;
+  // Conservative 0-token baseline: unknown live feeds (especially TikTok) must earn
+  // a high AI score via genuine topic/storytelling signals, never default to high!
+  let aiScore = raw.isTopicRadarOnly ? 76 : raw.platform === 'tiktok' ? 38 : 46;
   const aiReasons: string[] = [];
 
-  const highHits = HIGH_AI_SIGNALS.filter((k) => hay.includes(k));
-  const lowHits = LOW_AI_SIGNALS.filter((k) => hay.includes(k));
+  const highHits = HIGH_AI_SIGNALS.filter((k) => matchesSignal(hay, k));
+  const lowHits = LOW_AI_SIGNALS.filter((k) => matchesSignal(hay, k));
 
   if (highHits.length > 0) {
-    aiScore += Math.min(30, 12 + highHits.length * 5);
+    aiScore += Math.min(36, 18 + highHits.length * 6);
     aiReasons.push(`Chủ đề phù hợp AI kể chuyện/giải thích (${highHits.slice(0, 3).join(', ')})`);
   }
   if (lowHits.length > 0) {
-    aiScore -= Math.min(48, 24 + lowHits.length * 10);
-    aiReasons.push(`Phụ thuộc người thật/bản quyền (${lowHits.slice(0, 2).join(', ')})`);
+    aiScore -= Math.min(48, 22 + lowHits.length * 9);
+    aiReasons.push(`Dấu hiệu quay người thật/đời sống/bản quyền (${lowHits.slice(0, 3).join(', ')})`);
   }
 
-  if (raw.durationSec > 0 && raw.durationSec <= 90) {
+  if (raw.durationSec > 0 && raw.durationSec < 15) {
+    aiScore -= 20;
+    aiReasons.push(`Clip quá ngắn (${Math.round(raw.durationSec)}s < 15s) — thường là quay đời thực/meme/selfie, ít cấu trúc kịch bản AI`);
+  } else if (raw.durationSec >= 20 && raw.durationSec <= 90 && highHits.length > 0) {
     aiScore += 6;
   } else if (raw.durationSec > 300) {
     aiScore -= 8;
@@ -137,9 +173,18 @@ export function assessAiAndStudio(raw: RawTrendItem, allFormats: StudioFormatSpe
 
   if (raw.isTopicRadarOnly) {
     aiReasons.push('Nguồn radar chủ đề nóng — rất thuận lợi chuyển thẳng thành kịch bản AI gốc');
+  } else if (highHits.length === 0 && lowHits.length === 0) {
+    aiReasons.push('Ước tính sơ bộ từ tiêu đề/thời lượng (0-token) — bấm Bước 1 & 2 để AI xem hình 4×4 kiểm định chính xác');
   }
 
-  const aiFeasibility = Math.max(10, Math.min(97, Math.round(aiScore)));
+  let aiFeasibility = Math.max(10, Math.min(97, Math.round(aiScore)));
+  if (cachedDna?.aiAndMonetizationAudit && Number.isFinite(cachedDna.aiAndMonetizationAudit.aiFeasibilityPct)) {
+    aiFeasibility = Math.max(5, Math.min(99, Math.round(cachedDna.aiAndMonetizationAudit.aiFeasibilityPct)));
+    aiReasons.unshift(
+      `✓ Đã kiểm định bằng AI Vision (DNA): ${aiFeasibility}% (${cachedDna.aiAndMonetizationAudit.monetizationNotes || cachedDna.aiAndMonetizationAudit.recommendedEngine})`
+    );
+  }
+
   const aiVerdict: AiAssessment['aiVerdict'] =
     aiFeasibility >= 70 ? 'high' : aiFeasibility >= 45 ? 'medium' : 'low';
 
@@ -150,9 +195,9 @@ export function assessAiAndStudio(raw: RawTrendItem, allFormats: StudioFormatSpe
   for (const fmt of allFormats) {
     let score = 0;
     const sig = fmt.matchSignals;
-    const kwHits = (sig.keywords ?? []).filter((k) => k && hay.includes(k.toLowerCase())).length;
+    const kwHits = (sig.keywords ?? []).filter((k) => k && matchesSignal(hay, k)).length;
     const hashHits = (sig.hashtags ?? []).filter((h) => h && tagSet.has(h.toLowerCase())).length;
-    const archHits = (sig.narrativeArchetypes ?? []).filter((a) => a && hay.includes(a.replace(/_/g, ' '))).length;
+    const archHits = (sig.narrativeArchetypes ?? []).filter((a) => a && matchesSignal(hay, a.replace(/_/g, ' '))).length;
 
     const customBoost = fmt.builtIn ? 1.0 : 1.35;
     score += kwHits * 0.95 * customBoost;
@@ -177,7 +222,8 @@ export function assessAiAndStudio(raw: RawTrendItem, allFormats: StudioFormatSpe
 
   const studioThreshold = 1.15;
   const studioReady = aiFeasibility >= 45 && bestFormat !== null && bestMatchScore >= studioThreshold;
-  const isNewFormatCandidate = aiFeasibility >= 62 && !studioReady;
+  const hasVerifiedOrPositiveSignal = Boolean(cachedDna) || raw.isTopicRadarOnly || highHits.length > 0;
+  const isNewFormatCandidate = aiFeasibility >= 68 && hasVerifiedOrPositiveSignal && !studioReady;
 
   if (studioReady && bestFormat) {
     return {
@@ -219,14 +265,49 @@ export function assessAiAndStudio(raw: RawTrendItem, allFormats: StudioFormatSpe
   };
 }
 
-export function assessMonetization(raw: RawTrendItem, ai: AiAssessment): MonetizationAssessment {
+export function assessMonetization(
+  raw: RawTrendItem,
+  ai: AiAssessment,
+  cachedDna?: ViralDnaSpec | null
+): MonetizationAssessment {
   const hay = normalizeText(raw);
-  const riskyHits = RISKY_MONETIZATION_SIGNALS.filter((k) => hay.includes(k));
-  const cautionHits = CAUTION_MONETIZATION_SIGNALS.filter((k) => hay.includes(k));
+  const riskyHits = RISKY_MONETIZATION_SIGNALS.filter((k) => matchesSignal(hay, k));
+  const cautionHits = CAUTION_MONETIZATION_SIGNALS.filter((k) => matchesSignal(hay, k));
 
-  const aiDisclosureRequired = ai.matchedFormatEngine === 'ai-video';
+  const aiDisclosureRequired =
+    cachedDna?.aiAndMonetizationAudit?.aiDisclosureRequired ?? ai.matchedFormatEngine === 'ai-video';
 
-  if (riskyHits.length > 0 || ai.aiFeasibility < 35) {
+  if (cachedDna?.aiAndMonetizationAudit?.monetizationVerdict) {
+    const v = cachedDna.aiAndMonetizationAudit.monetizationVerdict;
+    const note = cachedDna.aiAndMonetizationAudit.monetizationNotes || '';
+    if (v === 'risky') {
+      return {
+        verdict: 'risky',
+        label: 'Rủi ro cao (Đã kiểm định DNA)',
+        labelEn: 'High Risk (DNA Verified)',
+        reasons: [note || 'AI Vision xác nhận nội dung rủi ro cao khi bật kiếm tiền'],
+        aiDisclosureRequired,
+      };
+    }
+    if (v === 'caution') {
+      return {
+        verdict: 'caution',
+        label: 'Cần biến tấu sâu (Đã kiểm định DNA)',
+        labelEn: 'Remix Deeply (DNA Verified)',
+        reasons: [note || 'AI Vision khuyến nghị biến tấu sâu kịch bản & hình ảnh'],
+        aiDisclosureRequired,
+      };
+    }
+    return {
+      verdict: 'safe',
+      label: 'An toàn bật kiếm tiền (Đã kiểm định DNA)',
+      labelEn: 'YPP Safe (DNA Verified)',
+      reasons: [note || 'AI Vision xác nhận phù hợp dựng lại Original Transformative'],
+      aiDisclosureRequired,
+    };
+  }
+
+  if (riskyHits.length > 0 || ai.aiFeasibility < 40) {
     return {
       verdict: 'risky',
       label: 'Rủi ro cao',
@@ -234,7 +315,7 @@ export function assessMonetization(raw: RawTrendItem, ai: AiAssessment): Monetiz
       reasons:
         riskyHits.length > 0
           ? [`Chạm ngưỡng YMYL/bản quyền (${riskyHits.slice(0, 2).join(', ')})`]
-          : ['Dễ bị tính là Reused/Inauthentic nếu cố làm lại bằng AI'],
+          : ['Video thiên về người thật/clip ngắn đời sống — dễ bị đánh Reused/Inauthentic nếu cố làm lại bằng AI'],
       aiDisclosureRequired,
     };
   }
@@ -247,6 +328,18 @@ export function assessMonetization(raw: RawTrendItem, ai: AiAssessment): Monetiz
       reasons: [
         `Chủ đề nhạy cảm/thời sự (${cautionHits.slice(0, 2).join(', ')}) — cần viết lại góc nhìn gốc và kiểm chứng nguồn`,
         aiDisclosureRequired ? 'Cần bật nhãn AI Disclosure nếu dùng cảnh tả thực' : 'Hoạt hình/Motion graphics ít rủi ro deepfake',
+      ],
+      aiDisclosureRequired,
+    };
+  }
+
+  if (!raw.isTopicRadarOnly && ai.aiFeasibility < 55) {
+    return {
+      verdict: 'caution',
+      label: 'Cần kiểm tra hình ảnh',
+      labelEn: 'Needs Visual Check',
+      reasons: [
+        'Điểm ước tính từ tiêu đề (0-token) chưa đủ cao để khẳng định an toàn — nên chạy Bước 1 & 2 xem lưới hình 4×4 trước khi sản xuất',
       ],
       aiDisclosureRequired,
     };
@@ -267,11 +360,12 @@ export function assessMonetization(raw: RawTrendItem, ai: AiAssessment): Monetiz
 export function scoreRawItem(
   raw: RawTrendItem,
   allFormats: StudioFormatSpec[],
-  flags?: { hasLocalInspection?: boolean; hasCachedDna?: boolean }
+  flags?: { hasLocalInspection?: boolean; hasCachedDna?: boolean; cachedDna?: ViralDnaSpec | null }
 ): TrendVideoItem {
   const { ageHours, metrics } = scoreHotness(raw);
-  const aiAssessment = assessAiAndStudio(raw, allFormats);
-  const monetization = assessMonetization(raw, aiAssessment);
+  const cachedDna = flags?.cachedDna ?? null;
+  const aiAssessment = assessAiAndStudio(raw, allFormats, cachedDna);
+  const monetization = assessMonetization(raw, aiAssessment, cachedDna);
 
   return {
     id: raw.id,
