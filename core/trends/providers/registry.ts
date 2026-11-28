@@ -1,7 +1,17 @@
 import type { PlatformId, ProviderMeta, ProviderStatus, RawTrendItem, TrendSettings } from '../types.js';
 import { scanBilibiliTrends } from './bilibili.js';
 import { scanDouyinTrends } from './douyin.js';
-import { scanGoogleTrends, scanRedditTrends, scanWeiboTrends, scanZhihuTrends } from './extended.js';
+import {
+  scanBaiduTrends,
+  scanFacebookTrends,
+  scanGoogleTrends,
+  scanHackerNewsTrends,
+  scanRedditTrends,
+  scanToutiaoTrends,
+  scanV2exTrends,
+  scanWeiboTrends,
+  scanZhihuTrends,
+} from './extended.js';
 import { scanTikTokTrends } from './tiktok.js';
 import { scanYouTubeTrends } from './youtube.js';
 
@@ -17,7 +27,19 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     requiresDockerOrCookie: false,
     supportsSearch: true,
     regions: ['VN', 'US', 'GLOBAL'],
-    note: 'Innertube 0-Key + Outlier kênh + yt-dlp fallback',
+    note: 'Video ngắn ≤3 phút (Innertube 0-Key · duration=short + Outlier kênh)',
+  },
+  {
+    id: 'youtube_long',
+    name: 'YouTube Dài',
+    nameEn: 'YouTube Long',
+    tier: 'priority',
+    kind: 'video',
+    enabledByDefault: true,
+    requiresDockerOrCookie: false,
+    supportsSearch: true,
+    regions: ['VN', 'US', 'GLOBAL'],
+    note: 'Video dài 3–60 phút (Documentary / Essay / Explainer · Innertube 0-Key)',
   },
   {
     id: 'bilibili',
@@ -55,7 +77,19 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     regions: ['CN'],
     note: 'Hotboard API + Optional Docker Douyin_TikTok_Download_API',
   },
-  // Extended Tier 2 (from researched GitHub ecosystem)
+  // Extended Tier 2 (from DailyHotApi / NewsNow / TrendRadar ecosystem)
+  {
+    id: 'facebook',
+    name: 'Facebook / Reels',
+    nameEn: 'Facebook / Reels',
+    tier: 'extended',
+    kind: 'video',
+    enabledByDefault: true,
+    requiresDockerOrCookie: false,
+    supportsSearch: true,
+    regions: ['VN', 'US', 'GLOBAL'],
+    note: 'Viral Facebook Radar 0-Key + Apify Reels Scraper (tùy chọn) + Dán link FB Reel (yt-dlp)',
+  },
   {
     id: 'reddit',
     name: 'Reddit Viral',
@@ -79,6 +113,18 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     supportsSearch: false,
     regions: ['VN', 'US'],
     note: 'Radar chủ đề tìm kiếm bùng nổ theo giờ (Topic-to-Video)',
+  },
+  {
+    id: 'hackernews',
+    name: 'Hacker News',
+    nameEn: 'Hacker News',
+    tier: 'extended',
+    kind: 'topic_radar',
+    enabledByDefault: true,
+    requiresDockerOrCookie: false,
+    supportsSearch: false,
+    regions: ['GLOBAL', 'US'],
+    note: 'Nguồn Công nghệ / AI / Khoa học / Startup cực mạnh cho cả Shorts & Video dài (0-Key)',
   },
   {
     id: 'weibo',
@@ -105,6 +151,42 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     note: 'Zhihu Hot List API 0-Key — nguồn kịch bản giải thích cực mạnh',
   },
   {
+    id: 'toutiao',
+    name: 'Toutiao 头条',
+    nameEn: 'Toutiao Hot',
+    tier: 'extended',
+    kind: 'topic_radar',
+    enabledByDefault: false,
+    requiresDockerOrCookie: false,
+    supportsSearch: false,
+    regions: ['CN'],
+    note: 'Bảng nóng ByteDance Toutiao (0-Key, DailyHotApi pattern)',
+  },
+  {
+    id: 'baidu',
+    name: 'Baidu 热搜',
+    nameEn: 'Baidu Hot',
+    tier: 'extended',
+    kind: 'topic_radar',
+    enabledByDefault: false,
+    requiresDockerOrCookie: false,
+    supportsSearch: false,
+    regions: ['CN'],
+    note: 'Bảng tìm kiếm nóng Baidu (0-Key, NewsNow pattern)',
+  },
+  {
+    id: 'v2ex',
+    name: 'V2EX Tech',
+    nameEn: 'V2EX Tech',
+    tier: 'extended',
+    kind: 'topic_radar',
+    enabledByDefault: false,
+    requiresDockerOrCookie: false,
+    supportsSearch: false,
+    regions: ['CN', 'GLOBAL'],
+    note: 'Cộng đồng Công nghệ/Dev hot topics (0-Key JSON API)',
+  },
+  {
     id: 'instagram',
     name: 'Instagram Reels',
     nameEn: 'Instagram Reels',
@@ -115,18 +197,6 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     supportsSearch: false,
     regions: ['GLOBAL'],
     note: 'Hỗ trợ bóc tách khi dán link Reels trực tiếp (yt-dlp)',
-  },
-  {
-    id: 'facebook',
-    name: 'Facebook Reels',
-    nameEn: 'Facebook Reels',
-    tier: 'extended',
-    kind: 'inspector_only',
-    enabledByDefault: false,
-    requiresDockerOrCookie: true,
-    supportsSearch: false,
-    regions: ['VN', 'GLOBAL'],
-    note: 'Hỗ trợ bóc tách khi dán link Reel/Video công khai (yt-dlp)',
   },
   {
     id: 'x',
@@ -168,6 +238,15 @@ export async function runProviderScan(
           region: opts.region,
           limit,
           apiKey: opts.settings?.youtubeApiKey || process.env.YOUTUBE_API_KEY,
+          mode: 'short',
+        });
+      case 'youtube_long':
+        return scanYouTubeTrends({
+          query: opts.query,
+          region: opts.region,
+          limit,
+          apiKey: opts.settings?.youtubeApiKey || process.env.YOUTUBE_API_KEY,
+          mode: 'long',
         });
       case 'bilibili':
         return scanBilibiliTrends({ limit });
@@ -183,6 +262,13 @@ export async function runProviderScan(
           limit,
           douyinApiBaseUrl: opts.settings?.douyinApiBaseUrl || process.env.DOUYIN_API_BASE_URL,
         });
+      case 'facebook':
+        return scanFacebookTrends({
+          query: opts.query,
+          region: opts.region,
+          limit,
+          apifyToken: opts.settings?.apifyToken || process.env.APIFY_TOKEN,
+        });
       case 'reddit':
         return scanRedditTrends({
           query: opts.query,
@@ -192,10 +278,18 @@ export async function runProviderScan(
         });
       case 'google_trends':
         return scanGoogleTrends({ region: opts.region, limit });
+      case 'hackernews':
+        return scanHackerNewsTrends({ limit });
       case 'weibo':
         return scanWeiboTrends({ limit });
       case 'zhihu':
         return scanZhihuTrends({ limit });
+      case 'toutiao':
+        return scanToutiaoTrends({ limit });
+      case 'baidu':
+        return scanBaiduTrends({ limit });
+      case 'v2ex':
+        return scanV2exTrends({ limit });
       default:
         return {
           items: [],

@@ -1,14 +1,19 @@
 export type PlatformId =
   | 'youtube'
+  | 'youtube_long'
   | 'tiktok'
   | 'bilibili'
   | 'douyin'
+  | 'facebook'
   | 'reddit'
   | 'google_trends'
+  | 'hackernews'
   | 'weibo'
   | 'zhihu'
+  | 'toutiao'
+  | 'baidu'
+  | 'v2ex'
   | 'instagram'
-  | 'facebook'
   | 'x'
   | 'other';
 

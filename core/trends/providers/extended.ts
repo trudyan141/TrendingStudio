@@ -421,3 +421,340 @@ export async function scanZhihuTrends(opts: { limit?: number }): Promise<{ items
     };
   }
 }
+
+export async function scanFacebookTrends(opts: {
+  query?: string;
+  region?: string;
+  limit?: number;
+  apifyToken?: string;
+}): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> {
+  const start = Date.now();
+  const region = (opts.region || 'VN').toUpperCase();
+  const limit = Math.min(18, Math.max(6, opts.limit ?? 10));
+  const cleanQ = (opts.query ?? '').replace(/[+!]\S+/g, '').trim();
+
+  // Priority 1: Optional Apify Facebook Reels Scraper if user entered Apify Token
+  const apifyToken = opts.apifyToken?.trim();
+  if (apifyToken) {
+    try {
+      const resp = await fetch(
+        `https://api.apify.com/v2/acts/apify~facebook-reels-scraper/run-sync-get-dataset-items?token=${encodeURIComponent(apifyToken)}&timeout=15`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resultsLimit: limit, startUrls: [{ url: 'https://www.facebook.com/reel/' }] }),
+          signal: AbortSignal.timeout(16000),
+        }
+      );
+      if (resp.ok) {
+        const arr = (await resp.json()) as Array<Record<string, unknown>>;
+        const items: RawTrendItem[] = arr.slice(0, limit).map((v, idx) => {
+          const url = String(v.url ?? v.videoUrl ?? 'https://www.facebook.com/reel/');
+          const id = String(v.id ?? `apify_${idx}`);
+          const views = Number(v.playCount ?? v.views ?? 80_000) || 80_000;
+          return {
+            id: `fb_${id}`,
+            platform: 'facebook',
+            tier: 'extended',
+            title: String(v.text ?? v.title ?? `Facebook Reel #${idx + 1}`).slice(0, 140),
+            url,
+            thumbnail: String(v.thumbnailUrl ?? v.thumbnail ?? ''),
+            author: String(v.userName ?? v.pageName ?? 'Facebook Creator'),
+            publishedAt: v.time ? new Date(String(v.time)).toISOString() : '',
+            durationSec: Number(v.duration ?? 35) || 35,
+            category: 'Facebook Reels',
+            region,
+            hashtags: ['facebook', 'reels'],
+            views,
+            likes: Number(v.likes ?? Math.round(views * 0.04)) || 0,
+            comments: Number(v.comments ?? Math.round(views * 0.004)) || 0,
+            shares: Number(v.shares ?? Math.round(views * 0.01)) || 0,
+          };
+        });
+        if (items.length > 0) {
+          return {
+            items,
+            status: { platform: 'facebook', ok: true, count: items.length, source: 'Facebook Reels (Apify)', durationMs: Date.now() - start },
+          };
+        }
+      }
+    } catch {
+      // fall through to 0-Key Viral Facebook Radar
+    }
+  }
+
+  // Priority 2: 0-Key Viral Facebook / Reels Radar via Google News RSS (Meta blocks anonymous FB login)
+  try {
+    const isVn = region === 'VN' || region === 'ALL';
+    const q = cleanQ
+      ? `${cleanQ} facebook OR reels when:7d`
+      : isVn
+        ? '(facebook OR reels OR "gây sốt mạng xã hội" OR "viral facebook") when:7d'
+        : '("facebook reels" OR "viral on facebook" OR "facebook video") when:7d';
+    const hl = isVn ? 'vi' : 'en-US';
+    const gl = isVn ? 'VN' : 'US';
+    const ceid = isVn ? 'VN:vi' : 'US:en';
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=${hl}&gl=${gl}&ceid=${ceid}`;
+    const resp = await fetch(rssUrl, { headers: { 'User-Agent': BROWSER_UA }, signal: AbortSignal.timeout(8000) });
+    if (!resp.ok) throw new Error(`Facebook Radar HTTP ${resp.status}`);
+    const xml = await resp.text();
+    const blocks = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, limit);
+    const items: RawTrendItem[] = blocks.map((m, idx) => {
+      const b = m[1];
+      const title = decodeXmlEntities((/<title>([\s\S]*?)<\/title>/.exec(b) ?? [])[1] ?? `Facebook Trend #${idx + 1}`);
+      const link = decodeXmlEntities((/<link>([\s\S]*?)<\/link>/.exec(b) ?? [])[1] ?? 'https://www.facebook.com/watch');
+      const pubDate = decodeXmlEntities((/<pubDate>([\s\S]*?)<\/pubDate>/.exec(b) ?? [])[1] ?? '');
+      const source = decodeXmlEntities((/<source[^>]*>([\s\S]*?)<\/source>/.exec(b) ?? [])[1] ?? 'Facebook Viral Radar');
+      const publishedAt = pubDate && Number.isFinite(Date.parse(pubDate)) ? new Date(pubDate).toISOString() : '';
+      const approxViews = Math.max(30_000, (limit - idx) * 24_000);
+      return {
+        id: `fb_rad_${idx}_${Buffer.from(title).toString('hex').slice(0, 8)}`,
+        platform: 'facebook',
+        tier: 'extended',
+        title,
+        description: `Chủ đề/clip đang viral trên Facebook (${source}) · Có thể dán link FB Reel trực tiếp vào ô Kiểm tra link (yt-dlp).`,
+        url: link,
+        thumbnail: '',
+        author: source,
+        publishedAt,
+        durationSec: 45,
+        category: 'Facebook / Reels Radar',
+        region: gl,
+        hashtags: ['facebook', 'reels'],
+        isTopicRadarOnly: true,
+        views: approxViews,
+        likes: Math.round(approxViews * 0.045),
+        comments: Math.round(approxViews * 0.006),
+        shares: Math.round(approxViews * 0.015),
+      };
+    });
+    return {
+      items,
+      status: {
+        platform: 'facebook',
+        ok: items.length > 0,
+        count: items.length,
+        source: 'Facebook Viral Radar (0-Key · Apify tùy chọn)',
+        durationMs: Date.now() - start,
+      },
+    };
+  } catch (err) {
+    return {
+      items: [],
+      status: {
+        platform: 'facebook',
+        ok: false,
+        count: 0,
+        source: 'Facebook / Reels',
+        error: `${(err as Error).message} — có thể điền Apify Token trong Cài đặt nguồn hoặc dán link facebook.com/reel trực tiếp`,
+        durationMs: Date.now() - start,
+      },
+    };
+  }
+}
+
+export async function scanHackerNewsTrends(opts: { limit?: number }): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> {
+  const start = Date.now();
+  const limit = Math.min(20, Math.max(6, opts.limit ?? 12));
+  try {
+    const idsResp = await fetch('https://hacker-news.firebaseio.com/v0/topstories.json', { signal: AbortSignal.timeout(7000) });
+    if (!idsResp.ok) throw new Error(`HN HTTP ${idsResp.status}`);
+    const ids = ((await idsResp.json()) as number[]).slice(0, limit);
+    const stories = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const r = await fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`, { signal: AbortSignal.timeout(5000) });
+          return r.ok ? ((await r.json()) as Record<string, unknown>) : null;
+        } catch {
+          return null;
+        }
+      })
+    );
+    const items: RawTrendItem[] = [];
+    for (const s of stories) {
+      if (!s || !s.title) continue;
+      const score = Number(s.score ?? 50) || 50;
+      const comments = Number(s.descendants ?? 10) || 10;
+      const approxViews = Math.max(score * 320, comments * 450, 20_000);
+      const created = Number(s.time ?? 0);
+      items.push({
+        id: `hn_${s.id}`,
+        platform: 'hackernews',
+        tier: 'extended',
+        title: String(s.title),
+        description: `Hacker News Top Story (${score} points · ${comments} comments)`,
+        url: String(s.url ?? `https://news.ycombinator.com/item?id=${s.id}`),
+        thumbnail: '',
+        author: `HN · ${String(s.by ?? 'user')}`,
+        publishedAt: created > 0 ? new Date(created * 1000).toISOString() : '',
+        durationSec: 60,
+        category: 'Tech & Science',
+        region: 'GLOBAL',
+        hashtags: ['tech', 'science', 'explained'],
+        isTopicRadarOnly: true,
+        views: approxViews,
+        likes: score,
+        comments,
+        shares: Math.round(score * 0.2),
+      });
+    }
+    return {
+      items,
+      status: { platform: 'hackernews', ok: items.length > 0, count: items.length, source: 'Hacker News Official API (0-Key)', durationMs: Date.now() - start },
+    };
+  } catch (err) {
+    return {
+      items: [],
+      status: { platform: 'hackernews', ok: false, count: 0, source: 'Hacker News', error: (err as Error).message, durationMs: Date.now() - start },
+    };
+  }
+}
+
+export async function scanToutiaoTrends(opts: { limit?: number }): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> {
+  const start = Date.now();
+  const limit = Math.min(20, Math.max(6, opts.limit ?? 12));
+  try {
+    const resp = await fetch('https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc', {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!resp.ok) throw new Error(`Toutiao HTTP ${resp.status}`);
+    const json = (await resp.json()) as { data?: Array<Record<string, unknown>> };
+    const items: RawTrendItem[] = (json.data ?? []).slice(0, limit).map((row, idx) => {
+      const title = String(row.Title ?? `Toutiao Hot #${idx + 1}`);
+      const hotVal = Number(row.HotValue ?? 500_000) || 500_000;
+      const imgObj = row.Image as { url?: string } | undefined;
+      return {
+        id: `tt_cn_${String(row.ClusterId ?? idx)}`,
+        platform: 'toutiao',
+        tier: 'extended',
+        title,
+        url: String(row.Url ?? `https://www.toutiao.com/search/?keyword=${encodeURIComponent(title)}`),
+        thumbnail: imgObj?.url ?? '',
+        author: 'Toutiao 今日头条',
+        publishedAt: new Date(Date.now() - Math.min(idx + 1, 14) * 3600_000).toISOString(),
+        durationSec: 60,
+        category: String(row.LabelDesc ?? 'Toutiao Hot'),
+        region: 'CN',
+        hashtags: ['toutiao'],
+        isTopicRadarOnly: true,
+        views: hotVal,
+        likes: Math.round(hotVal * 0.03),
+        comments: Math.round(hotVal * 0.004),
+        shares: Math.round(hotVal * 0.008),
+      };
+    });
+    return {
+      items,
+      status: { platform: 'toutiao', ok: items.length > 0, count: items.length, source: 'Toutiao Hotboard (0-Key)', durationMs: Date.now() - start },
+    };
+  } catch (err) {
+    return {
+      items: [],
+      status: { platform: 'toutiao', ok: false, count: 0, source: 'Toutiao', error: (err as Error).message, durationMs: Date.now() - start },
+    };
+  }
+}
+
+export async function scanBaiduTrends(opts: { limit?: number }): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> {
+  const start = Date.now();
+  const limit = Math.min(20, Math.max(6, opts.limit ?? 12));
+  try {
+    const resp = await fetch('https://top.baidu.com/api/board?platform=wise&tab=realtime', {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!resp.ok) throw new Error(`Baidu HTTP ${resp.status}`);
+    const json = (await resp.json()) as {
+      data?: { cards?: Array<{ content?: Array<{ content?: Array<Record<string, unknown>> }> }> };
+    };
+    const list = json.data?.cards?.[0]?.content?.[0]?.content ?? [];
+    const items: RawTrendItem[] = list.slice(0, limit).map((row, idx) => {
+      const title = String(row.word ?? row.query ?? `Baidu Hot #${idx + 1}`);
+      const hotScore = Number(row.hotScore ?? 400_000) || 400_000;
+      return {
+        id: `bd_${idx}_${Buffer.from(title).toString('hex').slice(0, 8)}`,
+        platform: 'baidu',
+        tier: 'extended',
+        title,
+        description: String(row.desc ?? '').slice(0, 220),
+        url: String(row.appUrl ?? row.url ?? `https://www.baidu.com/s?wd=${encodeURIComponent(title)}`),
+        thumbnail: String(row.img ?? ''),
+        author: 'Baidu 热搜',
+        publishedAt: new Date(Date.now() - Math.min(idx + 1, 14) * 3600_000).toISOString(),
+        durationSec: 60,
+        category: 'Baidu Hot',
+        region: 'CN',
+        hashtags: ['baidu'],
+        isTopicRadarOnly: true,
+        views: hotScore,
+        likes: Math.round(hotScore * 0.03),
+        comments: Math.round(hotScore * 0.004),
+        shares: Math.round(hotScore * 0.008),
+      };
+    });
+    return {
+      items,
+      status: { platform: 'baidu', ok: items.length > 0, count: items.length, source: 'Baidu Hot Search (0-Key)', durationMs: Date.now() - start },
+    };
+  } catch (err) {
+    return {
+      items: [],
+      status: { platform: 'baidu', ok: false, count: 0, source: 'Baidu', error: (err as Error).message, durationMs: Date.now() - start },
+    };
+  }
+}
+
+export async function scanV2exTrends(opts: { limit?: number }): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> {
+  const start = Date.now();
+  const limit = Math.min(20, Math.max(6, opts.limit ?? 12));
+  try {
+    const resp = await fetch('https://www.v2ex.com/api/topics/hot.json', {
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!resp.ok) throw new Error(`V2EX HTTP ${resp.status}`);
+    const list = (await resp.json()) as Array<Record<string, unknown>>;
+    const items: RawTrendItem[] = list.slice(0, limit).map((row) => {
+      const replies = Number(row.replies ?? 20) || 20;
+      const approxViews = Math.max(replies * 650, 15_000);
+      const created = Number(row.created ?? 0);
+      const node = (row.node as { title?: string } | undefined) ?? {};
+      return {
+        id: `v2ex_${row.id}`,
+        platform: 'v2ex',
+        tier: 'extended',
+        title: String(row.title ?? 'V2EX Topic'),
+        description: String(row.content ?? '').slice(0, 220),
+        url: String(row.url ?? `https://www.v2ex.com/t/${row.id}`),
+        thumbnail: '',
+        author: `V2EX · ${node.title ?? 'Hot'}`,
+        publishedAt: created > 0 ? new Date(created * 1000).toISOString() : '',
+        durationSec: 60,
+        category: node.title ?? 'Tech',
+        region: 'CN',
+        hashtags: ['tech', 'v2ex'],
+        isTopicRadarOnly: true,
+        views: approxViews,
+        likes: Math.round(replies * 2),
+        comments: replies,
+        shares: Math.round(replies * 0.4),
+      };
+    });
+    return {
+      items,
+      status: { platform: 'v2ex', ok: items.length > 0, count: items.length, source: 'V2EX Hot API (0-Key)', durationMs: Date.now() - start },
+    };
+  } catch (err) {
+    return {
+      items: [],
+      status: { platform: 'v2ex', ok: false, count: 0, source: 'V2EX', error: (err as Error).message, durationMs: Date.now() - start },
+    };
+  }
+}

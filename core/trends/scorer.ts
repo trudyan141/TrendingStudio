@@ -13,15 +13,20 @@ import type {
 
 const PLATFORM_DEFAULT_BASELINES: Record<PlatformId, number> = {
   youtube: 25_000,
+  youtube_long: 35_000,
   tiktok: 40_000,
   bilibili: 45_000,
   douyin: 50_000,
+  facebook: 35_000,
   reddit: 5_000,
   google_trends: 200,
+  hackernews: 20_000,
   weibo: 60_000,
   zhihu: 20_000,
+  toutiao: 60_000,
+  baidu: 50_000,
+  v2ex: 15_000,
   instagram: 35_000,
-  facebook: 35_000,
   x: 25_000,
   other: 25_000,
 };
@@ -181,9 +186,11 @@ export function assessAiAndStudio(
     aiReasons.push(`Clip quá ngắn (${Math.round(raw.durationSec)}s < 15s) — thường là quay đời thực/meme/selfie, ít cấu trúc kịch bản AI`);
   } else if (raw.durationSec >= 20 && raw.durationSec <= 90 && highHits.length > 0) {
     aiScore += 6;
-  } else if (raw.durationSec > 300) {
+  } else if (raw.durationSec > 300 && raw.platform !== 'youtube_long') {
     aiScore -= 8;
     aiReasons.push('Video gốc dài (>5 phút), cần cô đọng lại khi remix');
+  } else if (raw.platform === 'youtube_long' && raw.durationSec >= 180) {
+    aiReasons.push(`Video dài (${Math.round(raw.durationSec / 60)} phút) — phù hợp sản xuất dạng Explainer/Documentary dài 16:9`);
   }
 
   if (raw.isTopicRadarOnly) {

@@ -21,16 +21,21 @@ function fmtAge(hours) {
 
 function platformLabel(id) {
   const map = {
-    youtube: 'YouTube',
+    youtube: 'YouTube Shorts',
+    youtube_long: 'YouTube Dài',
     tiktok: 'TikTok',
     bilibili: 'Bilibili',
     douyin: 'Douyin',
+    facebook: 'Facebook / Reels',
     reddit: 'Reddit',
     google_trends: 'Google Trends',
+    hackernews: 'Hacker News',
     weibo: 'Weibo',
     zhihu: 'Zhihu',
+    toutiao: 'Toutiao',
+    baidu: 'Baidu',
+    v2ex: 'V2EX',
     instagram: 'Instagram',
-    facebook: 'Facebook',
     x: 'X',
     other: 'Web',
   };
@@ -39,15 +44,20 @@ function platformLabel(id) {
 
 const PLATFORM_BASELINES = {
   youtube: '25K',
+  youtube_long: '35K',
   tiktok: '40K',
   bilibili: '45K',
   douyin: '50K',
+  facebook: '35K',
   reddit: '5K',
   google_trends: '200',
+  hackernews: '20K',
   weibo: '60K',
   zhihu: '20K',
+  toutiao: '60K',
+  baidu: '50K',
+  v2ex: '15K',
   instagram: '35K',
-  facebook: '35K',
   x: '25K',
   other: '25K',
 };
@@ -1128,10 +1138,10 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       return det;
     }
 
-    // 2. YouTube official nocookie embed
+    // 2. YouTube official nocookie embed (Shorts + Long)
     const ytMatch =
       /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/.exec(item.url || '') ||
-      (item.platform === 'youtube' ? /^yt_([a-zA-Z0-9_-]{11})$/.exec(item.id || '') : null);
+      (item.platform === 'youtube' || item.platform === 'youtube_long' ? /^ytl?_([a-zA-Z0-9_-]{11})$/.exec(item.id || '') : null);
     if (ytMatch) {
       const ytId = ytMatch[1];
       const isShort = (item.url || '').includes('/shorts/') || (item.durationSec > 0 && item.durationSec <= 65);

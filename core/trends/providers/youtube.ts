@@ -229,19 +229,25 @@ export async function scanYouTubeTrends(opts: {
   region?: string;
   limit?: number;
   apiKey?: string;
+  mode?: 'short' | 'long';
 }): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> {
   const start = Date.now();
+  const mode = opts.mode ?? 'short';
+  const platformId = mode === 'long' ? 'youtube_long' : 'youtube';
   const limit = Math.min(25, Math.max(6, opts.limit ?? 16));
   const region = (opts.region || 'VN').toUpperCase();
   const cleanQuery = (opts.query ?? '').replace(/[+!]\S+/g, '').trim();
 
   if (opts.apiKey) {
     try {
-      const items = await scanViaYouTubeDataApi(opts.apiKey, region, cleanQuery, limit);
+      const items = (await scanViaYouTubeDataApi(opts.apiKey, region, cleanQuery, limit)).map((it) => ({
+        ...it,
+        platform: platformId as 'youtube' | 'youtube_long',
+      }));
       if (items.length > 0) {
         return {
           items,
-          status: { platform: 'youtube', ok: true, count: items.length, source: 'YouTube Data API v3', durationMs: Date.now() - start },
+          status: { platform: platformId, ok: true, count: items.length, source: 'YouTube Data API v3', durationMs: Date.now() - start },
         };
       }
     } catch {
@@ -256,21 +262,32 @@ export async function scanYouTubeTrends(opts: {
       retrieve_player: false,
     });
 
-    const queries = cleanQuery
-      ? [cleanQuery, `${cleanQuery} #shorts`]
-      : region === 'VN'
-        ? ['sự thật thú vị', 'tài chính kinh tế', 'lịch sử tâm lý']
-        : ['finance explained', 'science history', 'psychology explained'];
+    const queries =
+      mode === 'long'
+        ? cleanQuery
+          ? [cleanQuery, `${cleanQuery} documentary explained`]
+          : region === 'VN'
+            ? ['phân tích tài chính kinh tế lịch sử', 'tài liệu giải thích khoa học tâm lý']
+            : ['finance documentary explained', 'history science video essay']
+        : cleanQuery
+          ? [`${cleanQuery} #shorts`, cleanQuery]
+          : region === 'VN'
+            ? ['sự thật thú vị #shorts', 'tài chính kinh tế #shorts', 'lịch sử tâm lý #shorts']
+            : ['psychology facts #shorts', 'finance explained #shorts', 'science history #shorts'];
 
     const candidates: Array<{ item: RawTrendItem; ageH: number }> = [];
     const seen = new Set<string>();
-    const minViews = cleanQuery ? 200 : 1_000;
+    const minViews = cleanQuery ? 200 : mode === 'long' ? 2_000 : 1_000;
 
     const collectWindow = async (uploadDate: 'week' | 'month') => {
       for (const q of queries) {
         if (candidates.length >= limit * 2) break;
-        const search = await yt.search(q, { type: 'video', upload_date: uploadDate });
-        for (const node of search.results) {
+        const search = await yt.search(q, {
+          type: 'video',
+          upload_date: uploadDate,
+        });
+        const nodes = (search.videos && search.videos.length > 0 ? search.videos : search.results) ?? [];
+        for (const node of nodes) {
           const r = node as unknown as Record<string, unknown>;
           const id = String(r.video_id ?? r.content_id ?? r.id ?? '').trim();
           if (!/^[a-zA-Z0-9_-]{11}$/.test(id) || seen.has(id)) continue;
@@ -286,18 +303,21 @@ export async function scanYouTubeTrends(opts: {
           const title = (titleObj?.text ?? '').trim();
           const views = parseCompactCount(viewObj?.text ?? shortViewObj?.text ?? 0);
           const ageH = parseRelativeAgeHours(pubObj?.text ?? '');
-          // Reject undated/unparseable nodes or stale >35d videos so old clips never fake trending!
+          const durationSec = durObj?.seconds ? Math.round(durObj.seconds) : parseDurationSec(durObj?.text);
+
+          // Enforce short vs long separation + reject undated/stale >35d videos
           if (!title || views < minViews || ageH === null || ageH > 35 * 24) continue;
+          if (mode === 'short' && durationSec > 180) continue;
+          if (mode === 'long' && durationSec <= 180) continue;
           seen.add(id);
 
-          const durationSec = durObj?.seconds ? Math.round(durObj.seconds) : parseDurationSec(durObj?.text);
           const hashtags = [...title.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1].toLowerCase());
 
           candidates.push({
             ageH,
             item: {
-              id: `yt_${id}`,
-              platform: 'youtube',
+              id: mode === 'long' ? `ytl_${id}` : `yt_${id}`,
+              platform: platformId,
               tier: 'priority',
               title,
               description: String((r.description_snippet as { text?: string })?.text ?? '').slice(0, 240),
@@ -308,7 +328,7 @@ export async function scanYouTubeTrends(opts: {
               channelId: authorObj?.id ?? '',
               publishedAt: new Date(Date.now() - ageH * 3600_000).toISOString(),
               durationSec,
-              category: durationSec <= 65 ? 'Shorts' : 'Explainer',
+              category: mode === 'long' ? 'YouTube Long' : durationSec <= 65 ? 'Shorts' : 'Short Video',
               region,
               hashtags,
               views,
@@ -345,10 +365,10 @@ export async function scanYouTubeTrends(opts: {
       return {
         items: collected,
         status: {
-          platform: 'youtube',
+          platform: platformId,
           ok: true,
           count: collected.length,
-          source: 'YouTube.js (Innertube 0-Key)',
+          source: mode === 'long' ? 'YouTube.js Long (0-Key)' : 'YouTube.js Shorts (0-Key)',
           durationMs: Date.now() - start,
         },
       };
@@ -357,11 +377,14 @@ export async function scanYouTubeTrends(opts: {
   } catch (err) {
     // fallback to yt-dlp search
     try {
-      const items = await scanViaYtDlp(cleanQuery, limit, region);
+      const items = (await scanViaYtDlp(cleanQuery, limit, region)).map((it) => ({
+        ...it,
+        platform: platformId as 'youtube' | 'youtube_long',
+      }));
       return {
         items,
         status: {
-          platform: 'youtube',
+          platform: platformId,
           ok: items.length > 0,
           count: items.length,
           source: 'yt-dlp fallback',
@@ -373,7 +396,7 @@ export async function scanYouTubeTrends(opts: {
       return {
         items: [],
         status: {
-          platform: 'youtube',
+          platform: platformId,
           ok: false,
           count: 0,
           source: 'youtubei.js + yt-dlp',
@@ -383,9 +406,4 @@ export async function scanYouTubeTrends(opts: {
       };
     }
   }
-
-  return {
-    items: [],
-    status: { platform: 'youtube', ok: false, count: 0, source: 'youtubei.js', error: 'No items returned', durationMs: Date.now() - start },
-  };
 }
