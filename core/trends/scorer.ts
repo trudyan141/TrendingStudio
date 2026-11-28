@@ -86,10 +86,12 @@ function normalizeText(raw: RawTrendItem): string {
 }
 
 export function scoreHotness(raw: RawTrendItem): { ageHours: number; metrics: TrendMetrics } {
-  const pubMs = Date.parse(raw.publishedAt);
-  const ageHours = Number.isFinite(pubMs)
+  const pubMs = raw.publishedAt ? Date.parse(raw.publishedAt) : NaN;
+  const hasValidDate = Number.isFinite(pubMs);
+  // Conservative 720h (30d) fallback when date is unknown so undated videos NEVER inflate VPH!
+  const ageHours = hasValidDate
     ? Math.max(0.5, Number(((Date.now() - pubMs) / 3_600_000).toFixed(1)))
-    : 24;
+    : 720;
 
   const views = Math.max(0, Math.round(raw.views || 0));
   const likes = Math.max(0, Math.round(raw.likes || 0));
@@ -110,9 +112,20 @@ export function scoreHotness(raw: RawTrendItem): { ageHours: number; metrics: Tr
   const vphScore = Math.min(40, Math.log10(Math.max(10, vph)) * 8.2);
   const outlierPart = Math.min(30, Math.log2(Math.max(1, outlierScore) + 0.5) * 9.5);
   const engagePart = Math.min(20, engagementRate * 2.2);
-  const freshPart = ageHours <= 24 ? 10 : ageHours <= 72 ? 7 : ageHours <= 168 ? 4 : 1;
+  const freshPart = !hasValidDate
+    ? 0
+    : ageHours <= 24
+      ? 10
+      : ageHours <= 72
+        ? 7
+        : ageHours <= 168
+          ? 4
+          : ageHours <= 720
+            ? 1
+            : 0;
+  const stalePenalty = ageHours > 8760 ? 25 : ageHours > 720 ? 12 : 0;
 
-  const hotScore = Math.max(5, Math.min(100, Math.round(vphScore + outlierPart + engagePart + freshPart)));
+  const hotScore = Math.max(5, Math.min(100, Math.round(vphScore + outlierPart + engagePart + freshPart - stalePenalty)));
 
   let hotBadge: HotBadge = 'steady';
   if (outlierScore >= 4.0) hotBadge = 'outlier';

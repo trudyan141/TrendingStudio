@@ -11,31 +11,57 @@ const execFileAsync = promisify(execFile);
 const channelMedianCache = new Map<string, number>();
 
 function parseCompactCount(raw: unknown): number {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  const s = String(raw ?? '').trim().toUpperCase().replace(/,/g, '');
-  if (!s) return 0;
-  const m = /([\d.]+)\s*([KMB])?/.exec(s);
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.round(raw);
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (!s || /\bNO VIEWS?\b|KHÔNG CÓ LƯỢT XEM/.test(s)) return 0;
+
+  // Match Vietnamese/English compact counts: "1,4 TR", "98 N", "12.5K", "128.387 lượt xem", "514,243 views"
+  const m = /([\d.,]+)\s*(TR(?:IỆU)?|TỶ|NGHÌN|[KMBNT])?(?![A-ZÀ-Ỹ])/i.exec(s);
   if (!m) return 0;
-  const n = Number(m[1]);
+  let numStr = m[1];
+  const unit = (m[2] ?? '').toUpperCase();
+
+  if (unit) {
+    // With unit suffix ("1,4 Tr", "12,5K"): comma is decimal separator unless thousands
+    if (/^\d{1,3}(,\d{3})+$/.test(numStr)) numStr = numStr.replace(/,/g, '');
+    else if (/^\d{1,3}(\.\d{3})+$/.test(numStr)) numStr = numStr.replace(/\./g, '');
+    else numStr = numStr.replace(/,/g, '.');
+  } else {
+    // Plain integer count: "128.387" (VI dot thousands) or "514,243" (EN comma thousands)
+    if (/^\d{1,3}(\.\d{3})+$/.test(numStr)) numStr = numStr.replace(/\./g, '');
+    else if (/^\d{1,3}(,\d{3})+$/.test(numStr)) numStr = numStr.replace(/,/g, '');
+    else numStr = numStr.replace(/[.,]/g, '');
+  }
+
+  const n = Number(numStr);
   if (!Number.isFinite(n)) return 0;
-  if (m[2] === 'K') return Math.round(n * 1_000);
-  if (m[2] === 'M') return Math.round(n * 1_000_000);
-  if (m[2] === 'B') return Math.round(n * 1_000_000_000);
+  if (unit === 'K' || unit === 'N' || unit === 'NGHÌN') return Math.round(n * 1_000);
+  if (unit === 'M' || unit === 'TR' || unit === 'TRIỆU') return Math.round(n * 1_000_000);
+  if (unit === 'B' || unit === 'T' || unit === 'TỶ') return Math.round(n * 1_000_000_000);
   return Math.round(n);
 }
 
-function parseRelativeAgeHours(raw: string): number {
-  const s = raw.toLowerCase();
-  const m = /(\d+)\s*(second|sec|minute|min|hour|hr|day|week|month|year|giây|phút|giờ|ngày|tuần|tháng|năm)/.exec(s);
-  if (!m) return 48;
+function parseRelativeAgeHours(raw: string): number | null {
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  // Support full + compact EN ("10y ago", "4d ago", "3mo ago", "2w ago", "5h ago"), VI, and CJK units.
+  // Order multi-char units (mo/min/month) before single-char units (m).
+  const m =
+    /(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mons?|mo|years?|yrs?|giây|phút|giờ|ngày|tuần|tháng|năm|秒|分钟|小时|天|周|个月|年|s|m|h|d|w|y)(?![a-zà-ỹ])/i.exec(
+      s
+    );
+  if (!m) return null;
   const val = Number(m[1]);
-  const u = m[2];
-  if (u.startsWith('sec') || u === 'giây' || u.startsWith('min') || u === 'phút') return 1;
-  if (u.startsWith('hour') || u === 'hr' || u === 'giờ') return Math.max(1, val);
-  if (u.startsWith('day') || u === 'ngày') return val * 24;
-  if (u.startsWith('week') || u === 'tuần') return val * 168;
-  if (u.startsWith('month') || u === 'tháng') return val * 720;
-  return val * 8760;
+  if (!Number.isFinite(val) || val < 0) return null;
+  const u = m[2].toLowerCase();
+  if (u === 's' || u.startsWith('sec') || u === 'giây' || u === '秒') return 1;
+  if (u === 'm' || u.startsWith('min') || u === 'phút' || u === '分钟') return 1;
+  if (u === 'h' || u.startsWith('hr') || u.startsWith('hour') || u === 'giờ' || u === '小时') return Math.max(1, val);
+  if (u === 'd' || u.startsWith('day') || u === 'ngày' || u === '天') return Math.max(1, val) * 24;
+  if (u === 'w' || u.startsWith('wk') || u.startsWith('week') || u === 'tuần' || u === '周') return Math.max(1, val) * 168;
+  if (u === 'mo' || u.startsWith('mon') || u === 'tháng' || u === '个月') return Math.max(1, val) * 720;
+  if (u === 'y' || u.startsWith('yr') || u.startsWith('year') || u === 'năm' || u === '年') return Math.max(1, val) * 8760;
+  return null;
 }
 
 function parseDurationSec(raw: unknown): number {
@@ -85,8 +111,9 @@ async function computeChannelMedian(yt: Innertube, channelId: string): Promise<n
 
 async function scanViaYouTubeDataApi(apiKey: string, region: string, query: string, limit: number): Promise<RawTrendItem[]> {
   const gl = region === 'VN' || region === 'US' ? region : 'US';
+  const publishedAfter = new Date(Date.now() - 14 * 86_400_000).toISOString();
   const endpoint = query
-    ? `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoDuration=short&order=viewCount&maxResults=${limit}&regionCode=${gl}&q=${encodeURIComponent(query)}&key=${encodeURIComponent(apiKey)}`
+    ? `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=viewCount&publishedAfter=${encodeURIComponent(publishedAfter)}&maxResults=${limit}&regionCode=${gl}&q=${encodeURIComponent(query)}&key=${encodeURIComponent(apiKey)}`
     : `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics,contentDetails&chart=mostPopular&maxResults=${limit}&regionCode=${gl}&key=${encodeURIComponent(apiKey)}`;
 
   const r = await fetch(endpoint, { signal: AbortSignal.timeout(8000) });
@@ -148,10 +175,10 @@ function mapApiVideoItem(v: Record<string, unknown>, region: string): RawTrendIt
 async function scanViaYtDlp(query: string, limit: number, region: string): Promise<RawTrendItem[]> {
   const venvBin = resolve(process.cwd(), '.venv/bin/yt-dlp');
   const bin = existsSync(venvBin) ? venvBin : 'yt-dlp';
-  const searchQuery = query ? `${query} shorts` : 'psychology facts history paradox shorts';
+  const searchQuery = query ? `${query} shorts` : 'psychology facts finance explained';
   const { stdout } = await execFileAsync(
     bin,
-    ['--flat-playlist', '--dump-json', `ytsearch${Math.min(12, limit)}:${searchQuery}`],
+    ['--flat-playlist', '--dump-json', `ytsearchdate${Math.min(12, limit)}:${searchQuery}`],
     { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 }
   );
   const out: RawTrendItem[] = [];
@@ -162,6 +189,14 @@ async function scanViaYtDlp(query: string, limit: number, region: string): Promi
       if (!id) continue;
       const dur = Number(d.duration ?? 45) || 45;
       const views = Number(d.view_count ?? 0) || 0;
+      const ts = Number(d.timestamp ?? d.release_timestamp ?? 0);
+      const upStr = String(d.upload_date ?? '');
+      const publishedAt =
+        ts > 0
+          ? new Date(ts * 1000).toISOString()
+          : /^\d{8}$/.test(upStr)
+            ? `${upStr.slice(0, 4)}-${upStr.slice(4, 6)}-${upStr.slice(6, 8)}T12:00:00Z`
+            : '';
       out.push({
         id: `yt_${id}`,
         platform: 'youtube',
@@ -172,7 +207,7 @@ async function scanViaYtDlp(query: string, limit: number, region: string): Promi
         thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
         author: String(d.channel ?? d.uploader ?? 'YouTube Creator'),
         channelId: String(d.channel_id ?? ''),
-        publishedAt: new Date(Date.now() - 36 * 3600_000).toISOString(),
+        publishedAt,
         durationSec: dur,
         category: dur <= 65 ? 'Shorts' : 'Video',
         region,
@@ -222,62 +257,80 @@ export async function scanYouTubeTrends(opts: {
     });
 
     const queries = cleanQuery
-      ? [`${cleanQuery} #shorts`, cleanQuery]
+      ? [cleanQuery, `${cleanQuery} #shorts`]
       : region === 'VN'
-        ? ['sự thật thú vị tâm lý lịch sử #shorts', 'tài chính kinh tế giải thích #shorts']
-        : ['psychology paradox facts #shorts', 'finance data explained #shorts'];
+        ? ['sự thật thú vị', 'tài chính kinh tế', 'lịch sử tâm lý']
+        : ['finance explained', 'science history', 'psychology explained'];
 
-    const collected: RawTrendItem[] = [];
+    const candidates: Array<{ item: RawTrendItem; ageH: number }> = [];
     const seen = new Set<string>();
+    const minViews = cleanQuery ? 200 : 1_000;
 
-    for (const q of queries) {
-      if (collected.length >= limit) break;
-      const search = await yt.search(q, { type: 'video' });
-      for (const node of search.results) {
-        if (collected.length >= limit) break;
-        const r = node as unknown as Record<string, unknown>;
-        const id = String(r.video_id ?? r.content_id ?? r.id ?? '');
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
+    const collectWindow = async (uploadDate: 'week' | 'month') => {
+      for (const q of queries) {
+        if (candidates.length >= limit * 2) break;
+        const search = await yt.search(q, { type: 'video', upload_date: uploadDate });
+        for (const node of search.results) {
+          const r = node as unknown as Record<string, unknown>;
+          const id = String(r.video_id ?? r.content_id ?? r.id ?? '');
+          if (!id || seen.has(id)) continue;
 
-        const titleObj = r.title as { text?: string } | undefined;
-        const authorObj = r.author as { name?: string; id?: string; url?: string } | undefined;
-        const viewObj = r.view_count as { text?: string } | undefined;
-        const shortViewObj = r.short_view_count as { text?: string } | undefined;
-        const pubObj = r.published as { text?: string } | undefined;
-        const durObj = r.duration as { seconds?: number; text?: string } | undefined;
-        const thumbs = r.thumbnails as Array<{ url?: string }> | undefined;
+          const titleObj = r.title as { text?: string } | undefined;
+          const authorObj = r.author as { name?: string; id?: string; url?: string } | undefined;
+          const viewObj = r.view_count as { text?: string } | undefined;
+          const shortViewObj = r.short_view_count as { text?: string } | undefined;
+          const pubObj = r.published as { text?: string } | undefined;
+          const durObj = r.duration as { seconds?: number; text?: string } | undefined;
+          const thumbs = r.thumbnails as Array<{ url?: string }> | undefined;
 
-        const views = parseCompactCount(viewObj?.text ?? shortViewObj?.text ?? 0);
-        if (views <= 0) continue;
-        const durationSec = durObj?.seconds ? Math.round(durObj.seconds) : parseDurationSec(durObj?.text);
-        const ageH = parseRelativeAgeHours(pubObj?.text ?? '2 days ago');
-        const title = titleObj?.text ?? String(r.title ?? 'YouTube Video');
-        const hashtags = [...title.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1].toLowerCase());
+          const title = (titleObj?.text ?? '').trim();
+          const views = parseCompactCount(viewObj?.text ?? shortViewObj?.text ?? 0);
+          const ageH = parseRelativeAgeHours(pubObj?.text ?? '');
+          // Reject undated/unparseable nodes or stale >35d videos so old clips never fake trending!
+          if (!title || views < minViews || ageH === null || ageH > 35 * 24) continue;
+          seen.add(id);
 
-        collected.push({
-          id: `yt_${id}`,
-          platform: 'youtube',
-          tier: 'priority',
-          title,
-          description: String((r.description_snippet as { text?: string })?.text ?? '').slice(0, 240),
-          url: durationSec <= 65 ? `https://www.youtube.com/shorts/${id}` : `https://www.youtube.com/watch?v=${id}`,
-          thumbnail: thumbs?.[0]?.url ?? `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-          author: authorObj?.name ?? 'YouTube Creator',
-          authorUrl: authorObj?.url,
-          channelId: authorObj?.id ?? '',
-          publishedAt: new Date(Date.now() - ageH * 3600_000).toISOString(),
-          durationSec,
-          category: durationSec <= 65 ? 'Shorts' : 'Explainer',
-          region,
-          hashtags,
-          views,
-          likes: Math.round(views * 0.048),
-          comments: Math.round(views * 0.004),
-          shares: Math.round(views * 0.009),
-        });
+          const durationSec = durObj?.seconds ? Math.round(durObj.seconds) : parseDurationSec(durObj?.text);
+          const hashtags = [...title.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1].toLowerCase());
+
+          candidates.push({
+            ageH,
+            item: {
+              id: `yt_${id}`,
+              platform: 'youtube',
+              tier: 'priority',
+              title,
+              description: String((r.description_snippet as { text?: string })?.text ?? '').slice(0, 240),
+              url: durationSec <= 65 ? `https://www.youtube.com/shorts/${id}` : `https://www.youtube.com/watch?v=${id}`,
+              thumbnail: thumbs?.[0]?.url ?? `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+              author: authorObj?.name ?? 'YouTube Creator',
+              authorUrl: authorObj?.url,
+              channelId: authorObj?.id ?? '',
+              publishedAt: new Date(Date.now() - ageH * 3600_000).toISOString(),
+              durationSec,
+              category: durationSec <= 65 ? 'Shorts' : 'Explainer',
+              region,
+              hashtags,
+              views,
+              likes: Math.round(views * 0.048),
+              comments: Math.round(views * 0.004),
+              shares: Math.round(views * 0.009),
+            },
+          });
+        }
       }
+    };
+
+    await collectWindow('week');
+    if (candidates.length < Math.min(6, limit)) {
+      await collectWindow('month');
     }
+
+    // Rank fresh candidates by VPH (views / ageHours) so actual viral videos rise to the top
+    const collected = candidates
+      .sort((a, b) => b.item.views / Math.max(1, b.ageH) - a.item.views / Math.max(1, a.ageH))
+      .slice(0, limit)
+      .map((c) => c.item);
 
     // Compute real channel medians for top 5 candidates (bounded concurrency)
     await Promise.allSettled(

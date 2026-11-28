@@ -91,7 +91,9 @@ export async function scanDouyinTrends(opts: {
           url: `https://www.douyin.com/search/${encodeURIComponent(title)}`,
           thumbnail: w.word_cover?.url_list?.[0] ?? '',
           author: 'Douyin 热搜榜',
-          publishedAt: new Date(Date.now() - Math.min(idx + 1, 18) * 3600_000).toISOString(),
+          publishedAt: w.event_time
+            ? new Date(w.event_time * 1000).toISOString()
+            : new Date(Date.now() - Math.min(idx + 1, 18) * 3600_000).toISOString(),
           durationSec: 45,
           category: 'Douyin Hot',
           region: 'CN',

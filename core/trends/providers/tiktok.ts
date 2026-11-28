@@ -75,7 +75,7 @@ export async function scanTikTokTrends(opts: {
             url: handle ? `https://www.tiktok.com/@${handle}/video/${id}` : `https://www.tiktok.com/@tiktok/video/${id}`,
             thumbnail: String(v.cover || v.origin_cover || ''),
             author,
-            publishedAt: created ? new Date(created * 1000).toISOString() : new Date(Date.now() - 24 * 3600_000).toISOString(),
+            publishedAt: created > 0 ? new Date(created * 1000).toISOString() : '',
             durationSec: Number(v.duration ?? 30) || 30,
             category: 'TikTok Feed',
             region: reg,
@@ -118,6 +118,7 @@ export async function scanTikTokTrends(opts: {
           const stats = (v.stats as { playCount?: number; diggCount?: number; commentCount?: number; shareCount?: number } | undefined) ?? {};
           const videoObj = (v.video as { cover?: string; duration?: number } | undefined) ?? {};
           const handle = String(authorObj.uniqueId ?? '').trim();
+          const createdDocker = Number(v.createTime ?? v.create_time ?? 0);
           items.push({
             id: `tt_${id}`,
             platform: 'tiktok',
@@ -126,7 +127,7 @@ export async function scanTikTokTrends(opts: {
             url: handle ? `https://www.tiktok.com/@${handle}/video/${id}` : `https://www.tiktok.com/@tiktok/video/${id}`,
             thumbnail: String(videoObj.cover ?? ''),
             author: String(authorObj.nickname || handle || 'TikTok Creator'),
-            publishedAt: new Date(Date.now() - 24 * 3600_000).toISOString(),
+            publishedAt: createdDocker > 0 ? new Date(createdDocker * 1000).toISOString() : '',
             durationSec: Number(videoObj.duration ?? 30) || 30,
             category: 'TikTok Docker API',
             region: ccRegion,

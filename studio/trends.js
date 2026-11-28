@@ -744,7 +744,8 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       titleEl.textContent = it.title;
       const subEl = document.createElement('small');
       const durTxt = it.isTopicRadarOnly ? 'Topic Radar' : `${it.durationSec}s`;
-      subEl.textContent = `${platformLabel(it.platform)} · ${it.author} · ${fmtAge(it.ageHours)} · ${durTxt}`;
+      const ageTxt = it.publishedAt ? fmtAge(it.ageHours) : '—';
+      subEl.textContent = `${platformLabel(it.platform)} · ${it.author} · ${ageTxt} · ${durTxt}`;
       meta.append(titleEl, subEl);
       cell.append(meta);
       th.append(cell);

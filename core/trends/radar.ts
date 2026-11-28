@@ -193,10 +193,18 @@ export async function scanTrends(opts: {
 
   opts.onProgress?.(98, 'Đang chấm điểm độ hot & đánh giá AI…');
 
-  // Merge new items with previously cached items from unselected platforms if doing targeted refresh
+  // Replace items for every platform that was just scanned; only keep cached items
+  // from platforms that were NOT part of this targeted refresh (or failed with 0 items).
+  const refreshedPlatforms = new Set(
+    statuses.filter((s) => s.ok && s.count > 0).map((s) => s.platform)
+  );
   const byId = new Map<string, RawTrendItem>();
   if (cached && opts.filter?.platforms?.length) {
-    for (const old of cached.rawItems) byId.set(old.id, old);
+    for (const old of cached.rawItems) {
+      if (!refreshedPlatforms.has(old.platform)) {
+        byId.set(old.id, old);
+      }
+    }
   }
   for (const fresh of rawItems) byId.set(fresh.id, fresh);
   const merged = [...byId.values()];
