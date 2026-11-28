@@ -808,8 +808,12 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
         studioTag.textContent = en ? '✨ New Format' : '✨ Dạng mới';
       } else {
         studioTag.className = 'hint';
-        const vc = it.visualSignals?.visualClass;
-        if (vc === 'human_talking_head' || vc === 'human_on_camera') {
+        const vt = it.aiAssessment.visualTag;
+        if (vt === 'cgi_anime_ip') {
+          studioTag.textContent = en ? '🎭 3D / Anime (IP)' : '🎭 3D / Anime (IP)';
+        } else if (vt === 'cgi_anime_ai') {
+          studioTag.textContent = en ? '🎭 3D / AI Film' : '🎭 3D / Phim AI';
+        } else if (vt === 'real_human') {
           studioTag.textContent = en ? '👤 Real Person' : '👤 Người thật quay';
         } else {
           studioTag.textContent = en ? 'Low fit' : 'Ít hợp';
@@ -954,6 +958,53 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     }
     tip.style.top = `${Math.round(top)}px`;
     tip.style.left = `${Math.round(left)}px`;
+  }
+
+  function showActionTip(anchorEl, title, bullets, footer = '') {
+    clearTimeout(rowTipHideTimer);
+    const tip = ensureRowTipEl();
+    const inner = tip.querySelector('.metric-tip-inner');
+    inner.replaceChildren();
+
+    const titleEl = document.createElement('strong');
+    titleEl.className = 'metric-tip-title';
+    titleEl.textContent = title;
+    const ul = document.createElement('ul');
+    ul.className = 'row-badge-tip-list';
+    for (const b of bullets) {
+      const li = document.createElement('li');
+      li.textContent = b;
+      ul.append(li);
+    }
+    inner.append(titleEl, ul);
+    if (footer) {
+      const footEl = document.createElement('p');
+      footEl.className = 'row-badge-tip-legend';
+      footEl.textContent = footer;
+      inner.append(footEl);
+    }
+
+    rowTipShownAt = Date.now();
+    tip.classList.add('is-open');
+
+    const rect = anchorEl.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    let top = rect.top - tipRect.height - 8;
+    if (top < 12) top = rect.bottom + 8;
+    let left = rect.left;
+    if (left + tipRect.width > window.innerWidth - 12) {
+      left = Math.max(12, window.innerWidth - tipRect.width - 12);
+    }
+    if (left < 12) left = 12;
+    tip.style.top = `${Math.round(top)}px`;
+    tip.style.left = `${Math.round(left)}px`;
+  }
+
+  function attachActionTooltip(el, title, bullets, footer = '') {
+    el.addEventListener('pointerenter', () => showActionTip(el, title, bullets, footer));
+    el.addEventListener('pointerleave', () => { rowTipHideTimer = setTimeout(hideRowTip, 100); });
+    el.addEventListener('focus', () => showActionTip(el, title, bullets, footer));
+    el.addEventListener('blur', hideRowTip);
   }
 
   function bindRowBadgeTooltips() {
@@ -1847,11 +1898,38 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     saveFmtBtn.className = 'btn btn-sm';
     saveFmtBtn.textContent = en ? '+ Save as New Studio Format' : '+ Lưu thành Dạng Video Mới';
     saveFmtBtn.addEventListener('click', () => openSaveFormatDialog(item, dna));
+    attachActionTooltip(
+      saveFmtBtn,
+      en ? '+ Save as New Studio Format' : '+ Lưu thành Dạng Video Mới',
+      en
+        ? [
+            'Saves this video’s viral DNA into Studio’s Format Library (reusing one of the 3 existing engines: 2D-3D, Motion Data, or AI Cinema).',
+            'Future trend scans will automatically recognize and tag similar videos.',
+          ]
+        : [
+            'Lưu công thức DNA của video này vào Thư viện Studio (dùng 1 trong 3 engine có sẵn: Hoạt hình 2D-3D, Đồ họa số liệu, hoặc Video AI).',
+            'Các lần quét trend sau sẽ tự nhận diện và gắn nhãn dạng video này.',
+          ]
+    );
 
     const codeEngineBtn = document.createElement('button');
     codeEngineBtn.type = 'button';
     codeEngineBtn.className = 'btn btn-sm';
     codeEngineBtn.textContent = en ? '✨ Code New Engine (Antigravity)' : '✨ Code Engine mới (Antigravity)';
+    attachActionTooltip(
+      codeEngineBtn,
+      en ? '✨ Code New Engine (Antigravity)' : '✨ Code Engine mới (Antigravity) — Dùng khi nào?',
+      en
+        ? [
+            'Use when a viral video uses a completely NEW visual format that our 3 existing engines cannot render yet (e.g. map animation, chat UI simulator, 2D physics, motion comic).',
+            'Sends a task to Antigravity to write new render/template code in engines/ and register it permanently in TrendingStudio.',
+          ]
+        : [
+            'Dùng khi video hot thuộc kiểu dựng HOÀN TOÀN MỚI mà 3 engine hiện tại chưa làm được (VD: mô phỏng bản đồ lịch sử, giả lập tin nhắn chat, truyện tranh chuyển động, thí nghiệm vật lý 2D…).',
+            'Bấm nút này sẽ giao cho Antigravity tự viết thêm code Engine/Template mới vào thư mục engines/ và đăng ký luôn vào Studio (chi phí render 0đ API).',
+          ],
+      en ? 'Tip: If 2D-3D / Motion / AI Cinema already fits, click "+ Save Format" or "Create New Video" instead.' : 'Mẹo: Nếu 3 dạng sẵn có đã làm được thì chỉ cần bấm "+ Lưu thành Dạng Video Mới" hoặc "Tạo video mới từ DNA này".'
+    );
     codeEngineBtn.addEventListener('click', () => {
       withButtonLoading(codeEngineBtn, en ? 'Sending…' : 'Đang gửi Antigravity…', async () => {
         const task = startGlobalTask({ title: 'Đang giao Antigravity code Engine mới', detail: item.title, indeterminate: true });

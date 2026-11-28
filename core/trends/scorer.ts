@@ -69,6 +69,18 @@ const CAUTION_MONETIZATION_SIGNALS = [
   'tin nóng', 'showbiz', 'chính trị', 'drama', 'bóc phốt', 'tai nạn', 'vụ án', '热搜', '明星', '新闻',
 ];
 
+const CGI_ANIME_SIGNALS = [
+  '国产动画', '国创', '番剧', '动画', '二次元', '首曝pv', 'pv', 'cg', 'mad', 'amv', 'mmd', 'ai短片', 'ai电影',
+  'donghua', 'anime', 'animation', 'cartoon', '3d animation', 'cgi', 'unreal engine', 'ue5', 'blender',
+  'ai film', 'ai movie', 'ai short', 'ai generated', 'hoạt hình', 'phim 3d', 'phim ai', 'game trailer',
+  'official trailer', 'teaser', '绝区零', '原神', '崩坏', '鸣潮', '王者荣耀',
+];
+
+const COPYRIGHT_IP_SIGNALS = [
+  '哔哩哔哩国创', '独家', '首曝pv', 'pv', 'full episode', 'official trailer', 'teaser', '绝区零', '原神', '崩坏', '鸣潮',
+];
+const EPISODE_SERIES_RE = /第\s*\d+\s*集|总第\s*\d+\s*集|\bep(?:isode)?\.?\s*\d+\b/i;
+
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/;
 const SIGNAL_RE_CACHE = new Map<string, RegExp>();
 
@@ -89,7 +101,7 @@ function matchesSignal(hay: string, rawSignal: string): boolean {
 }
 
 function normalizeText(raw: RawTrendItem): string {
-  return [raw.title, raw.description ?? '', raw.category, ...raw.hashtags].join(' ').toLowerCase();
+  return [raw.title, raw.description ?? '', raw.category, raw.author ?? '', ...raw.hashtags].join(' ').toLowerCase();
 }
 
 export function scoreHotness(raw: RawTrendItem): { ageHours: number; metrics: TrendMetrics } {
@@ -198,29 +210,66 @@ export function assessAiAndStudio(
   }
 
   // Layer 1B: 0-Token Computer Vision Thumbnail Signals (YuNet Face Detection + 2D Flatness)
+  // Guard against false "Real Human" on 3D CGI / Donghua / Anime / Game PV characters!
   const vis = raw.visualSignals;
+  const cgiAnimeHits = CGI_ANIME_SIGNALS.filter((k) => matchesSignal(hay, k));
+  const ipHits = COPYRIGHT_IP_SIGNALS.filter((k) => matchesSignal(hay, k));
+  const isCgiOrAnime = cgiAnimeHits.length > 0 || EPISODE_SERIES_RE.test(hay);
+  const isCopyrightIp = ipHits.length > 0 || EPISODE_SERIES_RE.test(hay);
+
   let visualCap = 97;
+  let visualTag: AiAssessment['visualTag'] | undefined;
+  let isHumanCamera = false;
+
   if (vis && !raw.isTopicRadarOnly) {
-    if (vis.visualClass === 'human_talking_head') {
+    const cvSawFace = vis.visualClass === 'human_talking_head' || vis.visualClass === 'human_on_camera';
+    if (cvSawFace && isCgiOrAnime) {
+      if (isCopyrightIp) {
+        // 3D Donghua / Official Game PV — NOT a real human, but commercial IP/series
+        aiScore = Math.max(44, Math.min(56, aiScore + 4));
+        visualCap = 58;
+        visualTag = 'cgi_anime_ip';
+        aiReasons.unshift(
+          `🎭 Hoạt hình 3D / Anime / Game PV (${cgiAnimeHits.slice(0, 2).join(', ') || 'series'}) — KHÔNG phải người thật quay, nhưng là IP bản quyền dài tập (chỉ nên học nhịp dựng & sáng tạo nhân vật mới 100%)`
+        );
+      } else {
+        // Indie AI film / 3D animation / anime style — great AI Cinema reference!
+        aiScore += 22;
+        visualTag = 'cgi_anime_ai';
+        aiReasons.unshift(
+          `🎭 Hoạt hình 3D / CGI / Phim AI (${cgiAnimeHits.slice(0, 2).join(', ')}) — nhân vật đồ họa, KHÔNG phải người thật quay`
+        );
+      }
+    } else if (vis.visualClass === 'human_talking_head') {
+      isHumanCamera = true;
+      visualTag = 'real_human';
       aiScore -= 38;
       visualCap = 36;
       aiReasons.unshift(
         `👁️ CV phát hiện mặt người thật cận cảnh (Talking-Head: ${vis.faceCount} mặt, ${vis.maxFaceAreaPct}% khung hình, độ tin cậy ${Math.round(vis.maxFaceConf * 100)}%)`
       );
     } else if (vis.visualClass === 'human_on_camera') {
+      isHumanCamera = true;
+      visualTag = 'real_human';
       aiScore -= 24;
       visualCap = 48;
       aiReasons.unshift(
         `👁️ CV phát hiện người thật trên khung hình (${vis.faceCount} mặt, ${vis.maxFaceAreaPct}% khung hình)`
       );
     } else if (vis.visualClass === 'faceless_2d_graphic') {
+      visualTag = 'faceless_2d';
       aiScore += 28;
       aiReasons.unshift(
         `👁️ CV xác nhận không mặt người · phong cách Hoạt hình 2D / Đồ họa phẳng (flat ${vis.flatRatioPct}%)`
       );
     } else if (vis.visualClass === 'faceless_visual') {
-      aiScore += 14;
-      aiReasons.unshift('👁️ CV xác nhận không có mặt người cận cảnh (Faceless / 3D / Cảnh quay)');
+      visualTag = isCgiOrAnime ? (isCopyrightIp ? 'cgi_anime_ip' : 'cgi_anime_ai') : 'faceless_visual';
+      aiScore += isCopyrightIp ? 4 : 14;
+      aiReasons.unshift(
+        isCopyrightIp
+          ? '🎭 Hoạt hình / Game PV (không có mặt người thật, nhưng thuộc IP thương mại)'
+          : '👁️ CV xác nhận không có mặt người cận cảnh (Faceless / 3D / Cảnh quay)'
+      );
     }
   } else if (!raw.isTopicRadarOnly && highHits.length === 0 && lowHits.length === 0) {
     aiReasons.push('Ước tính sơ bộ từ tiêu đề/thời lượng (0-token) — bấm Bước 1 & 2 để AI xem hình 4×4 kiểm định chính xác');
@@ -265,8 +314,8 @@ export function assessAiAndStudio(
     if (vis?.visualClass === 'faceless_2d_graphic' && (fmt.baseEngine === 'threejs-2d3d' || fmt.baseEngine === 'hyperframes-remotion')) {
       score += 1.25;
     }
-    if (vis?.visualClass === 'faceless_visual' && fmt.baseEngine === 'ai-video') {
-      score += 0.85;
+    if ((vis?.visualClass === 'faceless_visual' || visualTag === 'cgi_anime_ai') && fmt.baseEngine === 'ai-video') {
+      score += 0.95;
     }
 
     if (score > bestMatchScore) {
@@ -275,17 +324,22 @@ export function assessAiAndStudio(
     }
   }
 
-  const isHumanCamera = vis?.visualClass === 'human_talking_head' || vis?.visualClass === 'human_on_camera';
   const studioThreshold = 1.15;
-  const studioReady = !isHumanCamera && aiFeasibility >= 45 && bestFormat !== null && bestMatchScore >= studioThreshold;
-  const hasVerifiedOrPositiveSignal = Boolean(cachedDna) || raw.isTopicRadarOnly || highHits.length > 0 || vis?.visualClass === 'faceless_2d_graphic';
-  const isNewFormatCandidate = !isHumanCamera && aiFeasibility >= 68 && hasVerifiedOrPositiveSignal && !studioReady;
+  const studioReady = !isHumanCamera && !isCopyrightIp && aiFeasibility >= 45 && bestFormat !== null && bestMatchScore >= studioThreshold;
+  const hasVerifiedOrPositiveSignal =
+    Boolean(cachedDna) ||
+    raw.isTopicRadarOnly ||
+    highHits.length > 0 ||
+    vis?.visualClass === 'faceless_2d_graphic' ||
+    visualTag === 'cgi_anime_ai';
+  const isNewFormatCandidate = !isHumanCamera && !isCopyrightIp && aiFeasibility >= 68 && hasVerifiedOrPositiveSignal && !studioReady;
 
   if (studioReady && bestFormat) {
     return {
       aiFeasibility,
       aiVerdict,
       aiReasons: aiReasons.length ? aiReasons : ['Có thể tái tạo kịch bản gốc và dựng mới bằng công cụ Studio hiện tại'],
+      visualTag,
       studioReady: true,
       matchedFormatId: bestFormat.id,
       matchedFormatName: bestFormat.name,
@@ -308,6 +362,7 @@ export function assessAiAndStudio(
         : aiFeasibility >= 45
           ? ['AI có thể tái tạo bằng phong cách mới']
           : ['Khó tái tạo giữ nguyên sức hút bằng AI thuần'],
+    visualTag,
     studioReady: false,
     matchedFormatId: null,
     matchedFormatName: null,

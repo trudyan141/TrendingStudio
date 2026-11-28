@@ -81,6 +81,7 @@ export interface AiAssessment {
   aiFeasibility: number;
   aiVerdict: 'high' | 'medium' | 'low';
   aiReasons: string[];
+  visualTag?: 'real_human' | 'cgi_anime_ip' | 'cgi_anime_ai' | 'faceless_2d' | 'faceless_visual';
   studioReady: boolean;
   matchedFormatId: string | null;
   matchedFormatName: string | null;
