@@ -2293,11 +2293,21 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     const settingsDlg = $('#trend-settings-dialog');
     $('#trend-settings-btn')?.addEventListener('click', () => openSettingsDialog());
     $('#settings-cancel-btn')?.addEventListener('click', () => settingsDlg.close());
+    const modelSel = $('#set-gemini-model');
+    const modelCustom = $('#set-gemini-model-custom');
+    modelSel?.addEventListener('change', () => {
+      if (modelCustom) modelCustom.hidden = modelSel.value !== '__custom__';
+    });
+
     $('#settings-save-btn')?.addEventListener('click', () => {
       withButtonLoading($('#settings-save-btn'), 'Đang lưu…', async () => {
+        const pickedModel =
+          modelSel?.value === '__custom__'
+            ? (modelCustom?.value.trim() || 'gemini-3.5-flash-lite')
+            : (modelSel?.value || 'gemini-3.5-flash-lite');
         await postJson('/api/trends/settings', {
           geminiApiKey: $('#set-gemini-key').value.trim(),
-          geminiVisionModel: $('#set-gemini-model').value.trim() || 'gemini-3.5-flash-lite',
+          geminiVisionModel: pickedModel,
           youtubeApiKey: $('#set-yt-key').value.trim(),
           redditClientId: $('#set-rd-id').value.trim(),
           redditClientSecret: $('#set-rd-secret').value.trim(),
@@ -2320,7 +2330,15 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       const res = await fetch('/api/trends/providers').then((r) => r.json());
       if (res.ok && res.settings) {
         $('#set-gemini-key').value = res.settings.geminiApiKey || '';
-        $('#set-gemini-model').value = res.settings.geminiVisionModel || 'gemini-3.5-flash-lite';
+        const savedModel = res.settings.geminiVisionModel || 'gemini-3.5-flash-lite';
+        const sel = $('#set-gemini-model');
+        const custom = $('#set-gemini-model-custom');
+        const hasOpt = sel && [...sel.options].some((o) => o.value === savedModel && o.value !== '__custom__');
+        if (sel) sel.value = hasOpt ? savedModel : '__custom__';
+        if (custom) {
+          custom.value = hasOpt ? '' : savedModel;
+          custom.hidden = hasOpt;
+        }
         $('#set-yt-key').value = res.settings.youtubeApiKey || '';
         $('#set-rd-id').value = res.settings.redditClientId || '';
         $('#set-rd-secret').value = res.settings.redditClientSecret || '';

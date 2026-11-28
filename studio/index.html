@@ -605,19 +605,28 @@
     <h1 id="trend-settings-title" data-i18n="dlgSettingsTitle">Cài đặt Nguồn Trend Radar</h1>
     <p class="hint">Tất cả 14 nguồn đã chạy mặc định 0-Key + Local CLIP ONNX (0 token). Điền <strong>Gemini API Key</strong> miễn phí bên dưới nếu bạn muốn dùng nút <em>Duyệt chuẩn 16 clip</em> gọi thẳng Gemini Flash API (~1.5K token/16 clip, không qua Agent).</p>
     <div class="form-grid">
-      <label for="set-gemini-key" class="wide">Gemini API Key (cho nút Duyệt chuẩn 16 clip · <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Lấy API Key miễn phí tại Google AI Studio ↗</a>)
+      <label for="set-gemini-key" class="wide">
+        <span class="label-head">
+          <span>Gemini API Key (cho nút Duyệt chuẩn 16 clip)</span>
+          <a class="label-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Lấy API Key miễn phí tại Google AI Studio ↗</a>
+        </span>
         <input id="set-gemini-key" type="password" placeholder="AIzaSy... (dán key từ Google AI Studio)">
       </label>
-      <label for="set-gemini-model" class="wide">Model Gemini Vision (<a href="https://aistudio.google.com/docs/models" target="_blank" rel="noopener noreferrer">Xem danh sách model mới nhất ↗</a>)
-        <input id="set-gemini-model" type="text" list="gemini-models-list" value="gemini-3.5-flash-lite" placeholder="gemini-3.5-flash-lite">
-        <datalist id="gemini-models-list">
-          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Khuyên dùng · Ổn định &amp; siêu rẻ)</option>
-          <option value="gemini-3.8-flash">gemini-3.8-flash (Mới nhất · Rất thông minh)</option>
-          <option value="gemini-3.6-flash">gemini-3.6-flash (Tốc độ cao)</option>
-          <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Độ trễ siêu thấp)</option>
-          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Ổn định)</option>
-          <option value="gemini-2.5-flash">gemini-2.5-flash (Ổn định)</option>
-        </datalist>
+      <label for="set-gemini-model" class="wide">
+        <span class="label-head">
+          <span>Model Gemini Vision</span>
+          <a class="label-link" href="https://aistudio.google.com/docs/models" target="_blank" rel="noopener noreferrer">Xem danh sách model mới nhất ↗</a>
+        </span>
+        <select id="set-gemini-model">
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite — Khuyên dùng · Ổn định &amp; siêu rẻ</option>
+          <option value="gemini-3.8-flash">gemini-3.8-flash — Mới nhất · Hiểu ngữ cảnh sâu</option>
+          <option value="gemini-3.6-flash">gemini-3.6-flash — Tốc độ cao</option>
+          <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite — Độ trễ siêu thấp</option>
+          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite — Bản ổn định cũ</option>
+          <option value="gemini-2.5-flash">gemini-2.5-flash — Bản ổn định cũ</option>
+          <option value="__custom__">Tuỳ chỉnh (tự nhập mã model khác)…</option>
+        </select>
+        <input id="set-gemini-model-custom" type="text" placeholder="Nhập mã model (VD: gemini-3.5-flash-lite)" hidden>
       </label>
       <label for="set-yt-key" class="wide">YouTube Data API v3 Key (tùy chọn — miễn phí 10.000 quota/ngày)
         <input id="set-yt-key" type="text" placeholder="Để trống vẫn dùng Innertube 0-Key bình thường">

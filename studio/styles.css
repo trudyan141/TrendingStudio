@@ -68,10 +68,14 @@ select:focus-visible, input:focus-visible, textarea:focus-visible, .ep-item butt
 .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
 
-input[type="text"], input[type="number"], select, textarea {
+input[type="text"], input[type="password"], input[type="url"], input[type="number"], select, textarea {
   width: 100%; background: var(--control); color: var(--text); border: 1px solid var(--hairline);
   border-radius: var(--radius); padding: 9px 12px; font: inherit;
 }
+.form-grid > label { display: grid; gap: 6px; font-weight: 600; font-size: 13.5px; align-content: start; }
+.label-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.label-link { color: #7dd3fc; font-size: 12px; font-weight: 500; text-decoration: none; }
+.label-link:hover { text-decoration: underline; color: #bae6fd; }
 input[type="number"] { max-inline-size: 180px; font-variant-numeric: tabular-nums; }
 .field-block { display: grid; gap: 6px; }
 .field-block > label { margin: 0; }
