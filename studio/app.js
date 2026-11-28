@@ -12,7 +12,6 @@ import {
   setUiLang,
   t,
 } from '/i18n.js';
-import { initTrendsTab } from '/trends.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -1710,35 +1709,40 @@ async function boot() {
   setEngine('threejs-2d3d');
   state.selectedEpisode = state.overview.episodes[0]?.id ?? null;
 
-  state.trends = initTrendsTab({
-    toast,
-    openImage,
-    onFormatsUpdated: async () => {
-      await loadOverview();
-      renderFormatCards();
-    },
-    onPinnedSession: (cid) => state.telemetry?.pinSession(cid),
-    onSwitchTab: (tabSel) => selectTab($(tabSel)),
-    onUseDnaForEpisode: ({ item, dna, topic, engine, durationSec, customFormatId }) => {
-      state.activeViralDna = dna || { id: item.id, sourceTitle: item.title, sourcePlatform: item.platform };
-      state.selectedFormatId = customFormatId || engine;
-      $('#f-engine').value = engine;
-      onEngineFieldChange();
-      suggestId();
-      if (topic) $('#f-topic').value = topic;
-      if (durationSec) {
-        const clamped = Math.min(300, Math.max(15, Math.round(durationSec)));
-        state.targetDurationSec = clamped;
-        $('#f-duration').value = String(clamped);
-      }
-      renderFormatCards();
-      renderDnaBanner();
-      updateFormDurationEstimate();
-      updatePrompt();
-      selectTab($('#tab-create'));
-      toast('Đã chuyển DNA & chủ đề mới sang Tab Tạo tập mới!');
-    },
-  });
+  try {
+    const { initTrendsTab } = await import('/trends.js');
+    state.trends = initTrendsTab({
+      toast,
+      openImage,
+      onFormatsUpdated: async () => {
+        await loadOverview();
+        renderFormatCards();
+      },
+      onPinnedSession: (cid) => state.telemetry?.pinSession(cid),
+      onSwitchTab: (tabSel) => selectTab($(tabSel)),
+      onUseDnaForEpisode: ({ item, dna, topic, engine, durationSec, customFormatId }) => {
+        state.activeViralDna = dna || { id: item.id, sourceTitle: item.title, sourcePlatform: item.platform };
+        state.selectedFormatId = customFormatId || engine;
+        $('#f-engine').value = engine;
+        onEngineFieldChange();
+        suggestId();
+        if (topic) $('#f-topic').value = topic;
+        if (durationSec) {
+          const clamped = Math.min(300, Math.max(15, Math.round(durationSec)));
+          state.targetDurationSec = clamped;
+          $('#f-duration').value = String(clamped);
+        }
+        renderFormatCards();
+        renderDnaBanner();
+        updateFormDurationEstimate();
+        updatePrompt();
+        selectTab($('#tab-create'));
+        toast('Đã chuyển DNA & chủ đề mới sang Tab Tạo tập mới!');
+      },
+    });
+  } catch (err) {
+    toast(`Không tải được Trend Radar (/trends.js) — hãy khởi động lại npm run studio: ${err.message}`, 'error');
+  }
 }
 
 boot().catch((err) => toast(`Không tải được dữ liệu: ${err.message}`, 'error'));
