@@ -1,4 +1,4 @@
-import { getUiLang, onUiLangChange } from '/i18n.js';
+import { getUiLang, onUiLangChange, getTrendMetricGuides } from '/i18n.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -34,6 +34,338 @@ function platformLabel(id) {
     other: 'Web',
   };
   return map[id] || id;
+}
+
+const PLATFORM_BASELINES = {
+  youtube: '25K',
+  tiktok: '40K',
+  bilibili: '45K',
+  douyin: '50K',
+  reddit: '5K',
+  google_trends: '200',
+  weibo: '60K',
+  zhihu: '20K',
+  instagram: '35K',
+  facebook: '35K',
+  x: '25K',
+  other: '25K',
+};
+
+const ownedExpandedTriggers = new WeakSet();
+let tooltipRuntimeBooted = false;
+let tooltipFallbackInterestReady = false;
+
+function getAccessibleNameText(el) {
+  const labelledBy = el.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const joined = labelledBy
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (joined) return joined;
+  }
+  const ariaLabel = el.getAttribute('aria-label');
+  if (ariaLabel && ariaLabel.trim()) return ariaLabel.replace(/\s+/g, ' ').trim();
+  const text = [...el.childNodes]
+    .map((n) => (n.nodeType === Node.ELEMENT_NODE && n.tagName === 'IMG' ? n.getAttribute('alt') || '' : n.textContent || ''))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text) return text;
+  return (el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+}
+
+function wireHintPopovers(root = document) {
+  const triggers = root.querySelectorAll('[interestfor]');
+  for (const trigger of triggers) {
+    const hintId = trigger.getAttribute('interestfor');
+    if (!hintId) continue;
+    const hint = document.getElementById(hintId);
+    if (!hint) continue;
+    const isHint = hint.getAttribute('popover') === 'hint' || hint.dataset.hintPopover === 'true';
+    if (!isHint) continue;
+
+    const hintText = (hint.textContent || '').replace(/\s+/g, ' ').trim();
+    const triggerName = getAccessibleNameText(trigger);
+    if (hintText && triggerName && hintText === triggerName) continue;
+
+    if (!hint.hasAttribute('role')) hint.setAttribute('role', 'tooltip');
+
+    if (!triggerName) {
+      if (!trigger.hasAttribute('aria-labelledby')) trigger.setAttribute('aria-labelledby', hintId);
+      continue;
+    }
+
+    const opensOnActivate =
+      trigger.getAttribute('popovertarget') === hintId || trigger.getAttribute('commandfor') === hintId;
+    if (opensOnActivate) {
+      if (!trigger.hasAttribute('aria-expanded')) {
+        trigger.setAttribute('aria-expanded', String(hint.matches(':popover-open')));
+        ownedExpandedTriggers.add(trigger);
+      }
+    } else if (!trigger.hasAttribute('aria-describedby')) {
+      trigger.setAttribute('aria-describedby', hintId);
+    }
+  }
+}
+
+function placeTooltipFallback(hint, trigger) {
+  if (!hint || !trigger) return;
+  if (typeof CSS !== 'undefined' && CSS.supports?.('position-area: block-start')) return;
+
+  const rect = trigger.getBoundingClientRect();
+  hint.classList.add('is-js-placed');
+  hint.style.left = '0px';
+  hint.style.top = '0px';
+  const tipRect = hint.getBoundingClientRect();
+  const pad = 10;
+  let top = rect.top - tipRect.height - 6;
+  let flipBottom = false;
+  if (top < pad) {
+    top = rect.bottom + 6;
+    flipBottom = true;
+  }
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(pad, Math.min(window.innerWidth - tipRect.width - pad, left));
+  hint.style.left = `${Math.round(left)}px`;
+  hint.style.top = `${Math.round(top)}px`;
+  if (flipBottom) hint.dataset.flip = 'bottom';
+  else delete hint.dataset.flip;
+}
+
+function attachLocalInterestFallback() {
+  if (tooltipFallbackInterestReady) return;
+  tooltipFallbackInterestReady = true;
+
+  let activeTrigger = null;
+  let activeHint = null;
+  let openTimer = null;
+  let closeTimer = null;
+
+  const clearTimers = () => {
+    clearTimeout(openTimer);
+    clearTimeout(closeTimer);
+  };
+
+  const closeActive = () => {
+    clearTimers();
+    if (activeTrigger) activeTrigger.classList.remove('interest-source');
+    if (activeHint) {
+      activeHint.classList.remove('interest-target');
+      try {
+        if (activeHint.matches(':popover-open')) activeHint.hidePopover();
+      } catch {}
+    }
+    activeTrigger = null;
+    activeHint = null;
+  };
+
+  const scheduleClose = () => {
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(closeActive, 140);
+  };
+
+  const showFor = (trigger) => {
+    const id = trigger.getAttribute('interestfor');
+    const hint = id ? document.getElementById(id) : null;
+    if (!hint) return;
+    if (activeHint && activeHint !== hint) {
+      try {
+        if (activeHint.matches(':popover-open')) activeHint.hidePopover();
+      } catch {}
+      activeTrigger?.classList.remove('interest-source');
+      activeHint.classList.remove('interest-target');
+    }
+    activeTrigger = trigger;
+    activeHint = hint;
+    hint._tipTrigger = trigger;
+    trigger.classList.add('interest-source');
+    hint.classList.add('interest-target');
+    try {
+      if (!hint.matches(':popover-open')) hint.showPopover({ source: trigger });
+    } catch {
+      try {
+        if (!hint.matches(':popover-open')) hint.showPopover();
+      } catch {}
+    }
+  };
+
+  document.addEventListener('pointerover', (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+    const tip = target.closest('.metric-tip');
+    if (tip && tip === activeHint) {
+      clearTimeout(closeTimer);
+      return;
+    }
+    const trigger = target.closest('[interestfor]');
+    if (!trigger) return;
+    clearTimers();
+    const delay = activeHint ? 0 : 160;
+    openTimer = setTimeout(() => showFor(trigger), delay);
+  });
+
+  document.addEventListener('pointerout', (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+    const related = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+    if (related && (related.closest('[interestfor]') === activeTrigger || related.closest('.metric-tip') === activeHint)) {
+      return;
+    }
+    if (target.closest('[interestfor]') || target.closest('.metric-tip')) {
+      scheduleClose();
+    }
+  });
+
+  document.addEventListener('focusin', (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    const trigger = target?.closest?.('[interestfor]');
+    if (!trigger) return;
+    clearTimers();
+    showFor(trigger);
+  });
+
+  document.addEventListener('focusout', (e) => {
+    const related = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+    if (related && (related.closest('[interestfor]') === activeTrigger || related.closest('.metric-tip') === activeHint)) {
+      return;
+    }
+    if (e.target instanceof Element && e.target.closest('[interestfor]')) {
+      scheduleClose();
+    }
+  });
+}
+
+async function bootTooltipSystem() {
+  if (tooltipRuntimeBooted) return;
+  tooltipRuntimeBooted = true;
+
+  // Fallback for Safari/browsers where popover="hint" degrades to "manual"
+  if (Object.hasOwn(HTMLElement.prototype, 'popover')) {
+    const probe = document.createElement('div');
+    probe.popover = 'hint';
+    if (probe.popover !== 'hint') {
+      document.addEventListener(
+        'beforetoggle',
+        (ev) => {
+          const target = ev.target;
+          if (!(target instanceof HTMLElement)) return;
+          const isToggletip =
+            target.getAttribute('popover') === 'hint' &&
+            Boolean(document.querySelector(`[popovertarget="${CSS.escape(target.id)}"]`));
+          if (ev.newState === 'open' && isToggletip) {
+            target.dataset.hintPopover = 'true';
+            target.popover = 'auto';
+          }
+        },
+        true
+      );
+    }
+  }
+
+  // Sync aria-expanded from popover toggle state + position fallback for browsers without anchor positioning
+  document.addEventListener(
+    'toggle',
+    (ev) => {
+      const target = ev.target;
+      if (!(target instanceof HTMLElement) || !target.id) return;
+      const isOpen = ev.newState === 'open';
+      const triggers = document.querySelectorAll(`[interestfor="${CSS.escape(target.id)}"]`);
+      let fallbackTrigger = target._tipTrigger || null;
+      for (const trigger of triggers) {
+        if (!fallbackTrigger) fallbackTrigger = trigger;
+        if (ownedExpandedTriggers.has(trigger)) {
+          trigger.setAttribute('aria-expanded', String(isOpen));
+        }
+      }
+      if (isOpen && target.classList.contains('metric-tip')) {
+        const activeTrigger =
+          document.activeElement?.getAttribute?.('interestfor') === target.id
+            ? document.activeElement
+            : fallbackTrigger;
+        placeTooltipFallback(target, activeTrigger);
+      } else if (!isOpen) {
+        target.classList.remove('is-js-placed');
+        delete target.dataset.flip;
+      }
+    },
+    true
+  );
+
+  // Track click trigger for JS fallback positioning when CSS Anchor Positioning isn't supported
+  document.addEventListener(
+    'click',
+    (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest('[popovertarget]') : null;
+      if (!btn) return;
+      const id = btn.getAttribute('popovertarget');
+      const tip = id ? document.getElementById(id) : null;
+      if (tip) tip._tipTrigger = btn;
+    },
+    true
+  );
+
+  wireHintPopovers(document);
+
+  if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+    try {
+      await import('https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js');
+    } catch {
+      // Offline / CSP fallback: keep going cleanly
+    }
+  }
+
+  if (!('interestForElement' in HTMLButtonElement.prototype)) {
+    try {
+      await import('https://unpkg.com/interestfor@latest');
+    } catch {
+      attachLocalInterestFallback();
+    }
+    if (!('interestForElement' in HTMLButtonElement.prototype)) {
+      attachLocalInterestFallback();
+    }
+  }
+}
+
+function fillMetricTipContent(tipEl, guide, liveLine = '') {
+  const inner = tipEl.querySelector('.metric-tip-inner') || tipEl;
+  inner.replaceChildren();
+  const titleEl = document.createElement('strong');
+  titleEl.className = 'metric-tip-title';
+  titleEl.textContent = guide.title;
+  const pDesc = document.createElement('p');
+  pDesc.textContent = guide.summary;
+  inner.append(titleEl, pDesc);
+  if (liveLine) {
+    const pLive = document.createElement('p');
+    pLive.className = 'metric-tip-live';
+    pLive.textContent = liveLine;
+    inner.append(pLive);
+  }
+}
+
+function createMetricToggletip(tipId, guide, liveLine = '') {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tip-btn';
+  btn.textContent = '?';
+  btn.setAttribute('interestfor', tipId);
+  btn.setAttribute('popovertarget', tipId);
+  btn.setAttribute('popovertargetaction', 'show');
+  btn.setAttribute('aria-label', guide.ariaLabel);
+
+  const tip = document.createElement('div');
+  tip.id = tipId;
+  tip.className = 'metric-tip';
+  tip.setAttribute('popover', 'hint');
+  const inner = document.createElement('div');
+  inner.className = 'metric-tip-inner';
+  tip.append(inner);
+  fillMetricTipContent(tip, guide, liveLine);
+
+  return { btn, tip };
 }
 
 export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForEpisode, onPinnedSession, onSwitchTab }) {
@@ -222,11 +554,24 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     strip.append(metaSpan);
 
     for (const s of st.scanResult.providerStatuses ?? []) {
-      const pill = document.createElement('span');
-      pill.className = `badge${s.ok ? ' ok' : ' bad'}`;
-      pill.textContent = `${platformLabel(s.platform)}: ${s.ok ? s.count : '0'}`;
-      if (s.error) pill.title = s.error;
-      strip.append(pill);
+      if (s.ok) {
+        const pill = document.createElement('span');
+        pill.className = 'badge ok';
+        pill.textContent = `${platformLabel(s.platform)}: ${s.count}`;
+        if (s.source) pill.title = s.source;
+        strip.append(pill);
+      } else {
+        const pillBtn = document.createElement('button');
+        pillBtn.type = 'button';
+        pillBtn.className = 'badge bad badge-btn';
+        pillBtn.textContent = `${platformLabel(s.platform)}: 0 ⚙`;
+        pillBtn.title = s.error || (en ? 'Click for details & source settings' : 'Bấm để xem lý do & mở Cài đặt nguồn');
+        pillBtn.addEventListener('click', () => {
+          toast(`${platformLabel(s.platform)}: ${s.error || '0 kết quả'}`, 'error');
+          openSettingsDialog();
+        });
+        strip.append(pillBtn);
+      }
     }
   }
 
@@ -478,25 +823,80 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     srcLink.textContent = `${platformLabel(item.platform)} · ${item.author} ↗`;
     head.append(h2, srcLink);
 
-    // Metrics Grid
+    // Metrics Grid (with accessible toggletips)
+    const guides = getTrendMetricGuides();
     const metrics = document.createElement('div');
     metrics.className = 'insp-metrics';
+    const baselineTxt = item.channelMedianViews
+      ? fmtCompact(item.channelMedianViews)
+      : (PLATFORM_BASELINES[item.platform] ?? '25K');
+    const hotBadgeTxt =
+      item.metrics.hotBadge === 'outlier'
+        ? (en ? '⭐ Super Outlier (≥ 4x)' : '⭐ Siêu Outlier (≥ 4x)')
+        : item.metrics.hotBadge === 'exploding'
+          ? (en ? '🔥 Exploding' : '🔥 Đang bùng nổ')
+          : item.metrics.hotBadge === 'rising'
+            ? (en ? '📈 Rising' : '📈 Đang lên')
+            : (en ? '• Steady' : '• Ổn định');
+
     const mRows = [
-      ['Views', fmtCompact(item.metrics.views)],
-      ['VPH', `${fmtCompact(item.metrics.vph)}/h`],
-      ['Outlier', `${item.metrics.outlierScore}x`],
-      ['Engage', `${item.metrics.engagementRate}%`],
-      ['Hot', `${item.metrics.hotScore}/100`],
-      ['AI Fit', `${item.aiAssessment.aiFeasibility}%`],
+      [
+        'views',
+        'Views',
+        fmtCompact(item.metrics.views),
+        en
+          ? `This video: ${Number(item.metrics.views || 0).toLocaleString()} views · ${fmtAge(item.ageHours)} old`
+          : `Video này: ${Number(item.metrics.views || 0).toLocaleString()} views · đăng cách đây ${fmtAge(item.ageHours)}`,
+      ],
+      [
+        'vph',
+        'VPH',
+        `${fmtCompact(item.metrics.vph)}/h`,
+        en
+          ? `This video: ~${Number(item.metrics.vph || 0).toLocaleString()} views/hour over ${fmtAge(item.ageHours)}`
+          : `Video này: ~${Number(item.metrics.vph || 0).toLocaleString()} views/giờ trong ${fmtAge(item.ageHours)}`,
+      ],
+      [
+        'outlier',
+        'Outlier',
+        `${item.metrics.outlierScore}x`,
+        en
+          ? `Compared to baseline ${baselineTxt} (${platformLabel(item.platform)})`
+          : `Đang so với mốc chuẩn ${baselineTxt} (${platformLabel(item.platform)})`,
+      ],
+      [
+        'engage',
+        'Engage',
+        `${item.metrics.engagementRate}%`,
+        en
+          ? `${fmtCompact(item.metrics.likes)} likes · ${fmtCompact(item.metrics.comments)} comments · ${fmtCompact(item.metrics.shares)} shares`
+          : `${fmtCompact(item.metrics.likes)} like · ${fmtCompact(item.metrics.comments)} bình luận · ${fmtCompact(item.metrics.shares)} chia sẻ`,
+      ],
+      [
+        'hot',
+        'Hot',
+        `${item.metrics.hotScore}/100`,
+        en ? `Status: ${hotBadgeTxt}` : `Trạng thái: ${hotBadgeTxt}`,
+      ],
+      [
+        'aiFit',
+        'AI Fit',
+        `${item.aiAssessment.aiFeasibility}%`,
+        item.aiAssessment.aiReasons?.[0] || '',
+      ],
     ];
-    for (const [k, v] of mRows) {
+    for (const [key, label, val, liveNote] of mRows) {
       const box = document.createElement('div');
       box.className = 'insp-stat';
+      const headRow = document.createElement('div');
+      headRow.className = 'insp-stat-head';
       const sk = document.createElement('span');
-      sk.textContent = k;
+      sk.textContent = label;
+      const { btn, tip } = createMetricToggletip(`insp-tip-${key}`, guides[key], liveNote);
+      headRow.append(sk, btn, tip);
       const sv = document.createElement('strong');
-      sv.textContent = v;
-      box.append(sk, sv);
+      sv.textContent = val;
+      box.append(headRow, sv);
       metrics.append(box);
     }
 
@@ -504,11 +904,26 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     const auditBox = document.createElement('div');
     auditBox.className = 'insp-card';
     const pStudio = document.createElement('p');
-    pStudio.innerHTML = `<strong>${en ? 'Studio Readiness:' : 'Đánh giá Studio:'}</strong> <span></span>`;
-    pStudio.querySelector('span').textContent = item.aiAssessment.suggestedFormatNote;
+    const studioLblWrap = document.createElement('span');
+    studioLblWrap.className = 'insp-label-row';
+    const studioStrong = document.createElement('strong');
+    studioStrong.textContent = en ? 'Studio Readiness:' : 'Đánh giá Studio:';
+    const studioTip = createMetricToggletip('insp-tip-studio', guides.studio);
+    studioLblWrap.append(studioStrong, studioTip.btn, studioTip.tip);
+    const studioVal = document.createElement('span');
+    studioVal.textContent = ` ${item.aiAssessment.suggestedFormatNote}`;
+    pStudio.append(studioLblWrap, studioVal);
+
     const pMoney = document.createElement('p');
-    pMoney.innerHTML = `<strong>${en ? 'Monetization:' : 'Bật kiếm tiền:'}</strong> <span></span>`;
-    pMoney.querySelector('span').textContent = `${en ? item.monetization.labelEn : item.monetization.label} — ${item.monetization.reasons[0] || ''}`;
+    const moneyLblWrap = document.createElement('span');
+    moneyLblWrap.className = 'insp-label-row';
+    const moneyStrong = document.createElement('strong');
+    moneyStrong.textContent = en ? 'Monetization:' : 'Bật kiếm tiền:';
+    const moneyTip = createMetricToggletip('insp-tip-monetization', guides.monetization);
+    moneyLblWrap.append(moneyStrong, moneyTip.btn, moneyTip.tip);
+    const moneyVal = document.createElement('span');
+    moneyVal.textContent = ` ${en ? item.monetization.labelEn : item.monetization.label} — ${item.monetization.reasons[0] || ''}`;
+    pMoney.append(moneyLblWrap, moneyVal);
     auditBox.append(pStudio, pMoney);
 
     // Step 1: 0-Token Inspection
@@ -723,6 +1138,27 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     step3.append(s3Title, customTopic, btnRow);
 
     body.append(head, metrics, auditBox, step1, step2, step3);
+    wireHintPopovers(body);
+  }
+
+  function renderTableHeaderTooltips() {
+    const guides = getTrendMetricGuides();
+    const map = [
+      ['th-tip-views', guides.views],
+      ['th-tip-vph', guides.vph],
+      ['th-tip-outlier', guides.outlier],
+      ['th-tip-hot', guides.hot],
+      ['th-tip-aiFit', guides.aiFit],
+      ['th-tip-monetization', guides.monetization],
+    ];
+    for (const [id, guide] of map) {
+      const tip = document.getElementById(id);
+      if (tip) fillMetricTipContent(tip, guide);
+    }
+    const moneyBtn = $('#th-money-tip-btn');
+    if (moneyBtn) moneyBtn.setAttribute('aria-label', guides.monetization.ariaLabel);
+    const table = $('#trend-table');
+    if (table) wireHintPopovers(table);
   }
 
   function wireControls() {
@@ -784,21 +1220,15 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
 
     // Settings dialog
     const settingsDlg = $('#trend-settings-dialog');
-    $('#trend-settings-btn')?.addEventListener('click', async () => {
-      const res = await fetch('/api/trends/providers').then((r) => r.json());
-      if (res.ok && res.settings) {
-        $('#set-yt-key').value = res.settings.youtubeApiKey || '';
-        $('#set-dy-url').value = res.settings.douyinApiBaseUrl || '';
-        $('#set-region').value = res.settings.defaultRegion || 'VN';
-        $('#set-autoscan').value = String(res.settings.autoScanMinutes ?? 0);
-      }
-      settingsDlg.showModal();
-    });
+    $('#trend-settings-btn')?.addEventListener('click', () => openSettingsDialog());
     $('#settings-cancel-btn')?.addEventListener('click', () => settingsDlg.close());
     $('#settings-save-btn')?.addEventListener('click', async () => {
       await postJson('/api/trends/settings', {
         youtubeApiKey: $('#set-yt-key').value.trim(),
+        redditClientId: $('#set-rd-id').value.trim(),
+        redditClientSecret: $('#set-rd-secret').value.trim(),
         douyinApiBaseUrl: $('#set-dy-url').value.trim(),
+        apifyToken: $('#set-apify-token').value.trim(),
         defaultRegion: $('#set-region').value,
         autoScanMinutes: Number($('#set-autoscan').value) || 0,
       });
@@ -808,8 +1238,30 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     $('#fmt-cancel-btn')?.addEventListener('click', () => $('#format-save-dialog').close());
   }
 
+  async function openSettingsDialog() {
+    const settingsDlg = $('#trend-settings-dialog');
+    if (!settingsDlg) return;
+    try {
+      const res = await fetch('/api/trends/providers').then((r) => r.json());
+      if (res.ok && res.settings) {
+        $('#set-yt-key').value = res.settings.youtubeApiKey || '';
+        $('#set-rd-id').value = res.settings.redditClientId || '';
+        $('#set-rd-secret').value = res.settings.redditClientSecret || '';
+        $('#set-dy-url').value = res.settings.douyinApiBaseUrl || '';
+        $('#set-apify-token').value = res.settings.apifyToken || '';
+        $('#set-region').value = res.settings.defaultRegion || 'VN';
+        $('#set-autoscan').value = String(res.settings.autoScanMinutes ?? 0);
+      }
+    } catch {
+      // keep existing field values
+    }
+    settingsDlg.showModal();
+  }
+
   async function bootTrends() {
     wireControls();
+    renderTableHeaderTooltips();
+    bootTooltipSystem().catch(() => {});
     const provRes = await fetch('/api/trends/providers').then((r) => r.json());
     if (provRes.ok) {
       st.providers = provRes.providers ?? [];
@@ -819,6 +1271,7 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
   }
 
   onUiLangChange(() => {
+    renderTableHeaderTooltips();
     renderPlatformChips();
     renderStatusStrip();
     renderTable();

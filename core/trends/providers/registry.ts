@@ -41,7 +41,7 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     requiresDockerOrCookie: false,
     supportsSearch: false,
     regions: ['VN', 'US'],
-    note: 'Creative Center (Playwright) + Dán link yt-dlp',
+    note: 'TikWM Feed 0-Key + Docker/Apify tùy chọn + Dán link yt-dlp',
   },
   {
     id: 'douyin',
@@ -66,7 +66,7 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     requiresDockerOrCookie: false,
     supportsSearch: true,
     regions: ['GLOBAL', 'US'],
-    note: 'r/Damnthatsinteresting, TIL, ELI5, Video feeds',
+    note: 'Arctic Shift 0-Key + Reddit OAuth miễn phí tùy chọn',
   },
   {
     id: 'google_trends',
@@ -102,7 +102,7 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     requiresDockerOrCookie: false,
     supportsSearch: false,
     regions: ['CN'],
-    note: 'Câu hỏi thảo luận nóng — nguồn kịch bản giải thích cực mạnh',
+    note: 'Zhihu Hot List API 0-Key — nguồn kịch bản giải thích cực mạnh',
   },
   {
     id: 'instagram',
@@ -163,14 +163,24 @@ export async function runProviderScan(
       case 'bilibili':
         return scanBilibiliTrends({ limit });
       case 'tiktok':
-        return scanTikTokTrends({ region: opts.region, limit });
+        return scanTikTokTrends({
+          region: opts.region,
+          limit,
+          douyinApiBaseUrl: opts.settings?.douyinApiBaseUrl || process.env.DOUYIN_API_BASE_URL,
+          apifyToken: opts.settings?.apifyToken || process.env.APIFY_TOKEN,
+        });
       case 'douyin':
         return scanDouyinTrends({
           limit,
           douyinApiBaseUrl: opts.settings?.douyinApiBaseUrl || process.env.DOUYIN_API_BASE_URL,
         });
       case 'reddit':
-        return scanRedditTrends({ query: opts.query, limit });
+        return scanRedditTrends({
+          query: opts.query,
+          limit,
+          redditClientId: opts.settings?.redditClientId || process.env.REDDIT_CLIENT_ID,
+          redditClientSecret: opts.settings?.redditClientSecret || process.env.REDDIT_CLIENT_SECRET,
+        });
       case 'google_trends':
         return scanGoogleTrends({ region: opts.region, limit });
       case 'weibo':

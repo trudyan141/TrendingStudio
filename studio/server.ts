@@ -883,6 +883,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       envKeys: {
         youtube: Boolean(process.env.YOUTUBE_API_KEY?.trim()),
         douyinDocker: Boolean(process.env.DOUYIN_API_BASE_URL?.trim()),
+        redditOauth: Boolean(process.env.REDDIT_CLIENT_ID?.trim() && process.env.REDDIT_CLIENT_SECRET?.trim()),
+        apify: Boolean(process.env.APIFY_TOKEN?.trim()),
       },
     });
   }
@@ -891,7 +893,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const body = await readBody(req);
     const saved = saveTrendSettings({
       youtubeApiKey: typeof body.youtubeApiKey === 'string' ? body.youtubeApiKey.trim() : undefined,
+      redditClientId: typeof body.redditClientId === 'string' ? body.redditClientId.trim() : undefined,
+      redditClientSecret: typeof body.redditClientSecret === 'string' ? body.redditClientSecret.trim() : undefined,
       douyinApiBaseUrl: typeof body.douyinApiBaseUrl === 'string' ? body.douyinApiBaseUrl.trim() : undefined,
+      apifyToken: typeof body.apifyToken === 'string' ? body.apifyToken.trim() : undefined,
       autoScanMinutes: typeof body.autoScanMinutes === 'number' ? Math.max(0, Math.round(body.autoScanMinutes)) : undefined,
       defaultRegion: typeof body.defaultRegion === 'string' ? body.defaultRegion.trim().toUpperCase() : undefined,
     });

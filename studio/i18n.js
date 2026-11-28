@@ -620,3 +620,92 @@ export function getSamples() {
     takeaway_cta: { template: 'takeaway_cta', kicker: 'TỔNG KẾT', headline: 'Công thức nhân đôi tài sản', formula: '72 ÷ Lãi suất (%) = Số năm nhân đôi', bullets: ['Lãi 6% mất 12 năm', 'Lãi 12% chỉ mất 6 năm', 'Lưu lại để kiểm tra mọi kèo'], cta: 'Theo dõi để xem phần tiếp' },
   };
 }
+
+export function getTrendMetricGuides() {
+  if (currentLang === 'en') {
+    return {
+      views: {
+        title: 'Views (Total Reach)',
+        summary: 'Current total views of the video (or interest score for Reddit / Google Trends). Moderate views paired with high VPH and Outlier often marks an early breakout gem.',
+        ariaLabel: 'More about Views',
+      },
+      vph: {
+        title: 'VPH (Views Per Hour)',
+        summary: 'Total Views ÷ Hours since publish. Measures live momentum right now: ≥ 1K/h is gaining traction fast, ≥ 5K/h is exploding 🔥.',
+        ariaLabel: 'More about VPH',
+      },
+      outlier: {
+        title: 'Outlier (Breakout Multiplier)',
+        summary: 'Views ÷ Channel Median (or platform baseline: YouTube 25K, TikTok 40K, Bilibili 45K, Douyin 50K, Reddit 5K). < 1x is below baseline; ≥ 3x is a breakout hit; ≥ 4x is a super outlier ⭐.',
+        ariaLabel: 'More about Outlier',
+      },
+      engage: {
+        title: 'Engage (Weighted Engagement)',
+        summary: '(Likes + Comments×2 + Shares×3 + Coins×3) ÷ Views × 100%. 5%–10% is strong; > 10% signals high retention or active discussion.',
+        ariaLabel: 'More about Engage',
+      },
+      hot: {
+        title: 'Hot Score (0–100)',
+        summary: 'Composite score: VPH velocity (max 40) + Outlier (30) + Engagement (20) + Freshness (10 if ≤ 24h). ≥ 60 is rising 📈; ≥ 82 is exploding 🔥.',
+        ariaLabel: 'More about Hot Score',
+      },
+      aiFit: {
+        title: 'AI Fit (AI Feasibility %)',
+        summary: 'How well TrendingStudio can recreate this format (10%–97%). High (≥ 70%) for explainers, paradoxes, stories, charts, animation ≤ 90s; low for live vlogs, dance, sports clips, mukbang.',
+        ariaLabel: 'More about AI Fit',
+      },
+      studio: {
+        title: 'Studio Readiness',
+        summary: 'Auto-matches keywords, hashtags, duration, and platform against built-in engines (green) or your custom saved formats (blue). "✨ New Format" means high AI fit with no matching template yet.',
+        ariaLabel: 'More about Studio Readiness',
+      },
+      monetization: {
+        title: 'Monetization Safety (YPP & TikTok)',
+        summary: '🟢 Safe when you write a 100% original story + render fresh visuals + use your own voiceover & CC0 music. 🟡 Remix Deeply for news/drama. 🔴 Risky for copyrighted reuploads or YMYL.',
+        ariaLabel: 'More about Monetization',
+      },
+    };
+  }
+  return {
+    views: {
+      title: 'Views (Tổng lượt xem)',
+      summary: 'Tổng lượt xem hiện tại của video (hoặc điểm quan tâm với Reddit / Google Trends). Video view chưa quá cao nhưng VPH và Outlier mạnh thường là kèo "chớm nổ" rất đáng bám.',
+      ariaLabel: 'Giải thích chỉ số Views',
+    },
+    vph: {
+      title: 'VPH (Lượt xem mỗi giờ)',
+      summary: 'Tổng Views ÷ Số giờ kể từ lúc đăng. Đo tốc độ tăng trưởng thực tế ngay lúc này: ≥ 1K/h là đang lên nhanh, ≥ 5K/h là đang bùng nổ 🔥.',
+      ariaLabel: 'Giải thích chỉ số VPH',
+    },
+    outlier: {
+      title: 'Outlier (Hệ số đột biến)',
+      summary: 'Views ÷ Trung vị kênh (hoặc mốc mặc định theo nền tảng: YouTube 25K, TikTok 40K, Bilibili 45K, Douyin 50K, Reddit 5K). < 1x: dưới chuẩn; ≥ 3x: vượt trội đáng học; ≥ 4x: siêu outlier ⭐.',
+      ariaLabel: 'Giải thích chỉ số Outlier',
+    },
+    engage: {
+      title: 'Engage (Tỷ lệ tương tác)',
+      summary: '(Like + Comment×2 + Share×3 + Coin×3) ÷ Views × 100%. Mức 5%–10% là tương tác rất tốt; > 10% cho thấy nội dung giữ chân hoặc gây tranh luận mạnh.',
+      ariaLabel: 'Giải thích chỉ số Engage',
+    },
+    hot: {
+      title: 'Hot (Điểm độ nóng 0–100)',
+      summary: 'Điểm tổng hợp gồm: tốc độ VPH (tối đa 40đ) + Outlier (30đ) + Tương tác Engage (20đ) + Độ mới đăng (10đ nếu ≤ 24h). ≥ 60: đang lên 📈; ≥ 82: bùng nổ 🔥.',
+      ariaLabel: 'Giải thích chỉ số Hot',
+    },
+    aiFit: {
+      title: 'AI Fit (Độ khả thi làm lại bằng AI)',
+      summary: 'Chấm 10%–97% mức độ hợp để AI dựng lại. Điểm cao (≥ 70%) với chủ đề giải thích, nghịch lý, kể chuyện, số liệu, hoạt hình ≤ 90s; thấp với vlog người thật, nhảy, bóng đá, mukbang.',
+      ariaLabel: 'Giải thích chỉ số AI Fit',
+    },
+    studio: {
+      title: 'Đánh giá Studio',
+      summary: 'Tự đối chiếu tiêu đề, hashtag, thời lượng và nền tảng với các kiểu video sẵn có (xanh lá) hoặc dạng bạn tự lưu (xanh dương). Hiện "✨ Dạng mới" nghĩa là AI làm tốt nhưng Studio chưa có mẫu — có thể nhờ Antigravity code thêm.',
+      ariaLabel: 'Giải thích Đánh giá Studio',
+    },
+    monetization: {
+      title: 'Bật kiếm tiền (YouTube YPP & TikTok)',
+      summary: '🟢 An toàn bật kiếm tiền khi viết câu chuyện mới 100% + dựng hình ảnh mới + giọng đọc riêng + nhạc CC0. 🟡 Cần biến tấu sâu với tin nóng/drama. 🔴 Rủi ro cao với bản quyền hoặc YMYL.',
+      ariaLabel: 'Giải thích mức độ Bật kiếm tiền',
+    },
+  };
+}

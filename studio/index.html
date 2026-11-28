@@ -123,12 +123,33 @@
                   <thead>
                     <tr>
                       <th scope="col" data-type="text" data-sort="title"><span data-i18n="thVideo">Video &amp; Nguồn</span></th>
-                      <th scope="col" data-type="number" data-sort="views"><button type="button" commandfor="trend-table" command="--sort" data-sort-key="views" data-i18n="thViews">Views</button></th>
-                      <th scope="col" data-type="number" data-sort="vph"><button type="button" commandfor="trend-table" command="--sort" data-sort-key="vph">VPH</button></th>
-                      <th scope="col" data-type="number" data-sort="outlierScore"><button type="button" commandfor="trend-table" command="--sort" data-sort-key="outlierScore">Outlier</button></th>
-                      <th scope="col" data-type="number" data-sort="hotScore" aria-sort="descending"><button type="button" commandfor="trend-table" command="--sort" data-sort-key="hotScore">Hot</button></th>
-                      <th scope="col" data-type="number" data-sort="aiFeasibility"><button type="button" commandfor="trend-table" command="--sort" data-sort-key="aiFeasibility" data-i18n="thAiStudio">AI &amp; Studio</button></th>
-                      <th scope="col" data-i18n="thMoney">Kiếm tiền</th>
+                      <th scope="col" data-type="number" data-sort="views">
+                        <button type="button" commandfor="trend-table" command="--sort" data-sort-key="views" interestfor="th-tip-views" data-i18n="thViews">Views</button>
+                        <div id="th-tip-views" popover="hint" class="metric-tip"><div class="metric-tip-inner"></div></div>
+                      </th>
+                      <th scope="col" data-type="number" data-sort="vph">
+                        <button type="button" commandfor="trend-table" command="--sort" data-sort-key="vph" interestfor="th-tip-vph">VPH</button>
+                        <div id="th-tip-vph" popover="hint" class="metric-tip"><div class="metric-tip-inner"></div></div>
+                      </th>
+                      <th scope="col" data-type="number" data-sort="outlierScore">
+                        <button type="button" commandfor="trend-table" command="--sort" data-sort-key="outlierScore" interestfor="th-tip-outlier">Outlier</button>
+                        <div id="th-tip-outlier" popover="hint" class="metric-tip"><div class="metric-tip-inner"></div></div>
+                      </th>
+                      <th scope="col" data-type="number" data-sort="hotScore" aria-sort="descending">
+                        <button type="button" commandfor="trend-table" command="--sort" data-sort-key="hotScore" interestfor="th-tip-hot">Hot</button>
+                        <div id="th-tip-hot" popover="hint" class="metric-tip"><div class="metric-tip-inner"></div></div>
+                      </th>
+                      <th scope="col" data-type="number" data-sort="aiFeasibility">
+                        <button type="button" commandfor="trend-table" command="--sort" data-sort-key="aiFeasibility" interestfor="th-tip-aiFit" data-i18n="thAiStudio">AI &amp; Studio</button>
+                        <div id="th-tip-aiFit" popover="hint" class="metric-tip"><div class="metric-tip-inner"></div></div>
+                      </th>
+                      <th scope="col">
+                        <span class="th-with-tip">
+                          <span data-i18n="thMoney">Kiếm tiền</span>
+                          <button type="button" class="tip-btn" id="th-money-tip-btn" interestfor="th-tip-monetization" popovertarget="th-tip-monetization" popovertargetaction="show" aria-label="Giải thích mức độ Bật kiếm tiền">?</button>
+                          <div id="th-tip-monetization" popover="hint" class="metric-tip"><div class="metric-tip-inner"></div></div>
+                        </span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody id="trend-tbody"></tbody>
@@ -558,12 +579,22 @@
 
   <dialog id="trend-settings-dialog" closedby="any" aria-labelledby="trend-settings-title">
     <h1 id="trend-settings-title" data-i18n="dlgSettingsTitle">Cài đặt Nguồn Trend Radar</h1>
+    <p class="hint">Tất cả 8 nguồn đã chạy mặc định 0-Key. Các ô bên dưới là tuỳ chọn nếu bạn muốn tăng quota hoặc dùng API chính chủ (lưu vào <code>workspace/trends/settings.json</code>, không cần sửa file env).</p>
     <div class="form-grid">
       <label for="set-yt-key" class="wide">YouTube Data API v3 Key (tùy chọn — miễn phí 10.000 quota/ngày)
         <input id="set-yt-key" type="text" placeholder="Để trống vẫn dùng Innertube 0-Key bình thường">
       </label>
-      <label for="set-dy-url" class="wide">Douyin_TikTok_Download_API URL (tùy chọn — Docker local)
+      <label for="set-rd-id">Reddit Client ID (tùy chọn — miễn phí tại reddit.com/prefs/apps)
+        <input id="set-rd-id" type="text" placeholder="Để trống vẫn dùng Arctic Shift 0-Key">
+      </label>
+      <label for="set-rd-secret">Reddit Client Secret (tùy chọn)
+        <input id="set-rd-secret" type="password" placeholder="Secret ứng dụng Reddit (script)">
+      </label>
+      <label for="set-dy-url" class="wide">Douyin / TikTok Docker API URL (tùy chọn — local)
         <input id="set-dy-url" type="text" placeholder="Ví dụ: http://127.0.0.1:8080">
+      </label>
+      <label for="set-apify-token" class="wide">Apify API Token (tùy chọn — fallback TikTok nếu cần)
+        <input id="set-apify-token" type="password" placeholder="apify_api_... (tùy chọn)">
       </label>
       <label for="set-region">Khu vực mặc định
         <select id="set-region">

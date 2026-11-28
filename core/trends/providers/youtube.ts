@@ -2,8 +2,10 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { Innertube } from 'youtubei.js';
+import { Innertube, Log } from 'youtubei.js';
 import type { ProviderStatus, RawTrendItem } from '../types.js';
+
+Log.setLevel(Log.Level.NONE);
 
 const execFileAsync = promisify(execFile);
 const channelMedianCache = new Map<string, number>();
@@ -150,7 +152,7 @@ async function scanViaYtDlp(query: string, limit: number, region: string): Promi
   const { stdout } = await execFileAsync(
     bin,
     ['--flat-playlist', '--dump-json', `ytsearch${Math.min(12, limit)}:${searchQuery}`],
-    { timeout: 12_000, maxBuffer: 4 * 1024 * 1024 }
+    { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 }
   );
   const out: RawTrendItem[] = [];
   for (const line of stdout.split('\n').filter(Boolean)) {
@@ -234,7 +236,7 @@ export async function scanYouTubeTrends(opts: {
       for (const node of search.results) {
         if (collected.length >= limit) break;
         const r = node as unknown as Record<string, unknown>;
-        const id = String(r.video_id ?? r.id ?? '');
+        const id = String(r.video_id ?? r.content_id ?? r.id ?? '');
         if (!id || seen.has(id)) continue;
         seen.add(id);
 
@@ -298,6 +300,7 @@ export async function scanYouTubeTrends(opts: {
         },
       };
     }
+    throw new Error('Innertube returned 0 parsed videos');
   } catch (err) {
     // fallback to yt-dlp search
     try {

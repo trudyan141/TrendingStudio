@@ -2,13 +2,153 @@ import type { ProviderStatus, RawTrendItem } from '../types.js';
 
 const BROWSER_UA = 'TrendingStudio/0.2 (TrendRadar; +https://github.com/trudyan141/TrendingStudio)';
 
+function mapRedditListingPosts(
+  children: Array<{ data?: Record<string, unknown> }>,
+  limit: number
+): RawTrendItem[] {
+  const items: RawTrendItem[] = [];
+  for (const ch of children) {
+    const p = ch.data;
+    if (!p || !p.title || p.stickied) continue;
+    const titleStr = String(p.title);
+    if (titleStr === '[deleted]' || titleStr === '[removed]') continue;
+    const id = String(p.id ?? '');
+    if (!id) continue;
+    const ups = Number(p.ups ?? p.score ?? 0) || 1;
+    const numComments = Number(p.num_comments ?? 0) || 0;
+    const domain = String(p.domain ?? '');
+    const isVideo = Boolean(p.is_video) || domain.includes('youtu') || domain.includes('v.redd.it');
+    const createdUtc = Number(p.created_utc ?? 0);
+    const previewImgs = (p.preview as { images?: Array<{ source?: { url?: string } }> } | undefined)?.images;
+    const thumbRaw = previewImgs?.[0]?.source?.url ?? String(p.thumbnail ?? '');
+    const thumb = thumbRaw.startsWith('http') ? thumbRaw.replace(/&amp;/g, '&') : '';
+    const mediaDur = Number((p.media as { reddit_video?: { duration?: number } } | undefined)?.reddit_video?.duration ?? 45) || 45;
+    const approxViews = Math.max(ups * 42, numComments * 240, 15_000);
+    const destUrl = String(p.url_overridden_by_dest ?? p.url ?? '');
+
+    items.push({
+      id: `rd_${id}`,
+      platform: 'reddit',
+      tier: 'extended',
+      title: titleStr,
+      description: String(p.selftext ?? '').slice(0, 220),
+      url: isVideo && destUrl.includes('youtu') ? destUrl : `https://www.reddit.com${String(p.permalink ?? '')}`,
+      thumbnail: thumb,
+      author: `r/${String(p.subreddit ?? 'reddit')}`,
+      publishedAt: createdUtc ? new Date(createdUtc * 1000).toISOString() : new Date().toISOString(),
+      durationSec: mediaDur,
+      category: String(p.subreddit ?? 'Reddit'),
+      region: 'GLOBAL',
+      hashtags: [String(p.subreddit ?? 'reddit').toLowerCase()],
+      isTopicRadarOnly: !isVideo,
+      views: approxViews,
+      likes: ups,
+      comments: numComments,
+      shares: Math.round(ups * 0.15),
+    });
+  }
+  return items.slice(0, limit);
+}
+
 export async function scanRedditTrends(opts: {
   query?: string;
   limit?: number;
+  redditClientId?: string;
+  redditClientSecret?: string;
 }): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> {
   const start = Date.now();
   const limit = Math.min(20, Math.max(6, opts.limit ?? 12));
   const cleanQ = (opts.query ?? '').replace(/[+!]\S+/g, '').trim();
+
+  // Priority 1: Optional Reddit OAuth client_credentials (100 req/min on oauth.reddit.com)
+  const clientId = opts.redditClientId?.trim();
+  const clientSecret = opts.redditClientSecret?.trim();
+  if (clientId && clientSecret) {
+    try {
+      const authHeader = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
+      const tokResp = await fetch('https://www.reddit.com/api/v1/access_token', {
+        method: 'POST',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': BROWSER_UA,
+        },
+        body: 'grant_type=client_credentials',
+        signal: AbortSignal.timeout(7000),
+      });
+      if (tokResp.ok) {
+        const tokJson = (await tokResp.json()) as { access_token?: string };
+        if (tokJson.access_token) {
+          const oauthUrl = cleanQ
+            ? `https://oauth.reddit.com/search?q=${encodeURIComponent(cleanQ)}&sort=hot&t=week&limit=${limit}`
+            : `https://oauth.reddit.com/r/Damnthatsinteresting+todayilearned+explainlikeimfive+nextfuckinglevel/hot?limit=${limit}`;
+          const oResp = await fetch(oauthUrl, {
+            headers: {
+              Authorization: `Bearer ${tokJson.access_token}`,
+              'User-Agent': BROWSER_UA,
+            },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (oResp.ok) {
+            const oJson = (await oResp.json()) as { data?: { children?: Array<{ data?: Record<string, unknown> }> } };
+            const oauthItems = mapRedditListingPosts(oJson.data?.children ?? [], limit);
+            if (oauthItems.length > 0) {
+              return {
+                items: oauthItems,
+                status: { platform: 'reddit', ok: true, count: oauthItems.length, source: 'Reddit OAuth API', durationMs: Date.now() - start },
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // fall through to 0-key Arctic Shift
+    }
+  }
+
+  // Priority 2: 0-Key Default — Arctic Shift Public API
+  try {
+    const subs = ['Damnthatsinteresting', 'todayilearned'];
+    const qParam = cleanQ ? `&title=${encodeURIComponent(cleanQ)}` : '';
+    const fetched = await Promise.all(
+      subs.map(async (sub) => {
+        const apiUrl = `https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=${encodeURIComponent(sub)}&before=12h&after=5d&limit=25&sort=desc${qParam}`;
+        const r = await fetch(apiUrl, {
+          headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!r.ok) return [];
+        const j = (await r.json()) as { data?: Array<Record<string, unknown>> };
+        return j.data ?? [];
+      })
+    );
+    const byId = new Map<string, Record<string, unknown>>();
+    for (const post of fetched.flat()) {
+      const pid = String(post.id ?? '');
+      const titleStr = String(post.title ?? '');
+      if (!pid || !titleStr || post.stickied || titleStr === '[deleted]' || titleStr === '[removed]') continue;
+      if (!byId.has(pid)) byId.set(pid, post);
+    }
+    const ranked = [...byId.values()].sort((a, b) => {
+      const scoreA = (Number(a.score ?? a.ups ?? 0) || 0) + (Number(a.num_comments ?? 0) || 0) * 3;
+      const scoreB = (Number(b.score ?? b.ups ?? 0) || 0) + (Number(b.num_comments ?? 0) || 0) * 3;
+      return scoreB - scoreA;
+    });
+    const arcticItems = mapRedditListingPosts(
+      ranked.map((p) => ({ data: p })),
+      limit
+    );
+    if (arcticItems.length > 0) {
+      return {
+        items: arcticItems,
+        status: { platform: 'reddit', ok: true, count: arcticItems.length, source: 'Reddit (Arctic Shift 0-Key)', durationMs: Date.now() - start },
+      };
+    }
+  } catch {
+    // fall through to public Reddit JSON/RSS
+  }
+
+  // Priority 3: Public Reddit JSON / RSS fallback
   const jsonUrl = cleanQ
     ? `https://www.reddit.com/search.json?q=${encodeURIComponent(cleanQ)}&sort=hot&t=week&limit=${limit}`
     : `https://www.reddit.com/r/Damnthatsinteresting+todayilearned+explainlikeimfive+nextfuckinglevel/hot.json?limit=${limit}`;
@@ -16,54 +156,17 @@ export async function scanRedditTrends(opts: {
   try {
     const resp = await fetch(jsonUrl, {
       headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(6000),
     });
     if (resp.ok) {
       const json = (await resp.json()) as {
         data?: { children?: Array<{ data?: Record<string, unknown> }> };
       };
-      const items: RawTrendItem[] = [];
-      for (const ch of json.data?.children ?? []) {
-        const p = ch.data;
-        if (!p || !p.title || p.stickied) continue;
-        const id = String(p.id ?? '');
-        const ups = Number(p.ups ?? p.score ?? 0) || 0;
-        const numComments = Number(p.num_comments ?? 0) || 0;
-        const isVideo = Boolean(p.is_video) || String(p.domain ?? '').includes('youtu') || String(p.domain ?? '').includes('v.redd.it');
-        const createdUtc = Number(p.created_utc ?? 0);
-        const previewImgs = (p.preview as { images?: Array<{ source?: { url?: string } }> } | undefined)?.images;
-        const thumbRaw = previewImgs?.[0]?.source?.url ?? String(p.thumbnail ?? '');
-        const thumb = thumbRaw.startsWith('http') ? thumbRaw.replace(/&amp;/g, '&') : '';
-        const mediaDur = Number((p.media as { reddit_video?: { duration?: number } } | undefined)?.reddit_video?.duration ?? 45) || 45;
-        const approxViews = Math.max(ups * 38, numComments * 220, 5_000);
-
-        items.push({
-          id: `rd_${id}`,
-          platform: 'reddit',
-          tier: 'extended',
-          title: String(p.title),
-          description: String(p.selftext ?? '').slice(0, 220),
-          url: isVideo && String(p.url_overridden_by_dest ?? '').includes('youtu')
-            ? String(p.url_overridden_by_dest)
-            : `https://www.reddit.com${String(p.permalink ?? '')}`,
-          thumbnail: thumb,
-          author: `r/${String(p.subreddit ?? 'reddit')}`,
-          publishedAt: createdUtc ? new Date(createdUtc * 1000).toISOString() : new Date().toISOString(),
-          durationSec: mediaDur,
-          category: String(p.subreddit ?? 'Reddit'),
-          region: 'GLOBAL',
-          hashtags: [String(p.subreddit ?? 'reddit').toLowerCase()],
-          isTopicRadarOnly: !isVideo,
-          views: approxViews,
-          likes: ups,
-          comments: numComments,
-          shares: Math.round(ups * 0.15),
-        });
-      }
+      const items = mapRedditListingPosts(json.data?.children ?? [], limit);
       if (items.length > 0) {
         return {
-          items: items.slice(0, limit),
-          status: { platform: 'reddit', ok: true, count: items.slice(0, limit).length, source: 'Reddit JSON', durationMs: Date.now() - start },
+          items,
+          status: { platform: 'reddit', ok: true, count: items.length, source: 'Reddit JSON', durationMs: Date.now() - start },
         };
       }
     }
@@ -71,16 +174,15 @@ export async function scanRedditTrends(opts: {
     // fall through to RSS
   }
 
-  // Fallback to Reddit Atom RSS (bypasses JSON 403 rate limits)
   try {
     const rssUrl = cleanQ
       ? `https://www.reddit.com/search.rss?q=${encodeURIComponent(cleanQ)}&sort=hot&t=week`
       : 'https://www.reddit.com/r/Damnthatsinteresting/hot.rss?limit=15';
     const rResp = await fetch(rssUrl, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FeedReader/1.0)' },
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(6000),
     });
-    if (!rResp.ok) throw new Error(`Reddit RSS HTTP ${rResp.status}`);
+    if (!rResp.ok) throw new Error(`Reddit chặn IP ẩn danh (HTTP ${rResp.status}) — bấm badge này để điền Reddit Client ID & Secret miễn phí`);
     const xml = await rResp.text();
     const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].slice(0, limit);
     const items: RawTrendItem[] = entries.map((m, idx) => {
@@ -118,7 +220,14 @@ export async function scanRedditTrends(opts: {
   } catch (err) {
     return {
       items: [],
-      status: { platform: 'reddit', ok: false, count: 0, source: 'Reddit JSON/RSS', error: (err as Error).message, durationMs: Date.now() - start },
+      status: {
+        platform: 'reddit',
+        ok: false,
+        count: 0,
+        source: 'Reddit',
+        error: `${(err as Error).message} (hoặc thêm Reddit OAuth miễn phí trong Cài đặt nguồn)`,
+        durationMs: Date.now() - start,
+      },
     };
   }
 }
@@ -251,10 +360,10 @@ export async function scanZhihuTrends(opts: { limit?: number }): Promise<{ items
   const start = Date.now();
   const limit = Math.min(20, Math.max(6, opts.limit ?? 12));
   try {
-    const resp = await fetch('https://www.zhihu.com/api/v3/feed/topstory/hot-lists/total?limit=20&desktop=true', {
+    const resp = await fetch(`https://api.zhihu.com/topstory/hot-list?limit=${limit}`, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-        Referer: 'https://www.zhihu.com/hot',
+        Accept: 'application/json',
       },
       signal: AbortSignal.timeout(7000),
     });
@@ -295,7 +404,7 @@ export async function scanZhihuTrends(opts: { limit?: number }): Promise<{ items
     }
     return {
       items,
-      status: { platform: 'zhihu', ok: items.length > 0, count: items.length, source: 'Zhihu Hot List', durationMs: Date.now() - start },
+      status: { platform: 'zhihu', ok: items.length > 0, count: items.length, source: 'Zhihu Hot API (0-Key)', durationMs: Date.now() - start },
     };
   } catch (err) {
     return {

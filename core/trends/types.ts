@@ -216,7 +216,10 @@ export interface ViralDnaSpec {
 
 export interface TrendSettings {
   youtubeApiKey?: string;
+  redditClientId?: string;
+  redditClientSecret?: string;
   douyinApiBaseUrl?: string;
+  apifyToken?: string;
   autoScanMinutes?: number;
   defaultRegion?: string;
 }
