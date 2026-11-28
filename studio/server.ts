@@ -194,9 +194,14 @@ function serveFile(req: IncomingMessage, res: ServerResponse, filePath: string) 
     return;
   }
   const size = statSync(filePath).size;
-  const type = MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
+  const ext = extname(filePath).toLowerCase();
+  const type = MIME[ext] ?? 'application/octet-stream';
   const range = req.headers.range;
-  const baseHeaders = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' };
+  const cacheControl =
+    ext === '.html' || ext === '.js' || ext === '.css'
+      ? 'no-store, no-cache, must-revalidate'
+      : 'no-cache';
+  const baseHeaders = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': cacheControl };
   if (range) {
     const m = /^bytes=(\d*)-(\d*)$/.exec(range);
     if (m) {

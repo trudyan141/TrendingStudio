@@ -780,15 +780,13 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       const aiWrap = document.createElement('div');
       aiWrap.className = 'trend-ai-cell';
       const aiPct = document.createElement('span');
-      aiPct.className = `badge${it.aiAssessment.aiFeasibility >= 70 ? ' ok' : it.aiAssessment.aiFeasibility < 40 ? ' bad' : ''}`;
+      aiPct.className = `badge badge-has-tip${it.aiAssessment.aiFeasibility >= 70 ? ' ok' : it.aiAssessment.aiFeasibility < 40 ? ' bad' : ''}`;
+      aiPct.tabIndex = 0;
+      aiPct.dataset.tipKind = 'ai';
+      aiPct.dataset.tipId = it.id;
       aiPct.textContent = it.hasCachedDna
         ? `✓ AI ${it.aiAssessment.aiFeasibility}%`
         : `~AI ${it.aiAssessment.aiFeasibility}%`;
-      aiPct.title = it.hasCachedDna
-        ? (en ? 'Verified by AI Vision DNA analysis' : 'Đã kiểm định bằng AI Vision (DNA)')
-        : (en
-            ? '0-token heuristic from title/duration — run Step 1 & 2 for visual verification'
-            : 'Ước tính sơ bộ 0-token từ tiêu đề/thời lượng — chạy Bước 1 & 2 để AI xem hình kiểm định');
       const studioTag = document.createElement('small');
       if (it.aiAssessment.studioReady) {
         studioTag.className = it.aiAssessment.matchedFormatBuiltIn ? 'tag-studio' : 'tag-studio-custom';
@@ -817,7 +815,10 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       const cMon = document.createElement('td');
       const mBadge = document.createElement('span');
       const v = it.monetization.verdict;
-      mBadge.className = `badge${v === 'safe' ? ' ok' : v === 'risky' ? ' bad' : ''}`;
+      mBadge.className = `badge badge-has-tip${v === 'safe' ? ' ok' : v === 'risky' ? ' bad' : ''}`;
+      mBadge.tabIndex = 0;
+      mBadge.dataset.tipKind = 'money';
+      mBadge.dataset.tipId = it.id;
       mBadge.textContent = v === 'safe' ? (en ? '🟢 Safe' : '🟢 Bật được') : v === 'caution' ? (en ? '🟡 Remix' : '🟡 Biến tấu') : (en ? '🔴 Risky' : '🔴 Rủi ro');
       cMon.append(mBadge);
 
@@ -832,6 +833,150 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       });
       tbody.append(tr);
     }
+    bindRowBadgeTooltips();
+  }
+
+  let rowTipEl = null;
+  let rowTipHideTimer = null;
+  let rowTipShownAt = 0;
+
+  function ensureRowTipEl() {
+    if (rowTipEl) return rowTipEl;
+    rowTipEl = document.createElement('div');
+    rowTipEl.id = 'trend-row-tip';
+    rowTipEl.className = 'row-badge-tip';
+    rowTipEl.setAttribute('role', 'tooltip');
+    const inner = document.createElement('div');
+    inner.className = 'metric-tip-inner';
+    rowTipEl.append(inner);
+    document.body.append(rowTipEl);
+    return rowTipEl;
+  }
+
+  function hideRowTip() {
+    clearTimeout(rowTipHideTimer);
+    if (!rowTipEl) return;
+    rowTipEl.classList.remove('is-open');
+  }
+
+  function showRowTip(badgeEl) {
+    const id = badgeEl.dataset.tipId;
+    const kind = badgeEl.dataset.tipKind;
+    const item = (st.scanResult?.items ?? []).find((x) => x.id === id);
+    if (!item) return;
+
+    clearTimeout(rowTipHideTimer);
+    const tip = ensureRowTipEl();
+    const inner = tip.querySelector('.metric-tip-inner');
+    inner.replaceChildren();
+    const en = getUiLang() === 'en';
+
+    const titleEl = document.createElement('strong');
+    titleEl.className = 'metric-tip-title';
+    const ul = document.createElement('ul');
+    ul.className = 'row-badge-tip-list';
+    const footEl = document.createElement('p');
+    footEl.className = 'row-badge-tip-legend';
+
+    if (kind === 'ai') {
+      const score = item.aiAssessment.aiFeasibility;
+      if (score >= 70) {
+        titleEl.textContent = en
+          ? `🟢 Green (${score}% ≥ 70%) — High AI Remake Fit`
+          : `🟢 Xanh (${score}% ≥ 70%) — Rất hợp làm lại bằng AI`;
+      } else if (score >= 40) {
+        titleEl.textContent = en
+          ? `⚪ Gray (${score}%, 40–69%) — Medium · Check Visuals`
+          : `⚪ Xám (${score}%, 40–69%) — Trung bình · Cần kiểm tra`;
+      } else {
+        titleEl.textContent = en
+          ? `🔴 Red (${score}% < 40%) — Low AI Remake Fit`
+          : `🔴 Đỏ (${score}% < 40%) — Ít hợp làm bằng AI`;
+      }
+
+      const reasons = item.aiAssessment.aiReasons?.length
+        ? item.aiAssessment.aiReasons
+        : [item.aiAssessment.suggestedFormatNote];
+      for (const r of reasons.slice(0, 4)) {
+        const li = document.createElement('li');
+        li.textContent = r;
+        ul.append(li);
+      }
+
+      const srcTxt = item.hasCachedDna
+        ? (en ? '✓ Verified by AI Vision DNA' : '✓ Đã kiểm định bằng AI Vision (DNA)')
+        : (en ? '0-token CV Thumbnail + Title score' : 'Chấm 0-token từ CV Thumbnail + Tiêu đề');
+      footEl.textContent = en
+        ? `Color key: 🟢 ≥70% High · ⚪ 40–69% Medium · 🔴 <40% Low · ${srcTxt}`
+        : `Quy ước màu: 🟢 ≥70% Rất hợp · ⚪ 40–69% Trung bình · 🔴 <40% Ít hợp · ${srcTxt}`;
+    } else {
+      const v = item.monetization.verdict;
+      titleEl.textContent =
+        v === 'safe'
+          ? (en ? '🟢 Green — YPP / TikTok Monetization Safe' : '🟢 Xanh — An toàn bật kiếm tiền (YPP / TikTok)')
+          : v === 'caution'
+            ? (en ? '🟡 Yellow — Needs Visual Check / Deep Remix' : '🟡 Vàng — Cần kiểm tra / biến tấu sâu')
+            : (en ? '🔴 Red — High Monetization / Reused Risk' : '🔴 Đỏ — Rủi ro cao (người thật / bản quyền / Reused)');
+
+      for (const r of (item.monetization.reasons ?? []).slice(0, 3)) {
+        const li = document.createElement('li');
+        li.textContent = r;
+        ul.append(li);
+      }
+      footEl.textContent = en
+        ? 'Color key: 🟢 ≥55% Original Transformative · 🟡 Sensitive / Unverified · 🔴 <40% or Policy Risk'
+        : 'Quy ước màu: 🟢 ≥55% An toàn · 🟡 Nhạy cảm / Chờ kiểm tra hình · 🔴 <40% hoặc chạm bản quyền';
+    }
+
+    inner.append(titleEl, ul, footEl);
+    rowTipShownAt = Date.now();
+    tip.classList.add('is-open');
+
+    // Position cleanly above the badge (or below if too close to top of viewport)
+    const rect = badgeEl.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    let top = rect.top - tipRect.height - 8;
+    if (top < 12) top = rect.bottom + 8;
+    let left = rect.right - tipRect.width;
+    if (left < 12) left = 12;
+    if (left + tipRect.width > window.innerWidth - 12) {
+      left = Math.max(12, window.innerWidth - tipRect.width - 12);
+    }
+    tip.style.top = `${Math.round(top)}px`;
+    tip.style.left = `${Math.round(left)}px`;
+  }
+
+  function bindRowBadgeTooltips() {
+    const tbody = $('#trend-tbody');
+    if (!tbody || tbody.dataset.rowTipBound === '1') return;
+    tbody.dataset.rowTipBound = '1';
+    tbody.addEventListener('pointerover', (e) => {
+      const target = e.target instanceof Element ? e.target.closest('.badge-has-tip') : null;
+      if (target) showRowTip(target);
+    });
+    tbody.addEventListener('pointerout', (e) => {
+      const target = e.target instanceof Element ? e.target.closest('.badge-has-tip') : null;
+      if (!target) return;
+      const related = e.relatedTarget instanceof Element ? e.relatedTarget.closest('.badge-has-tip') : null;
+      if (related === target) return;
+      rowTipHideTimer = setTimeout(hideRowTip, 120);
+    });
+    tbody.addEventListener('focusin', (e) => {
+      const target = e.target instanceof Element ? e.target.closest('.badge-has-tip') : null;
+      if (target) showRowTip(target);
+    });
+    tbody.addEventListener('focusout', (e) => {
+      const target = e.target instanceof Element ? e.target.closest('.badge-has-tip') : null;
+      if (target) hideRowTip();
+    });
+    const wrap = $('.trend-table-wrap');
+    wrap?.addEventListener(
+      'scroll',
+      () => {
+        if (Date.now() - rowTipShownAt > 250) hideRowTip();
+      },
+      { passive: true }
+    );
   }
 
   function renderPagination() {

@@ -696,6 +696,19 @@ body.monitor-popout .monitor-tab-body { padding: 14px 18px 24px; }
 .tag-new-fmt { font-size: 11.5px; color: #fcd34d; font-weight: 700; }
 .badge-btn { cursor: pointer; font: inherit; }
 .badge-btn:hover { filter: brightness(1.15); }
+.badge-has-tip { cursor: help; }
+.badge-has-tip:hover, .badge-has-tip:focus-visible { filter: brightness(1.16); outline: 1px solid rgb(255 255 255 / 0.25); outline-offset: 1px; }
+.row-badge-tip {
+  display: none;
+  position: fixed;
+  margin: 0;
+  pointer-events: none;
+  max-inline-size: min(340px, calc(100vw - 24px));
+  z-index: 9999;
+}
+.row-badge-tip.is-open { display: block; }
+.row-badge-tip-list { margin: 2px 0 0; padding-inline-start: 16px; display: grid; gap: 3px; color: #cbd5e1; font-size: 12px; }
+.row-badge-tip-legend { font-size: 11px; color: #94a3b8; border-top: 1px solid rgb(255 255 255 / 0.08); padding-top: 5px; margin-top: 2px; }
 
 .trend-pagination { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
 
@@ -767,7 +780,7 @@ body.monitor-popout .monitor-tab-body { padding: 14px 18px 24px; }
 .metric-tip-inner p { margin: 0; color: #cbd5e1; }
 .metric-tip-live { color: #fcd34d !important; font-size: 11.5px; border-top: 1px solid rgb(255 255 255 / 0.08); padding-top: 5px; }
 @supports (position-area: block-start) {
-  .metric-tip[popover] {
+  .metric-tip[popover]:not(.row-badge-tip) {
     inset: auto;
     margin: 0;
     position-area: block-start;
