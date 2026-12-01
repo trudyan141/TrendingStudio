@@ -170,10 +170,25 @@ def main():
 
     from vieneu import Vieneu
     from faster_whisper import WhisperModel
+    import numpy as np
 
     tts = Vieneu()
+    custom_voices_file = Path("workspace/assets/voices/custom_voices.json")
+    if custom_voices_file.exists():
+        try:
+            cdata = json.loads(custom_voices_file.read_text(encoding="utf-8"))
+            for cname, centry in (cdata.get("presets") or {}).items():
+                tts._preset_voices[cname] = {
+                    "description": centry.get("description", ""),
+                    "gender": centry.get("gender", "male"),
+                    "style": centry.get("style", "tu_nhien"),
+                    "speaker_emb": np.asarray(centry["speaker_emb"], dtype=np.float32) if centry.get("speaker_emb") else None,
+                    "codes": np.asarray(centry["codes"], dtype=np.int64) if centry.get("codes") else None,
+                }
+        except Exception:
+            pass
     preset_list = tts.list_preset_voices()
-    valid_names = {vid for _, vid in preset_list}
+    valid_names = {vid for _, vid in preset_list} | set(getattr(tts, "_preset_voices", {}).keys())
     whisper = WhisperModel(args.whisper_model, device="cpu", compute_type="int8")
 
     results = []

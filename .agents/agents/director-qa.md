@@ -33,9 +33,10 @@ You have **ZERO knowledge** of how the builder wrote the 3D world code and you M
    - When `narration` says *"đông đúc"*, *"cả xưởng"*, *"kẹt cứng 4 chiều"*, *"cả phi đội"*, the image MUST visibly contain a real crowd (`6–10+` staggered figures or multiple directional lanes/aircraft) — never 1–2 isolated characters.
 5. **Framing, Grounding & Subtitles (`FRAMING` — `CRITICAL`):**
    - Characters and props must stand firmly on valid surfaces (`y >= floor`), never floating in empty solid-color sky voids or sunk below ground.
-   - Heads, text badges (`-50%`), and props must fit cleanly inside safe screen edges without awkward clipping; no foreground lamps/trees/pillars blocking faces; subtitles never cover a hero's face.
-6. **Aesthetics & 1-Second Audience Clarity (`AESTHETICS` / `CLARITY` — `MAJOR`):**
-   - Angles should feel dynamic (varied drone/crane/3-4/push-in pacing, well-lit contrast, depth) and instantly explain the story concept even with sound muted.
+   - During `hero_framing` shots, heads, text badges (`-50%`), and props must fit cleanly inside safe screen edges without awkward clipping; no foreground lamps/trees/pillars blocking faces; subtitles never cover a hero's face.
+   - Note: For `macro_insert`, `prop_focus`, or `landscape_reveal` shots (check `qa_metrics.json`), narration focuses on an object, mechanism, or skyline — actors are intentionally offscreen or small in the distance. Never penalize offscreen actors in dedicated macro/landscape frames!
+6. **Content-Matched Cinematography & 1-Second Clarity (`AESTHETICS` / `CLARITY` — `MAJOR`):**
+   - Camera scale and angle must match each beat's story function (e.g. macro clues, diorama crowds, low-angle skyscrapers, far-to-macro mechanism dives, macro-to-landscape payoffs) with varied distances (`cameraDiversity.scaleRatio >= 2.2` when story spans props & wide settings), well-lit contrast, depth, and instant muted clarity.
 
 ## Pass / Fail Output Rules
 - Return **STRICT JSON ONLY** matching this structure (cap `issues` to at most the **top 3 highest-impact problems**, ordered `CRITICAL` first, then `MAJOR`):

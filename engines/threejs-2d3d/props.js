@@ -1,26 +1,58 @@
-import * as THREE from '/three/three.module.js';
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
-const inkMat = new THREE.LineBasicMaterial({ color: '#111827' });
-
-export function addOutlinedBox(parent, w, h, d, colorOrMat, x, y, z, emissive = false) {
+/**
+ * Cinema-grade beveled box helper (replaces legacy hard 1px EdgesGeometry wireframes
+ * with specular-catching RoundedBoxGeometry + PBR MeshStandardMaterial + real shadows).
+ */
+export function addOutlinedBox(parent, w, h, d, colorOrMat, x, y, z, emissive = false, opts = {}) {
   const mat =
     typeof colorOrMat === 'string'
       ? emissive
-        ? new THREE.MeshBasicMaterial({ color: colorOrMat })
-        : new THREE.MeshLambertMaterial({ color: colorOrMat })
+        ? new THREE.MeshStandardMaterial({
+            color: colorOrMat,
+            emissive: colorOrMat,
+            emissiveIntensity: opts.emissiveIntensity ?? 1.45,
+            roughness: 0.3,
+            metalness: 0.05,
+            toneMapped: false,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: colorOrMat,
+            roughness: opts.roughness ?? 0.68,
+            metalness: opts.metalness ?? 0.08,
+          })
       : colorOrMat;
-  const geo = new THREE.BoxGeometry(w, h, d);
+
+  const minDim = Math.min(w, h, d);
+  const useBevel = opts.bevel !== false && minDim >= 0.03;
+  const radius = useBevel ? Math.min(opts.radius ?? 0.035, minDim * 0.24) : 0;
+  const geo = useBevel
+    ? new RoundedBoxGeometry(w, h, d, 2, radius)
+    : new THREE.BoxGeometry(w, h, d);
+
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(x, y, z);
-  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), inkMat));
+  mesh.castShadow = opts.castShadow ?? !emissive;
+  mesh.receiveShadow = opts.receiveShadow ?? !emissive;
   parent.add(mesh);
   return mesh;
 }
 
-export function addCyl(parent, rt, rb, h, segs, color, x, y, z) {
-  const geo = new THREE.CylinderGeometry(rt, rb, h, segs);
-  const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color }));
+export function addCyl(parent, rt, rb, h, segs, color, x, y, z, opts = {}) {
+  const geo = new THREE.CylinderGeometry(rt, rb, h, Math.max(segs, 14));
+  const mat =
+    typeof color === 'string'
+      ? new THREE.MeshStandardMaterial({
+          color,
+          roughness: opts.roughness ?? 0.55,
+          metalness: opts.metalness ?? 0.18,
+        })
+      : color;
+  const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(x, y, z);
+  mesh.castShadow = opts.castShadow ?? true;
+  mesh.receiveShadow = opts.receiveShadow ?? true;
   parent.add(mesh);
   return mesh;
 }
@@ -460,9 +492,10 @@ export function createDoublingRevenueGroup() {
   for (let i = 0; i < 4; i++) {
     const geo = new THREE.BoxGeometry(0.36, 1, 0.16);
     geo.translate(0, 0.5, 0);
-    const bar = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: colors[i] }));
+    const bar = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: colors[i], roughness: 0.45, metalness: 0.1 }));
     bar.position.set(-0.65 + i * 0.5, 1.32, -1.14);
-    bar.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), inkMat));
+    bar.castShadow = true;
+    bar.receiveShadow = true;
     g.add(bar);
     bars.push({ mesh: bar, targetH: heights[i] });
   }

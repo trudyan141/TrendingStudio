@@ -1,7 +1,26 @@
-import type { PlatformId, ProviderMeta, ProviderStatus, RawTrendItem, TrendSettings } from '../types.js';
-import { scanBilibiliTrends } from './bilibili.js';
-import { scanDouyinTrends } from './douyin.js';
+import { getNicheById } from '../niches.js';
+import { resolvePlatformRegions } from '../regions.js';
+import type {
+  ContentKindFilter,
+  PlatformId,
+  ProviderCursorInfo,
+  ProviderMeta,
+  ProviderStatus,
+  RawTrendItem,
+  TrendSettings,
+} from '../types.js';
 import {
+  loadMoreBilibiliTrends,
+  scanBilibiliTrends,
+  type BilibiliPaginationCursor,
+} from './bilibili.js';
+import {
+  loadMoreDouyinTrends,
+  scanDouyinTrends,
+  type DouyinPaginationCursor,
+} from './douyin.js';
+import {
+  loadMoreRedditTrends,
   scanBaiduTrends,
   scanFacebookTrends,
   scanGoogleTrends,
@@ -11,12 +30,22 @@ import {
   scanV2exTrends,
   scanWeiboTrends,
   scanZhihuTrends,
+  type RedditPaginationCursor,
 } from './extended.js';
-import { scanTikTokTrends } from './tiktok.js';
-import { scanYouTubeTrends } from './youtube.js';
+import {
+  loadMoreTikTokTrends,
+  scanTikTokTrends,
+  type TikTokPaginationCursor,
+} from './tiktok.js';
+import {
+  hasMoreYouTube,
+  loadMoreYouTubeTrends,
+  scanYouTubeTrends,
+  type YouTubePaginationCursor,
+} from './youtube.js';
 
 export const PROVIDER_CATALOG: ProviderMeta[] = [
-  // Priority Tier 1
+  // Priority Video Sources (Video-First default!)
   {
     id: 'youtube',
     name: 'YouTube Shorts',
@@ -26,8 +55,8 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     enabledByDefault: true,
     requiresDockerOrCookie: false,
     supportsSearch: true,
-    regions: ['VN', 'US', 'GLOBAL'],
-    note: 'Video ngắn ≤3 phút (Innertube 0-Key · duration=short + Outlier kênh)',
+    regions: ['ALL', 'TIER1', 'ASIA', 'US', 'VN', 'GB', 'CA', 'AU', 'JP', 'KR', 'DE', 'FR', 'BR', 'IN', 'TH', 'ID', 'TW'],
+    note: 'Clip ngắn ≤3 phút (Native Shorts + under_three_mins · Đa quốc gia · Load More vô hạn · 0-Key)',
   },
   {
     id: 'youtube_long',
@@ -38,20 +67,8 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     enabledByDefault: true,
     requiresDockerOrCookie: false,
     supportsSearch: true,
-    regions: ['VN', 'US', 'GLOBAL'],
-    note: 'Video dài 3–60 phút (Documentary / Essay / Explainer · Innertube 0-Key)',
-  },
-  {
-    id: 'bilibili',
-    name: 'Bilibili',
-    nameEn: 'Bilibili',
-    tier: 'priority',
-    kind: 'video',
-    enabledByDefault: true,
-    requiresDockerOrCookie: false,
-    supportsSearch: false,
-    regions: ['CN'],
-    note: 'Popular & Ranking API (views, coins, shares)',
+    regions: ['ALL', 'TIER1', 'ASIA', 'US', 'VN', 'GB', 'CA', 'AU', 'JP', 'KR', 'DE', 'FR', 'BR', 'IN', 'TH', 'ID', 'TW'],
+    note: 'Tất cả thể loại video dài >3 phút đang trending hoặc theo ngách (Đa quốc gia · Load More · 0-Key)',
   },
   {
     id: 'tiktok',
@@ -61,9 +78,33 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     kind: 'video',
     enabledByDefault: true,
     requiresDockerOrCookie: false,
-    supportsSearch: false,
-    regions: ['VN', 'US'],
-    note: 'TikWM Feed 0-Key + Docker/Apify tùy chọn + Dán link yt-dlp',
+    supportsSearch: true,
+    regions: ['ALL', 'TIER1', 'ASIA', 'US', 'VN', 'GB', 'CA', 'AU', 'JP', 'KR', 'DE', 'FR', 'BR', 'TH', 'ID', 'TW'],
+    note: 'TikWM Feed & Search theo vùng/ngách (0-Key · Load More cursor) + Docker API tuỳ chọn',
+  },
+  {
+    id: 'bilibili',
+    name: 'Bilibili',
+    nameEn: 'Bilibili',
+    tier: 'priority',
+    kind: 'video',
+    enabledByDefault: true,
+    requiresDockerOrCookie: false,
+    supportsSearch: true,
+    regions: ['CN'],
+    note: 'Popular (pn=1..N) + Ranking theo ngách (rid) + Tìm kiếm video (0-Key)',
+  },
+  {
+    id: 'reddit',
+    name: 'Reddit Video',
+    nameEn: 'Reddit Video',
+    tier: 'priority',
+    kind: 'video',
+    enabledByDefault: true,
+    requiresDockerOrCookie: false,
+    supportsSearch: true,
+    regions: ['GLOBAL', 'US'],
+    note: 'Lọc clip video thật trên Reddit (v.redd.it / YouTube · 0-Key Arctic Shift + Load More)',
   },
   {
     id: 'douyin',
@@ -71,36 +112,24 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     nameEn: 'Douyin',
     tier: 'priority',
     kind: 'video',
-    enabledByDefault: true,
-    requiresDockerOrCookie: false,
-    supportsSearch: false,
+    enabledByDefault: false,
+    requiresDockerOrCookie: true,
+    supportsSearch: true,
     regions: ['CN'],
-    note: 'Hotboard API + Optional Docker Douyin_TikTok_Download_API',
+    note: 'Video thật khi bật Docker (docker-compose.trend-api.yml); không có Docker sẽ là bảng từ khóa hot text',
   },
-  // Extended Tier 2 (from DailyHotApi / NewsNow / TrendRadar ecosystem)
+  // Extended Topic / Text Radar (Disabled by default so Video Mode stays clean!)
   {
     id: 'facebook',
     name: 'Facebook / Reels',
     nameEn: 'Facebook / Reels',
     tier: 'extended',
-    kind: 'video',
-    enabledByDefault: true,
+    kind: 'topic_radar',
+    enabledByDefault: false,
     requiresDockerOrCookie: false,
     supportsSearch: true,
     regions: ['VN', 'US', 'GLOBAL'],
-    note: 'Viral Facebook Radar 0-Key + Apify Reels Scraper (tùy chọn) + Dán link FB Reel (yt-dlp)',
-  },
-  {
-    id: 'reddit',
-    name: 'Reddit Viral',
-    nameEn: 'Reddit Viral',
-    tier: 'extended',
-    kind: 'video',
-    enabledByDefault: true,
-    requiresDockerOrCookie: false,
-    supportsSearch: true,
-    regions: ['GLOBAL', 'US'],
-    note: 'Arctic Shift 0-Key + Reddit OAuth miễn phí tùy chọn',
+    note: 'Reels thật khi có Apify Token; không có Apify sẽ là Radar tin viral Google News (Text)',
   },
   {
     id: 'google_trends',
@@ -108,11 +137,11 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     nameEn: 'Google Trends',
     tier: 'extended',
     kind: 'topic_radar',
-    enabledByDefault: true,
+    enabledByDefault: false,
     requiresDockerOrCookie: false,
     supportsSearch: false,
-    regions: ['VN', 'US'],
-    note: 'Radar chủ đề tìm kiếm bùng nổ theo giờ (Topic-to-Video)',
+    regions: ['US', 'VN', 'GB', 'JP', 'KR', 'DE', 'FR', 'CA', 'AU', 'BR', 'IN', 'TH', 'ID', 'TW'],
+    note: 'Radar chủ đề tìm kiếm bùng nổ theo giờ (Text · Topic-to-Video)',
   },
   {
     id: 'hackernews',
@@ -120,11 +149,11 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     nameEn: 'Hacker News',
     tier: 'extended',
     kind: 'topic_radar',
-    enabledByDefault: true,
+    enabledByDefault: false,
     requiresDockerOrCookie: false,
     supportsSearch: false,
     regions: ['GLOBAL', 'US'],
-    note: 'Nguồn Công nghệ / AI / Khoa học / Startup cực mạnh cho cả Shorts & Video dài (0-Key)',
+    note: 'Tin Công nghệ / AI / Khoa học / Startup (Text · 0-Key)',
   },
   {
     id: 'weibo',
@@ -136,7 +165,7 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     requiresDockerOrCookie: false,
     supportsSearch: false,
     regions: ['CN'],
-    note: 'Bảng nóng Weibo (DailyHotApi / TrendRadar pattern)',
+    note: 'Bảng nóng Weibo (Text)',
   },
   {
     id: 'zhihu',
@@ -148,7 +177,7 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     requiresDockerOrCookie: false,
     supportsSearch: false,
     regions: ['CN'],
-    note: 'Zhihu Hot List API 0-Key — nguồn kịch bản giải thích cực mạnh',
+    note: 'Zhihu Hot List (Text — nguồn câu hỏi giải thích)',
   },
   {
     id: 'toutiao',
@@ -160,7 +189,7 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     requiresDockerOrCookie: false,
     supportsSearch: false,
     regions: ['CN'],
-    note: 'Bảng nóng ByteDance Toutiao (0-Key, DailyHotApi pattern)',
+    note: 'Bảng nóng ByteDance Toutiao (Text · 0-Key)',
   },
   {
     id: 'baidu',
@@ -172,7 +201,7 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     requiresDockerOrCookie: false,
     supportsSearch: false,
     regions: ['CN'],
-    note: 'Bảng tìm kiếm nóng Baidu (0-Key, NewsNow pattern)',
+    note: 'Bảng tìm kiếm nóng Baidu (Text · 0-Key)',
   },
   {
     id: 'v2ex',
@@ -184,7 +213,7 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
     requiresDockerOrCookie: false,
     supportsSearch: false,
     regions: ['CN', 'GLOBAL'],
-    note: 'Cộng đồng Công nghệ/Dev hot topics (0-Key JSON API)',
+    note: 'Cộng đồng Công nghệ/Dev hot topics (Text · 0-Key)',
   },
   {
     id: 'instagram',
@@ -212,72 +241,179 @@ export const PROVIDER_CATALOG: ProviderMeta[] = [
   },
 ];
 
+export interface ProviderCursorBundle {
+  youtube?: YouTubePaginationCursor;
+  youtube_long?: YouTubePaginationCursor;
+  tiktok?: TikTokPaginationCursor;
+  bilibili?: BilibiliPaginationCursor;
+  douyin?: DouyinPaginationCursor;
+  reddit?: RedditPaginationCursor;
+}
+
+export function summarizeCursors(cursors: ProviderCursorBundle): ProviderCursorInfo[] {
+  const out: ProviderCursorInfo[] = [];
+  if (cursors.youtube) {
+    out.push({
+      platform: 'youtube',
+      hasMore: hasMoreYouTube(cursors.youtube),
+      pageIndex: cursors.youtube.pageIndex,
+      fetchedTotal: cursors.youtube.fetchedTotal,
+    });
+  }
+  if (cursors.youtube_long) {
+    out.push({
+      platform: 'youtube_long',
+      hasMore: hasMoreYouTube(cursors.youtube_long),
+      pageIndex: cursors.youtube_long.pageIndex,
+      fetchedTotal: cursors.youtube_long.fetchedTotal,
+    });
+  }
+  if (cursors.tiktok) {
+    out.push({
+      platform: 'tiktok',
+      hasMore: cursors.tiktok.hasMore,
+      pageIndex: cursors.tiktok.pageIndex,
+      fetchedTotal: cursors.tiktok.fetchedTotal,
+    });
+  }
+  if (cursors.bilibili) {
+    out.push({
+      platform: 'bilibili',
+      hasMore: cursors.bilibili.hasMore,
+      pageIndex: cursors.bilibili.nextPage - 1,
+      fetchedTotal: cursors.bilibili.fetchedTotal,
+    });
+  }
+  if (cursors.douyin) {
+    out.push({
+      platform: 'douyin',
+      hasMore: cursors.douyin.hasMore,
+      pageIndex: cursors.douyin.pageIndex,
+      fetchedTotal: cursors.douyin.fetchedTotal,
+    });
+  }
+  if (cursors.reddit) {
+    out.push({
+      platform: 'reddit',
+      hasMore: cursors.reddit.hasMore,
+      pageIndex: cursors.reddit.pageIndex,
+      fetchedTotal: cursors.reddit.fetchedTotal,
+    });
+  }
+  return out;
+}
+
 export async function runProviderScan(
   platforms: PlatformId[],
   opts: {
     query?: string;
+    nicheId?: string;
     region?: string;
+    platformRegions?: Partial<Record<PlatformId, string>>;
+    contentKind?: ContentKindFilter;
     limitPerPlatform?: number;
     settings?: TrendSettings;
     onProgress?: (pct: number, message: string) => void;
   }
-): Promise<{ rawItems: RawTrendItem[]; statuses: ProviderStatus[] }> {
+): Promise<{ rawItems: RawTrendItem[]; statuses: ProviderStatus[]; cursors: ProviderCursorBundle }> {
   const chosen = platforms.length > 0
     ? platforms
     : PROVIDER_CATALOG.filter((p) => p.enabledByDefault && p.kind !== 'inspector_only').map((p) => p.id);
 
-  const limit = opts.limitPerPlatform ?? 14;
+  const limit = opts.limitPerPlatform ?? 24;
+  const niche = getNicheById(opts.nicheId);
+  const mergedPlatformRegions = {
+    ...(opts.settings?.platformRegions ?? {}),
+    ...(opts.platformRegions ?? {}),
+  };
+  const videoOnlyReddit = opts.contentKind !== 'all' && opts.contentKind !== 'text';
+  const cursors: ProviderCursorBundle = {};
   let completedCount = 0;
   opts.onProgress?.(5, `Đang quét 0/${chosen.length} nền tảng…`);
 
   const runOne = async (platform: PlatformId): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> => {
+    const regions = resolvePlatformRegions(platform, opts.region, mergedPlatformRegions);
+    const primaryRegion = regions[0] ?? 'US';
+
     switch (platform) {
-      case 'youtube':
-        return scanYouTubeTrends({
+      case 'youtube': {
+        const res = await scanYouTubeTrends({
           query: opts.query,
-          region: opts.region,
+          niche,
+          regions,
+          region: primaryRegion,
           limit,
           apiKey: opts.settings?.youtubeApiKey || process.env.YOUTUBE_API_KEY,
           mode: 'short',
         });
-      case 'youtube_long':
-        return scanYouTubeTrends({
+        if (res.cursor) cursors.youtube = res.cursor;
+        return { items: res.items, status: res.status };
+      }
+      case 'youtube_long': {
+        const res = await scanYouTubeTrends({
           query: opts.query,
-          region: opts.region,
+          niche,
+          regions,
+          region: primaryRegion,
           limit,
           apiKey: opts.settings?.youtubeApiKey || process.env.YOUTUBE_API_KEY,
           mode: 'long',
         });
-      case 'bilibili':
-        return scanBilibiliTrends({ limit });
-      case 'tiktok':
-        return scanTikTokTrends({
-          region: opts.region,
+        if (res.cursor) cursors.youtube_long = res.cursor;
+        return { items: res.items, status: res.status };
+      }
+      case 'bilibili': {
+        const res = await scanBilibiliTrends({
+          query: opts.query,
+          niche,
+          limit,
+        });
+        if (res.cursor) cursors.bilibili = res.cursor;
+        return { items: res.items, status: res.status };
+      }
+      case 'tiktok': {
+        const res = await scanTikTokTrends({
+          query: opts.query,
+          niche,
+          regions,
+          region: primaryRegion,
           limit,
           douyinApiBaseUrl: opts.settings?.douyinApiBaseUrl || process.env.DOUYIN_API_BASE_URL,
           apifyToken: opts.settings?.apifyToken || process.env.APIFY_TOKEN,
         });
-      case 'douyin':
-        return scanDouyinTrends({
+        if (res.cursor) cursors.tiktok = res.cursor;
+        return { items: res.items, status: res.status };
+      }
+      case 'douyin': {
+        const res = await scanDouyinTrends({
+          query: opts.query,
+          niche,
           limit,
           douyinApiBaseUrl: opts.settings?.douyinApiBaseUrl || process.env.DOUYIN_API_BASE_URL,
         });
+        if (res.cursor) cursors.douyin = res.cursor;
+        return { items: res.items, status: res.status };
+      }
       case 'facebook':
         return scanFacebookTrends({
           query: opts.query,
-          region: opts.region,
+          region: primaryRegion,
           limit,
           apifyToken: opts.settings?.apifyToken || process.env.APIFY_TOKEN,
         });
-      case 'reddit':
-        return scanRedditTrends({
-          query: opts.query,
+      case 'reddit': {
+        const res = await scanRedditTrends({
+          query: opts.query || (niche ? niche.queries.en?.[0] : undefined),
           limit,
+          videoOnly: videoOnlyReddit,
           redditClientId: opts.settings?.redditClientId || process.env.REDDIT_CLIENT_ID,
           redditClientSecret: opts.settings?.redditClientSecret || process.env.REDDIT_CLIENT_SECRET,
         });
+        if (res.cursor) cursors.reddit = res.cursor;
+        return { items: res.items, status: res.status };
+      }
       case 'google_trends':
-        return scanGoogleTrends({ region: opts.region, limit });
+        return scanGoogleTrends({ region: primaryRegion, limit });
       case 'hackernews':
         return scanHackerNewsTrends({ limit });
       case 'weibo':
@@ -310,7 +446,7 @@ export async function runProviderScan(
       return await runOne(platform);
     } finally {
       completedCount += 1;
-      const pct = Math.min(95, Math.round((completedCount / Math.max(1, chosen.length)) * 90) + 5);
+      const pct = Math.min(93, Math.round((completedCount / Math.max(1, chosen.length)) * 88) + 5);
       opts.onProgress?.(pct, `Đã quét ${completedCount}/${chosen.length} nền tảng (${platform})…`);
     }
   });
@@ -336,5 +472,75 @@ export async function runProviderScan(
     }
   }
 
-  return { rawItems, statuses };
+  return { rawItems, statuses, cursors };
+}
+
+export async function runProviderLoadMore(
+  cursors: ProviderCursorBundle,
+  opts?: {
+    platforms?: PlatformId[];
+    countPerPlatform?: number;
+    onProgress?: (pct: number, message: string) => void;
+  }
+): Promise<{ rawItems: RawTrendItem[]; statuses: ProviderStatus[]; cursorInfo: ProviderCursorInfo[] }> {
+  const count = opts?.countPerPlatform ?? 20;
+  const allow = opts?.platforms && opts.platforms.length > 0 ? new Set(opts.platforms) : null;
+  const jobs: Array<{ platform: PlatformId; run: () => Promise<{ items: RawTrendItem[]; status: ProviderStatus }> }> = [];
+
+  if (cursors.youtube && hasMoreYouTube(cursors.youtube) && (!allow || allow.has('youtube'))) {
+    jobs.push({ platform: 'youtube', run: () => loadMoreYouTubeTrends(cursors.youtube!, count) });
+  }
+  if (cursors.youtube_long && hasMoreYouTube(cursors.youtube_long) && (!allow || allow.has('youtube_long'))) {
+    jobs.push({ platform: 'youtube_long', run: () => loadMoreYouTubeTrends(cursors.youtube_long!, count) });
+  }
+  if (cursors.tiktok && cursors.tiktok.hasMore && (!allow || allow.has('tiktok'))) {
+    jobs.push({ platform: 'tiktok', run: () => loadMoreTikTokTrends(cursors.tiktok!, count) });
+  }
+  if (cursors.bilibili && cursors.bilibili.hasMore && (!allow || allow.has('bilibili'))) {
+    jobs.push({ platform: 'bilibili', run: () => loadMoreBilibiliTrends(cursors.bilibili!, count) });
+  }
+  if (cursors.douyin && cursors.douyin.hasMore && (!allow || allow.has('douyin'))) {
+    jobs.push({ platform: 'douyin', run: () => loadMoreDouyinTrends(cursors.douyin!, count) });
+  }
+  if (cursors.reddit && cursors.reddit.hasMore && (!allow || allow.has('reddit'))) {
+    jobs.push({ platform: 'reddit', run: () => loadMoreRedditTrends(cursors.reddit!, Math.min(16, count)) });
+  }
+
+  if (jobs.length === 0) {
+    return { rawItems: [], statuses: [], cursorInfo: summarizeCursors(cursors) };
+  }
+
+  let done = 0;
+  opts?.onProgress?.(10, `Đang tải thêm từ ${jobs.length} nguồn video…`);
+  const settled = await Promise.allSettled(
+    jobs.map(async (j) => {
+      try {
+        return await j.run();
+      } finally {
+        done += 1;
+        opts?.onProgress?.(Math.min(90, Math.round((done / jobs.length) * 80) + 10), `Đã tải thêm ${done}/${jobs.length} nguồn (${j.platform})…`);
+      }
+    })
+  );
+
+  const rawItems: RawTrendItem[] = [];
+  const statuses: ProviderStatus[] = [];
+  for (let i = 0; i < settled.length; i++) {
+    const r = settled[i];
+    if (r.status === 'fulfilled') {
+      rawItems.push(...r.value.items);
+      statuses.push(r.value.status);
+    } else {
+      statuses.push({
+        platform: jobs[i].platform,
+        ok: false,
+        count: 0,
+        source: 'load-more error',
+        error: String(r.reason),
+        durationMs: 0,
+      });
+    }
+  }
+
+  return { rawItems, statuses, cursorInfo: summarizeCursors(cursors) };
 }

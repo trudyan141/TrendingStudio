@@ -103,6 +103,14 @@ export interface SessionListItem {
   models: string[];
 }
 
+export interface CacheMissBreakdown {
+  modelSwitch: number;
+  ttlExpired: number;
+  serverCacheMiss: number;
+  checkpointRewind: number;
+  prefixInvalidated: number;
+}
+
 export interface TelemetrySnapshot {
   ok: true;
   sessionId: string;
@@ -116,15 +124,12 @@ export interface TelemetrySnapshot {
     cacheRead: number;
     outputTokens: number;
     totalTokens: number;
+    latestContextTokens: number;
     cacheHitPct: number;
     estimatedUsd: number;
     stepCount: number;
     cacheMissSpikes: number;
-    cacheMissBreakdown: {
-      modelSwitch: number;
-      ttlExpired: number;
-      prefixInvalidated: number;
-    };
+    cacheMissBreakdown: CacheMissBreakdown;
     errorCount: number;
     subagentCalls: number;
   };
@@ -179,14 +184,17 @@ interface ParsedTranscript {
   uncachedInput: number;
   cacheRead: number;
   outputTokens: number;
+  latestContextTokens: number;
   estimatedUsd: number;
   stepCount: number;
   cacheMissSpikes: number;
-  cacheMissBreakdown: { modelSwitch: number; ttlExpired: number; prefixInvalidated: number };
+  cacheMissBreakdown: CacheMissBreakdown;
   errorCount: number;
   models: Set<string>;
   lastModel: string;
   prevPlannerTsMs: number;
+  prevStepType: string;
+  prevUserHasMedia: boolean;
   lastAction: string;
   pendingInvocations: PendingInvocation[];
   spawnedSubagents: Map<string, SpawnedSubagent>;
@@ -312,6 +320,16 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
   }
 }
 
+function emptyCacheBreakdown(): CacheMissBreakdown {
+  return {
+    modelSwitch: 0,
+    ttlExpired: 0,
+    serverCacheMiss: 0,
+    checkpointRewind: 0,
+    prefixInvalidated: 0,
+  };
+}
+
 function createEmptyParsed(cid: string, filePath: string): ParsedTranscript {
   return {
     cid,
@@ -327,14 +345,17 @@ function createEmptyParsed(cid: string, filePath: string): ParsedTranscript {
     uncachedInput: 0,
     cacheRead: 0,
     outputTokens: 0,
+    latestContextTokens: 0,
     estimatedUsd: 0,
     stepCount: 0,
     cacheMissSpikes: 0,
-    cacheMissBreakdown: { modelSwitch: 0, ttlExpired: 0, prefixInvalidated: 0 },
+    cacheMissBreakdown: emptyCacheBreakdown(),
     errorCount: 0,
     models: new Set<string>(),
     lastModel: '',
     prevPlannerTsMs: 0,
+    prevStepType: '',
+    prevUserHasMedia: false,
     lastAction: 'Chờ thao tác...',
     pendingInvocations: [],
     spawnedSubagents: new Map<string, SpawnedSubagent>(),
@@ -361,11 +382,16 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
 
   const typ = String(d.type ?? '');
   const stepIndex = Number(d.step_index ?? 0);
+  const prevStepType = state.prevStepType;
+  if (typ) state.prevStepType = typ;
 
-  if (typ === 'USER_INPUT' && String(d.source ?? '') === 'USER_EXPLICIT') {
-    state.isRootSession = true;
-    if (state.title.startsWith('Phiên ')) {
-      state.title = extractUserTitle(String(d.content ?? ''));
+  if (typ === 'USER_INPUT') {
+    state.prevUserHasMedia = Array.isArray(d.media) && d.media.length > 0;
+    if (String(d.source ?? '') === 'USER_EXPLICIT') {
+      state.isRootSession = true;
+      if (state.title.startsWith('Phiên ')) {
+        state.title = extractUserTitle(String(d.content ?? ''));
+      }
     }
     return;
   }
@@ -377,6 +403,8 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
     const model = String(d.model ?? '');
     const prevModel = state.lastModel;
     const prevTs = state.prevPlannerTsMs;
+    const hadUserMedia = state.prevUserHasMedia;
+    state.prevUserHasMedia = false;
     if (model) {
       state.models.add(model);
       state.lastModel = model;
@@ -386,6 +414,7 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
     state.uncachedInput += uIn;
     state.cacheRead += uCache;
     state.outputTokens += uOut;
+    state.latestContextTokens = uIn + uCache;
     state.estimatedUsd += estimateTokenUsd(model, uIn, uCache, uOut);
     state.stepCount += 1;
 
@@ -393,16 +422,26 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
     let cacheMissReason: string | undefined;
     if (isSpike) {
       state.cacheMissSpikes += 1;
+      const elapsedMs = prevTs > 0 && tsMs > 0 ? tsMs - prevTs : 0;
       if (prevModel && model && prevModel !== model) {
         state.cacheMissBreakdown.modelSwitch += 1;
         cacheMissReason = `Đổi model: ${shortModelName(prevModel)} → ${shortModelName(model)}`;
-      } else if (prevTs > 0 && tsMs > 0 && tsMs - prevTs >= 5 * 60_000) {
+      } else if (elapsedMs >= 3 * 60_000) {
         state.cacheMissBreakdown.ttlExpired += 1;
-        const mins = Math.round((tsMs - prevTs) / 60_000);
+        const mins = elapsedMs >= 10 * 60_000 ? String(Math.round(elapsedMs / 60_000)) : (elapsedMs / 60_000).toFixed(1);
         cacheMissReason = `Hết TTL cache (nghỉ ${mins}p)`;
+      } else if (uCache > 0) {
+        state.cacheMissBreakdown.checkpointRewind += 1;
+        cacheMissReason = `Lệch checkpoint cache cũ (tính lại ${Math.round(uIn / 1000)}K đuôi · vẫn hit ${Math.round(uCache / 1000)}K)`;
+      } else if (prevStepType !== 'USER_INPUT') {
+        state.cacheMissBreakdown.serverCacheMiss += 1;
+        const ctxK = Math.round(uIn / 1000);
+        cacheMissReason = `Miss KV-cache server tạm thời (context ${ctxK}K, không phải do ảnh)`;
       } else {
         state.cacheMissBreakdown.prefixInvalidated += 1;
-        cacheMissReason = 'Vỡ prefix cache (ảnh / context mới)';
+        cacheMissReason = hadUserMedia
+          ? 'Vỡ prefix cache (lượt mới có ảnh / context mới)'
+          : 'Vỡ prefix cache (lượt mới / nén hoặc đổi context)';
       }
     }
 
@@ -803,6 +842,14 @@ export function buildSessionSnapshot(
   let totalErrors = 0;
   let subagentCalls = 0;
   const qaCounts = { total: 0, loopBack: 0 };
+  const mergedBreakdown = emptyCacheBreakdown();
+  if (root) {
+    mergedBreakdown.modelSwitch += root.cacheMissBreakdown.modelSwitch;
+    mergedBreakdown.ttlExpired += root.cacheMissBreakdown.ttlExpired;
+    mergedBreakdown.serverCacheMiss += root.cacheMissBreakdown.serverCacheMiss;
+    mergedBreakdown.checkpointRewind += root.cacheMissBreakdown.checkpointRewind;
+    mergedBreakdown.prefixInvalidated += root.cacheMissBreakdown.prefixInvalidated;
+  }
 
   if (root) {
     latestUpdateMs = Math.max(latestUpdateMs, root.lastUpdatedMs || root.mtimeMs);
@@ -931,6 +978,11 @@ export function buildSessionSnapshot(
         node.estimatedUsd = Number((node.estimatedUsd + cp.estimatedUsd).toFixed(4));
         node.stepCount += cp.stepCount;
         node.cacheMissSpikes += cp.cacheMissSpikes;
+        mergedBreakdown.modelSwitch += cp.cacheMissBreakdown.modelSwitch;
+        mergedBreakdown.ttlExpired += cp.cacheMissBreakdown.ttlExpired;
+        mergedBreakdown.serverCacheMiss += cp.cacheMissBreakdown.serverCacheMiss;
+        mergedBreakdown.checkpointRewind += cp.cacheMissBreakdown.checkpointRewind;
+        mergedBreakdown.prefixInvalidated += cp.cacheMissBreakdown.prefixInvalidated;
         totalErrors += cp.errorCount;
         if (cp.lastModel) node.model = shortModelName(cp.lastModel);
         if (cp.stepCount > 0 && cp.lastAction && childLastMs >= node.lastUpdatedMs) {
@@ -953,6 +1005,7 @@ export function buildSessionSnapshot(
             totalTokens: op.totalTokens,
             isZeroToken: false,
             isCacheMissSpike: op.isCacheMissSpike,
+            cacheMissReason: op.cacheMissReason,
             isError: op.isError,
           });
           rawTimelineEvents.push({
@@ -1219,11 +1272,12 @@ export function buildSessionSnapshot(
       cacheRead: totalCache,
       outputTokens: totalOut,
       totalTokens,
+      latestContextTokens: root?.latestContextTokens ?? 0,
       cacheHitPct,
       estimatedUsd: Number(totalUsd.toFixed(2)),
       stepCount: totalSteps,
       cacheMissSpikes: totalSpikes,
-      cacheMissBreakdown: root?.cacheMissBreakdown ?? { modelSwitch: 0, ttlExpired: 0, prefixInvalidated: 0 },
+      cacheMissBreakdown: mergedBreakdown,
       errorCount: totalErrors,
       subagentCalls,
     },

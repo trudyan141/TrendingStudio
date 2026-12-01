@@ -1,4 +1,5 @@
 import type { StudioFormatSpec } from '../formats/registry.js';
+import { matchesRegionFilter } from './regions.js';
 import type {
   AiAssessment,
   HotBadge,
@@ -176,9 +177,8 @@ export function assessAiAndStudio(
   const hay = normalizeText(raw);
   const tagSet = new Set(raw.hashtags.map((h) => h.replace(/^#/, '').toLowerCase()));
 
-  // Conservative 0-token baseline: unknown live feeds (especially TikTok) must earn
-  // a high AI score via genuine topic/storytelling signals, never default to high!
-  let aiScore = raw.isTopicRadarOnly ? 76 : raw.platform === 'tiktok' ? 38 : 46;
+  // Balanced 0-token baseline: NEVER inflate text-only topic radar above genuine video clips!
+  let aiScore = raw.isTopicRadarOnly ? 52 : raw.platform === 'tiktok' ? 44 : 50;
   const aiReasons: string[] = [];
 
   const highHits = HIGH_AI_SIGNALS.filter((k) => matchesSignal(hay, k));
@@ -518,13 +518,20 @@ export function scoreRawItem(
 }
 
 export function matchesQueryFilter(item: TrendVideoItem, filter: TrendScanFilter): boolean {
+  // Video-first contentKind filter
+  const kind = filter.contentKind ?? 'all';
+  if (kind === 'video' && item.isTopicRadarOnly) return false;
+  if (kind === 'short_video' && (item.isTopicRadarOnly || item.durationSec > 180)) return false;
+  if (kind === 'long_video' && (item.isTopicRadarOnly || item.durationSec <= 180)) return false;
+  if (kind === 'text' && !item.isTopicRadarOnly) return false;
+
   if (filter.platforms && filter.platforms.length > 0 && !filter.platforms.includes(item.platform)) {
     return false;
   }
   if (filter.category && filter.category !== 'all' && item.category.toLowerCase() !== filter.category.toLowerCase()) {
     return false;
   }
-  if (filter.region && filter.region !== 'all' && item.region.toUpperCase() !== filter.region.toUpperCase()) {
+  if (!matchesRegionFilter(item.region, item.platform, filter.region, filter.platformRegions)) {
     return false;
   }
   if (filter.timeRange && filter.timeRange !== 'all') {
@@ -566,9 +573,18 @@ export function matchesQueryFilter(item: TrendVideoItem, filter: TrendScanFilter
   return true;
 }
 
-export function sortTrendItems(items: TrendVideoItem[], sortBy: TrendScanFilter['sortBy'] = 'hotScore', sortDir: 'asc' | 'desc' = 'desc'): TrendVideoItem[] {
+export function sortTrendItems(
+  items: TrendVideoItem[],
+  sortBy: TrendScanFilter['sortBy'] = 'hotScore',
+  sortDir: 'asc' | 'desc' = 'desc',
+  videoFirst = true
+): TrendVideoItem[] {
   const dir = sortDir === 'asc' ? 1 : -1;
   return [...items].sort((a, b) => {
+    // Always prioritize real videos ahead of text-only topic radar when videoFirst is enabled
+    if (videoFirst && Boolean(a.isTopicRadarOnly) !== Boolean(b.isTopicRadarOnly)) {
+      return a.isTopicRadarOnly ? 1 : -1;
+    }
     const val = (it: TrendVideoItem): number => {
       switch (sortBy) {
         case 'outlierScore':

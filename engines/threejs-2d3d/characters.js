@@ -896,18 +896,46 @@ export function createCharacterRig(scene, spec = {}) {
   const planeGeo = new THREE.PlaneGeometry(widthScale, heightScale);
   planeGeo.translate(0, heightScale / 2, 0);
 
-  const mesh = new THREE.Mesh(
-    planeGeo,
-    new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.08, side: THREE.DoubleSide })
-  );
+  // HD-2D Lit Character Material: reacts naturally to warm/cool scene light while keeping deep crisp ink contrast
+  tex.anisotropy = 8;
+  const charMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    emissive: '#ffffff',
+    emissiveMap: tex,
+    emissiveIntensity: 0.16,
+    roughness: 0.95,
+    metalness: 0.0,
+    envMapIntensity: 0.22,
+    fog: false,
+    transparent: false,
+    alphaTest: 0.38,
+    side: THREE.DoubleSide,
+  });
+
+  const mesh = new THREE.Mesh(planeGeo, charMat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
   scene.add(mesh);
 
+  // Soft radial contact-AO anchor under feet (complements real directional sun shadow!)
+  const shC = document.createElement('canvas');
+  shC.width = 128;
+  shC.height = 128;
+  const shCtx = shC.getContext('2d');
+  const shG = shCtx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  shG.addColorStop(0, 'rgba(2, 6, 23, 0.42)');
+  shG.addColorStop(0.6, 'rgba(2, 6, 23, 0.16)');
+  shG.addColorStop(1, 'rgba(2, 6, 23, 0)');
+  shCtx.fillStyle = shG;
+  shCtx.fillRect(0, 0, 128, 128);
+  const shTex = new THREE.CanvasTexture(shC);
+
   const shadow = new THREE.Mesh(
-    new THREE.CircleGeometry(0.46, 20),
-    new THREE.MeshBasicMaterial({ color: '#020617', transparent: true, opacity: 0.34 })
+    new THREE.PlaneGeometry(1.12, 1.12),
+    new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.015;
+  shadow.position.y = 0.012;
   scene.add(shadow);
 
   let lastKey = '';

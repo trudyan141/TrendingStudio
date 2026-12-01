@@ -1,0 +1,76 @@
+/**
+ * Centralized DOM selectors for https://gemini.google.com/app
+ * Keep all web-UI selectors here so any future Google UI tweak is a 1-file fix.
+ */
+
+export const GEMINI_WEB_URL = 'https://gemini.google.com/app';
+
+export const PROMPT_INPUT_SELECTORS = [
+  'rich-textarea div.ql-editor[contenteditable="true"]',
+  'div.ql-editor[contenteditable="true"]',
+  'div[contenteditable="true"][role="textbox"]',
+  'div[contenteditable="true"][aria-label*="prompt" i]',
+  'div[contenteditable="true"][aria-label*="Gemini" i]',
+  'div[contenteditable="true"][aria-label*="hỏi" i]',
+  'textarea[aria-label*="prompt" i]',
+];
+
+export const SEND_BUTTON_SELECTORS = [
+  'button.send-button:not([disabled])',
+  'button[aria-label*="Send message" i]:not([disabled])',
+  'button[aria-label*="Send" i]:not([disabled])',
+  'button[aria-label*="Gửi" i]:not([disabled])',
+  'button[data-test-id="send-button"]:not([disabled])',
+];
+
+export const STOP_BUTTON_SELECTORS = [
+  'button[aria-label*="Stop response" i]',
+  'button[aria-label*="Stop generating" i]',
+  'button[aria-label*="Dừng câu trả lời" i]',
+  'button[aria-label*="Dừng tạo" i]',
+  'button.stop-button',
+  'button.send-button.stop',
+];
+
+export const RESPONSE_DONE_ACTION_SELECTORS = [
+  'model-response message-actions',
+  'model-response button[aria-label*="Copy" i]',
+  'model-response button[aria-label*="Sao chép" i]',
+  'model-response button[aria-label*="Good response" i]',
+  'model-response button[aria-label*="Phản hồi tốt" i]',
+];
+
+export const UPLOAD_TRIGGER_SELECTORS = [
+  'button[aria-label*="Open upload file menu" i]',
+  'button[aria-label*="Add files" i]',
+  'button[aria-label*="Upload" i]',
+  'button[aria-label*="Tải tệp" i]',
+  'button[aria-label*="Thêm tệp" i]',
+  'button[data-test-id="upload-file-button"]',
+  'uploader button',
+];
+
+export const UPLOAD_LOCAL_MENU_SELECTORS = [
+  'button[data-test-id="local-images-files-uploader-button"]',
+  '[role="menuitem"]:has-text("Upload files")',
+  '[role="menuitem"]:has-text("Upload from computer")',
+  '[role="menuitem"]:has-text("Tải tệp lên")',
+  '[role="menuitem"]:has-text("Tải lên từ máy tính")',
+  'button:has-text("Upload files")',
+  'button:has-text("Tải tệp lên")',
+];
+
+export const RESPONSE_CONTAINER_SELECTORS = [
+  'model-response .markdown',
+  'model-response message-content',
+  'model-response',
+  'message-content .markdown',
+  '[data-test-id="model-response-text"]',
+  '.response-content .markdown',
+];
+
+export const LOGIN_REQUIRED_INDICATORS = [
+  'a[href*="accounts.google.com/ServiceLogin"]',
+  'button:has-text("Sign in")',
+  'button:has-text("Đăng nhập")',
+];

@@ -4,7 +4,8 @@ const BROWSER_UA = 'TrendingStudio/0.2 (TrendRadar; +https://github.com/trudyan1
 
 function mapRedditListingPosts(
   children: Array<{ data?: Record<string, unknown> }>,
-  limit: number
+  limit: number,
+  videoOnly = false
 ): RawTrendItem[] {
   const items: RawTrendItem[] = [];
   for (const ch of children) {
@@ -17,14 +18,37 @@ function mapRedditListingPosts(
     const ups = Number(p.ups ?? p.score ?? 0) || 1;
     const numComments = Number(p.num_comments ?? 0) || 0;
     const domain = String(p.domain ?? '');
-    const isVideo = Boolean(p.is_video) || domain.includes('youtu') || domain.includes('v.redd.it');
+    const destUrl = String(p.url_overridden_by_dest ?? p.url ?? '');
+    const isVideo =
+      Boolean(p.is_video) ||
+      domain.includes('youtu') ||
+      domain.includes('v.redd.it') ||
+      domain.includes('streamable.com') ||
+      destUrl.includes('v.redd.it') ||
+      destUrl.includes('youtube.com/watch') ||
+      destUrl.includes('youtu.be/');
+    if (videoOnly && !isVideo) continue;
     const createdUtc = Number(p.created_utc ?? 0);
     const previewImgs = (p.preview as { images?: Array<{ source?: { url?: string } }> } | undefined)?.images;
     const thumbRaw = previewImgs?.[0]?.source?.url ?? String(p.thumbnail ?? '');
     const thumb = thumbRaw.startsWith('http') ? thumbRaw.replace(/&amp;/g, '&') : '';
-    const mediaDur = Number((p.media as { reddit_video?: { duration?: number } } | undefined)?.reddit_video?.duration ?? 45) || 45;
+
+    const crosspost = Array.isArray(p.crosspost_parent_list)
+      ? (p.crosspost_parent_list[0] as Record<string, unknown> | undefined)
+      : undefined;
+    const rv =
+      (p.secure_media as { reddit_video?: Record<string, unknown> } | undefined)?.reddit_video ??
+      (p.media as { reddit_video?: Record<string, unknown> } | undefined)?.reddit_video ??
+      (p.preview as { reddit_video_preview?: Record<string, unknown> } | undefined)?.reddit_video_preview ??
+      (crosspost?.secure_media as { reddit_video?: Record<string, unknown> } | undefined)?.reddit_video ??
+      (crosspost?.media as { reddit_video?: Record<string, unknown> } | undefined)?.reddit_video;
+    let previewVideoUrl = String(rv?.fallback_url ?? '').replace(/&amp;/g, '&').trim();
+    if (!previewVideoUrl && isVideo) {
+      const vreddMatch = /^https?:\/\/v\.redd\.it\/([a-zA-Z0-9]+)/i.exec(destUrl);
+      if (vreddMatch) previewVideoUrl = `https://v.redd.it/${vreddMatch[1]}/CMAF_360.mp4?source=fallback`;
+    }
+    const mediaDur = Number(rv?.duration ?? 45) || 45;
     const approxViews = Math.max(ups * 42, numComments * 240, 15_000);
-    const destUrl = String(p.url_overridden_by_dest ?? p.url ?? '');
 
     items.push({
       id: `rd_${id}`,
@@ -32,8 +56,12 @@ function mapRedditListingPosts(
       tier: 'extended',
       title: titleStr,
       description: String(p.selftext ?? '').slice(0, 220),
-      url: isVideo && destUrl.includes('youtu') ? destUrl : `https://www.reddit.com${String(p.permalink ?? '')}`,
+      url:
+        isVideo && (destUrl.includes('youtu') || destUrl.includes('v.redd.it') || destUrl.includes('streamable.com'))
+          ? destUrl
+          : `https://www.reddit.com${String(p.permalink ?? '')}`,
       thumbnail: thumb,
+      previewVideoUrl: previewVideoUrl || undefined,
       author: `r/${String(p.subreddit ?? 'reddit')}`,
       publishedAt: createdUtc ? new Date(createdUtc * 1000).toISOString() : new Date().toISOString(),
       durationSec: mediaDur,
@@ -50,20 +78,33 @@ function mapRedditListingPosts(
   return items.slice(0, limit);
 }
 
+export interface RedditPaginationCursor {
+  query: string;
+  videoOnly: boolean;
+  beforeEpochSec: number;
+  seen: Set<string>;
+  pageIndex: number;
+  fetchedTotal: number;
+  hasMore: boolean;
+}
+
 export async function scanRedditTrends(opts: {
   query?: string;
   limit?: number;
+  videoOnly?: boolean;
+  beforeEpochSec?: number;
   redditClientId?: string;
   redditClientSecret?: string;
-}): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> {
+}): Promise<{ items: RawTrendItem[]; status: ProviderStatus; cursor?: RedditPaginationCursor }> {
   const start = Date.now();
-  const limit = Math.min(20, Math.max(6, opts.limit ?? 12));
+  const limit = Math.min(35, Math.max(8, opts.limit ?? 18));
+  const videoOnly = opts.videoOnly !== false;
   const cleanQ = (opts.query ?? '').replace(/[+!]\S+/g, '').trim();
 
   // Priority 1: Optional Reddit OAuth client_credentials (100 req/min on oauth.reddit.com)
   const clientId = opts.redditClientId?.trim();
   const clientSecret = opts.redditClientSecret?.trim();
-  if (clientId && clientSecret) {
+  if (clientId && clientSecret && !opts.beforeEpochSec) {
     try {
       const authHeader = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
       const tokResp = await fetch('https://www.reddit.com/api/v1/access_token', {
@@ -80,8 +121,8 @@ export async function scanRedditTrends(opts: {
         const tokJson = (await tokResp.json()) as { access_token?: string };
         if (tokJson.access_token) {
           const oauthUrl = cleanQ
-            ? `https://oauth.reddit.com/search?q=${encodeURIComponent(cleanQ)}&sort=hot&t=week&limit=${limit}`
-            : `https://oauth.reddit.com/r/Damnthatsinteresting+todayilearned+explainlikeimfive+nextfuckinglevel/hot?limit=${limit}`;
+            ? `https://oauth.reddit.com/search?q=${encodeURIComponent(cleanQ)}&sort=hot&t=week&limit=${Math.min(50, limit * 2)}`
+            : `https://oauth.reddit.com/r/Damnthatsinteresting+nextfuckinglevel+BeAmazed+interestingasfuck+Unexpected+videos/hot?limit=${Math.min(60, limit * 3)}`;
           const oResp = await fetch(oauthUrl, {
             headers: {
               Authorization: `Bearer ${tokJson.access_token}`,
@@ -91,11 +132,11 @@ export async function scanRedditTrends(opts: {
           });
           if (oResp.ok) {
             const oJson = (await oResp.json()) as { data?: { children?: Array<{ data?: Record<string, unknown> }> } };
-            const oauthItems = mapRedditListingPosts(oJson.data?.children ?? [], limit);
+            const oauthItems = mapRedditListingPosts(oJson.data?.children ?? [], limit, videoOnly);
             if (oauthItems.length > 0) {
               return {
                 items: oauthItems,
-                status: { platform: 'reddit', ok: true, count: oauthItems.length, source: 'Reddit OAuth API', durationMs: Date.now() - start },
+                status: { platform: 'reddit', ok: true, count: oauthItems.length, source: videoOnly ? 'Reddit OAuth (Video)' : 'Reddit OAuth API', durationMs: Date.now() - start },
               };
             }
           }
@@ -106,16 +147,20 @@ export async function scanRedditTrends(opts: {
     }
   }
 
-  // Priority 2: 0-Key Default — Arctic Shift Public API
+  // Priority 2: 0-Key Default — Arctic Shift Public API (video-rich subreddits when videoOnly=true)
   try {
-    const subs = ['Damnthatsinteresting', 'todayilearned'];
+    const subs = videoOnly
+      ? ['Damnthatsinteresting', 'nextfuckinglevel', 'BeAmazed', 'interestingasfuck', 'Unexpected']
+      : ['Damnthatsinteresting', 'todayilearned', 'nextfuckinglevel'];
     const qParam = cleanQ ? `&title=${encodeURIComponent(cleanQ)}` : '';
+    const beforeParam = opts.beforeEpochSec ? `${Math.floor(opts.beforeEpochSec)}` : '4h';
+    const afterParam = opts.beforeEpochSec ? `${Math.floor(opts.beforeEpochSec - 6 * 86_400)}` : '7d';
     const fetched = await Promise.all(
       subs.map(async (sub) => {
-        const apiUrl = `https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=${encodeURIComponent(sub)}&before=12h&after=5d&limit=25&sort=desc${qParam}`;
+        const apiUrl = `https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=${encodeURIComponent(sub)}&before=${beforeParam}&after=${afterParam}&limit=35&sort=desc${qParam}`;
         const r = await fetch(apiUrl, {
           headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(8500),
         });
         if (!r.ok) return [];
         const j = (await r.json()) as { data?: Array<Record<string, unknown>> };
@@ -123,10 +168,13 @@ export async function scanRedditTrends(opts: {
       })
     );
     const byId = new Map<string, Record<string, unknown>>();
+    let oldestUtc = Math.floor(Date.now() / 1000) - 5 * 86_400;
     for (const post of fetched.flat()) {
       const pid = String(post.id ?? '');
       const titleStr = String(post.title ?? '');
       if (!pid || !titleStr || post.stickied || titleStr === '[deleted]' || titleStr === '[removed]') continue;
+      const cu = Number(post.created_utc ?? 0);
+      if (cu > 0 && cu < oldestUtc) oldestUtc = cu;
       if (!byId.has(pid)) byId.set(pid, post);
     }
     const ranked = [...byId.values()].sort((a, b) => {
@@ -136,12 +184,30 @@ export async function scanRedditTrends(opts: {
     });
     const arcticItems = mapRedditListingPosts(
       ranked.map((p) => ({ data: p })),
-      limit
+      limit,
+      videoOnly
     );
     if (arcticItems.length > 0) {
+      const seen = new Set(arcticItems.map((x) => x.id));
+      const cursor: RedditPaginationCursor = {
+        query: cleanQ,
+        videoOnly,
+        beforeEpochSec: Math.max(1_600_000_000, oldestUtc - 60),
+        seen,
+        pageIndex: 1,
+        fetchedTotal: arcticItems.length,
+        hasMore: true,
+      };
       return {
         items: arcticItems,
-        status: { platform: 'reddit', ok: true, count: arcticItems.length, source: 'Reddit (Arctic Shift 0-Key)', durationMs: Date.now() - start },
+        cursor,
+        status: {
+          platform: 'reddit',
+          ok: true,
+          count: arcticItems.length,
+          source: videoOnly ? 'Reddit Video (Arctic Shift 0-Key)' : 'Reddit (Arctic Shift 0-Key)',
+          durationMs: Date.now() - start,
+        },
       };
     }
   } catch {
@@ -150,8 +216,8 @@ export async function scanRedditTrends(opts: {
 
   // Priority 3: Public Reddit JSON / RSS fallback
   const jsonUrl = cleanQ
-    ? `https://www.reddit.com/search.json?q=${encodeURIComponent(cleanQ)}&sort=hot&t=week&limit=${limit}`
-    : `https://www.reddit.com/r/Damnthatsinteresting+todayilearned+explainlikeimfive+nextfuckinglevel/hot.json?limit=${limit}`;
+    ? `https://www.reddit.com/search.json?q=${encodeURIComponent(cleanQ)}&sort=hot&t=week&limit=${Math.min(50, limit * 2)}`
+    : `https://www.reddit.com/r/Damnthatsinteresting+nextfuckinglevel+BeAmazed+interestingasfuck/hot.json?limit=${Math.min(60, limit * 3)}`;
 
   try {
     const resp = await fetch(jsonUrl, {
@@ -162,16 +228,30 @@ export async function scanRedditTrends(opts: {
       const json = (await resp.json()) as {
         data?: { children?: Array<{ data?: Record<string, unknown> }> };
       };
-      const items = mapRedditListingPosts(json.data?.children ?? [], limit);
+      const items = mapRedditListingPosts(json.data?.children ?? [], limit, videoOnly);
       if (items.length > 0) {
         return {
           items,
-          status: { platform: 'reddit', ok: true, count: items.length, source: 'Reddit JSON', durationMs: Date.now() - start },
+          status: { platform: 'reddit', ok: true, count: items.length, source: videoOnly ? 'Reddit Video JSON' : 'Reddit JSON', durationMs: Date.now() - start },
         };
       }
     }
   } catch {
     // fall through to RSS
+  }
+
+  if (videoOnly) {
+    return {
+      items: [],
+      status: {
+        platform: 'reddit',
+        ok: false,
+        count: 0,
+        source: 'Reddit Video',
+        error: 'Không lấy được Reddit Video tạm thời (có thể thêm Reddit OAuth miễn phí trong Cài đặt nguồn)',
+        durationMs: Date.now() - start,
+      },
+    };
   }
 
   try {
@@ -232,6 +312,40 @@ export async function scanRedditTrends(opts: {
   }
 }
 
+export async function loadMoreRedditTrends(
+  cursor: RedditPaginationCursor,
+  targetCount = 16
+): Promise<{ items: RawTrendItem[]; status: ProviderStatus; hasMore: boolean }> {
+  cursor.pageIndex += 1;
+  const res = await scanRedditTrends({
+    query: cursor.query,
+    limit: targetCount,
+    videoOnly: cursor.videoOnly,
+    beforeEpochSec: cursor.beforeEpochSec,
+  });
+  const fresh = res.items.filter((it) => {
+    if (cursor.seen.has(it.id)) return false;
+    cursor.seen.add(it.id);
+    return true;
+  });
+  if (res.cursor) {
+    cursor.beforeEpochSec = res.cursor.beforeEpochSec;
+  } else {
+    cursor.beforeEpochSec -= 6 * 86_400;
+  }
+  cursor.fetchedTotal += fresh.length;
+  cursor.hasMore = fresh.length > 0 && cursor.pageIndex < 8;
+  return {
+    items: fresh,
+    hasMore: cursor.hasMore,
+    status: {
+      ...res.status,
+      count: fresh.length,
+      source: `Reddit Video Load More (trang ${cursor.pageIndex})`,
+    },
+  };
+}
+
 function decodeXmlEntities(s: string): string {
   return s
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
@@ -248,9 +362,9 @@ export async function scanGoogleTrends(opts: {
   limit?: number;
 }): Promise<{ items: RawTrendItem[]; status: ProviderStatus }> {
   const start = Date.now();
-  const region = (opts.region || 'VN').toUpperCase();
-  const geo = region === 'ALL' || region === 'GLOBAL' || region === 'CN' ? 'VN' : region;
-  const limit = Math.min(20, Math.max(6, opts.limit ?? 12));
+  const region = (opts.region || 'US').toUpperCase();
+  const geo = region === 'ALL' || region === 'GLOBAL' || region === 'CN' || region === 'TIER1' || region === 'ASIA' ? 'US' : region;
+  const limit = Math.min(25, Math.max(6, opts.limit ?? 15));
 
   try {
     const resp = await fetch(`https://trends.google.com/trending/rss?geo=${encodeURIComponent(geo)}`, {

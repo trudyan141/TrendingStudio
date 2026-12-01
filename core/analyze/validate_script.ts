@@ -91,7 +91,7 @@ const targetDurationSec = Number(script.targetDurationSec ?? 60);
 const maxDurationSec = Number(
   script.maxDurationSec ?? (targetDurationSec <= 60 ? Math.min(59.5, targetDurationSec) : targetDurationSec)
 );
-const minWords = Math.max(20, Math.round(targetDurationSec * wordsPerSec * (ttsEngine === 'vieneu' ? 0.65 : 0.72)));
+const minWords = Math.max(8, Math.round(targetDurationSec * wordsPerSec * (ttsEngine === 'vieneu' ? 0.65 : 0.72)));
 const maxWords = Math.round(maxDurationSec * wordsPerSec * 1.02);
 
 if (words.length < minWords || words.length > maxWords) {
@@ -106,7 +106,8 @@ if (estDurationSec > maxDurationSec) {
 }
 
 const avgSecPerShot = estDurationSec / Math.max(1, script.scenes.length);
-if (script.scenes.length < 4 || avgSecPerShot < 2.2) {
+const minAllowedShots = targetDurationSec <= 25 ? 2 : 4;
+if (script.scenes.length < minAllowedShots || avgSecPerShot < 2.2) {
   warnings.push(
     `Shot count ${script.scenes.length} (avg ${avgSecPerShot.toFixed(1)}s/shot) looks unbalanced; adapt shot count naturally to story shifts`
   );

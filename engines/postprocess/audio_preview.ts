@@ -33,12 +33,14 @@ function main() {
   const outDir = resolve(getFlag('--out') ?? dirname(scriptPath));
   const scriptMeta = JSON.parse(readFileSync(scriptPath, 'utf8')) as {
     language?: string;
-    ttsEngine?: 'edge' | 'vieneu';
+    ttsEngine?: 'edge' | 'vieneu' | 'gemini-tts';
     targetDurationSec?: number;
     maxDurationSec?: number;
   };
   const isEnglish = (scriptMeta.language ?? 'vi').trim().toLowerCase().startsWith('en');
-  const engine = getFlag('--engine') ?? (isEnglish ? 'edge' : scriptMeta.ttsEngine ?? 'vieneu');
+  const engine =
+    getFlag('--engine') ??
+    (scriptMeta.ttsEngine === 'gemini-tts' ? 'gemini-tts' : isEnglish ? 'edge' : scriptMeta.ttsEngine ?? 'vieneu');
   const speed = getFlag('--speed');
   const pauseMs = getFlag('--pause-ms');
   const bgm = getFlag('--bgm');

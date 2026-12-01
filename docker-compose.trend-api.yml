@@ -1,0 +1,34 @@
+# Optional Self-Hosted Douyin & TikTok Real Video API (Isolated Local Container)
+# Based on Evil0ctal/Douyin_TikTok_Download_API (~17k–21k stars, Apache-2.0).
+#
+# Security Hardening:
+#   - Bound strictly to 127.0.0.1:8080 (never exposed to LAN / public internet).
+#   - Zero host volume mounts (cannot read your workspace, home folder, or Chrome cookies).
+#   - Dropped all Linux capabilities (cap_drop: ALL) + no-new-privileges.
+#
+# Usage:
+#   docker compose -f docker-compose.trend-api.yml up -d
+# Then paste http://127.0.0.1:8080 into "Cài đặt nguồn → Douyin / TikTok Docker API URL"
+# inside TrendingStudio (Tab 1).
+#
+# Stop & remove anytime:
+#   docker compose -f docker-compose.trend-api.yml down
+
+services:
+  douyin-tiktok-api:
+    image: evil0ctal/douyin_tiktok_download_api:latest
+    container_name: trendingstudio-douyin-tiktok-api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:80/docs', timeout=3)\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

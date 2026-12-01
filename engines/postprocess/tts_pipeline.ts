@@ -6,6 +6,8 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { createSilentMp3Buffer, synthesizeWithCache, VOICE_PRESETS, type WordBoundary } from '../../core/tts/edge-tts.js';
+import { postProcessVoiceAudio, resolveVoiceFormantAndPitch } from '../../core/tts/formant_runner.js';
+import { synthesizeWithGeminiTtsCache } from '../../core/tts/gemini-tts.js';
 import {
   getAudioDurationSec,
   synthesizeWithVieNeuCache,
@@ -243,8 +245,166 @@ async function main() {
   const language = (script.language ?? 'vi').trim().toLowerCase();
   const isEnglish = language.startsWith('en');
   const requestedEngine = (getFlag('--engine') ?? script.ttsEngine ?? (isEnglish ? 'edge' : 'edge')).toLowerCase();
-  const engine = (isEnglish ? 'edge' : requestedEngine === 'vieneu' ? 'vieneu' : 'edge') as 'edge' | 'vieneu';
-  const speed = Number(getFlag('--speed') ?? (engine === 'vieneu' ? '1.0' : isEnglish ? '1.05' : '1.15'));
+  const scriptExtra = script as unknown as {
+    rate?: string;
+    voice?: string;
+    voiceStyle?: string;
+    voiceStylePrompt?: string;
+    voiceFx?: string;
+    voiceFormant?: number;
+    voicePitch?: number;
+  };
+  const voiceFxId = scriptExtra.voiceFx || 'none';
+  const { formantPct, pitchSt } = resolveVoiceFormantAndPitch(scriptExtra.voice, scriptExtra.voiceFormant, scriptExtra.voicePitch);
+
+  mkdirSync(outDir, { recursive: true });
+
+  let ttsModelUsed = '';
+  let ttsFallbackNote = '';
+
+  // ===== FAST 1-REQUEST PATH: Gemini 3.8 Flash / Flash-Lite TTS (Multi-Genre Acting + Auto-Fallback) =====
+  if (requestedEngine === 'gemini-tts') {
+    const fullNarration = script.scenes.map((s) => s.narration.trim()).filter(Boolean).join('\n');
+    const gem = await synthesizeWithGeminiTtsCache({
+      fullText: fullNarration,
+      voiceName: scriptExtra.voice,
+      styleId: scriptExtra.voiceStyle,
+      customStylePrompt: scriptExtra.voiceStylePrompt,
+      language: isEnglish ? 'en' : 'vi',
+    });
+
+    if (gem.ok && gem.audioBuffer && gem.wordBoundaries && gem.durationSec) {
+      ttsModelUsed = gem.modelUsed || 'gemini-3.8-flash-tts';
+      if (gem.fallbackFrom && gem.fallbackFrom.length > 0) {
+        ttsFallbackNote = `Auto-fallback (${gem.fallbackFrom.join(' → ')}) → ${ttsModelUsed}`;
+      } else if (gem.fromCache) {
+        ttsFallbackNote = `Cached SHA-256 (0 quota) · ${ttsModelUsed}`;
+      }
+
+      const mp3Path = resolve(outDir, 'voiceover.mp3');
+      const timelinePath = resolve(outDir, 'timeline.json');
+      const tmpRaw = join(cacheDir, `_gem_raw_${Date.now()}.mp3`);
+      writeFileSync(tmpRaw, gem.audioBuffer);
+      try {
+        postProcessVoiceAudio({
+          inPath: tmpRaw,
+          outPath: mp3Path,
+          voiceFxId,
+          formantPct,
+          pitchSt,
+        });
+      } finally {
+        try {
+          unlinkSync(tmpRaw);
+        } catch {
+          // ignore
+        }
+      }
+
+      const finalDur = getAudioDurationSec(mp3Path);
+      const scale = gem.durationSec > 0 ? finalDur / gem.durationSec : 1;
+      const allWords: WordBoundary[] = gem.wordBoundaries.map((w) => ({
+        text: w.text,
+        start: Number((w.start * scale).toFixed(4)),
+        end: Number((w.end * scale).toFixed(4)),
+      }));
+
+      // Partition aligned words cleanly back into scenes so subtitles, shots & SFX stay 100% in sync
+      const timelineScenes: TimelineScene[] = [];
+      const subtitleChunks: SubtitleChunk[] = [];
+      const sfxEvents: SfxEvent[] = [];
+      let wordCursor = 0;
+      let prevSceneEnd = 0;
+
+      for (let i = 0; i < script.scenes.length; i++) {
+        const sc = script.scenes[i];
+        const count = sc.narration.trim().split(/\s+/).filter(Boolean).length;
+        const isLast = i === script.scenes.length - 1;
+        const slice = isLast ? allWords.slice(wordCursor) : allWords.slice(wordCursor, wordCursor + count);
+        wordCursor += slice.length;
+
+        const startSec = i === 0 ? 0 : prevSceneEnd;
+        const endSec = isLast
+          ? finalDur
+          : slice.length > 0
+            ? Math.max(startSec + 0.35, slice[slice.length - 1].end)
+            : Math.min(finalDur, startSec + Math.max(1.5, finalDur / script.scenes.length));
+        prevSceneEnd = Number(endSec.toFixed(4));
+
+        const chunked = buildSceneSubtitleChunks(sc.id, slice, prevSceneEnd);
+        subtitleChunks.push(...chunked);
+        sfxEvents.push(...pickAutoSfxForScene(sc, startSec, i));
+
+        timelineScenes.push({
+          ...sc,
+          voiceId: scriptExtra.voice || 'Charon',
+          startSec: Number(startSec.toFixed(4)),
+          endSec: prevSceneEnd,
+          durationSec: Number((prevSceneEnd - startSec).toFixed(4)),
+          words: slice,
+        });
+      }
+
+      const timeline = {
+        title: script.title,
+        engine: script.engine ?? 'threejs-2d3d',
+        world: script.world,
+        language: script.language ?? 'vi',
+        ttsEngine: 'gemini-tts',
+        ttsModelUsed,
+        ttsFallbackNote,
+        voiceFx: voiceFxId,
+        bgm: script.bgm,
+        targetDurationSec: script.targetDurationSec,
+        maxDurationSec: script.maxDurationSec,
+        cast: script.cast,
+        motion: script.motion,
+        ai: script.ai,
+        totalDurationSec: Number(finalDur.toFixed(4)),
+        scenes: timelineScenes,
+        subtitleChunks,
+        sfxEvents,
+      };
+      writeFileSync(timelinePath, JSON.stringify(timeline, null, 2));
+      console.log(
+        JSON.stringify({
+          ok: true,
+          ttsEngine: 'gemini-tts',
+          ttsModelUsed,
+          ttsFallbackNote,
+          voiceFx: voiceFxId,
+          scenes: timelineScenes.length,
+          subtitleChunks: subtitleChunks.length,
+          sfxCount: sfxEvents.length,
+          totalWords: allWords.length,
+          totalDurationSec: timeline.totalDurationSec,
+          mp3Path,
+          timelinePath,
+        }),
+      );
+      return;
+    }
+
+    // Automatic fallback to VieNeu/Edge when Gemini TTS quota exhausted or unavailable
+    ttsFallbackNote = gem.reason || 'Gemini TTS unavailable → fallback to local TTS';
+    console.error(`[TTS Fallback] ${ttsFallbackNote}`);
+  }
+
+  const engine = (isEnglish ? 'edge' : requestedEngine === 'vieneu' || requestedEngine === 'gemini-tts' ? 'vieneu' : 'edge') as
+    | 'edge'
+    | 'vieneu';
+  ttsModelUsed = engine === 'vieneu' ? 'VieNeu-TTS (Local 0đ)' : 'Edge Neural TTS (0đ)';
+  const rawRate = scriptExtra.rate;
+  const parsedRateSpeed = (() => {
+    if (!rawRate || typeof rawRate !== 'string') return null;
+    const m = rawRate.trim().match(/^([+-]?\d+(?:\.\d+)?)%$/);
+    if (!m) return null;
+    const factor = 1 + Number(m[1]) / 100;
+    return Number.isFinite(factor) && factor >= 0.7 && factor <= 1.4 ? Number(factor.toFixed(2)) : null;
+  })();
+  const speed = Number(
+    getFlag('--speed') ?? (parsedRateSpeed !== null ? String(parsedRateSpeed) : engine === 'vieneu' ? '1.0' : isEnglish ? '1.05' : '1.15')
+  );
   const pauseMs = Number(getFlag('--pause-ms') ?? '220');
 
   const defaultMale =
@@ -421,6 +581,7 @@ async function main() {
       chunkFiles.push(cf);
     }
     writeFileSync(concatListPath, chunkFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join('\n'), 'utf8');
+    const tmpConcat = `${mp3Path}.concat_${Date.now()}.mp3`;
     execFileSync(ffmpegPath, [
       '-hide_banner',
       '-loglevel',
@@ -440,8 +601,23 @@ async function main() {
       '192k',
       '-f',
       'mp3',
-      mp3Path,
+      tmpConcat,
     ]);
+    try {
+      postProcessVoiceAudio({
+        inPath: tmpConcat,
+        outPath: mp3Path,
+        voiceFxId,
+        formantPct,
+        pitchSt,
+      });
+    } finally {
+      try {
+        unlinkSync(tmpConcat);
+      } catch {
+        // ignore
+      }
+    }
   } finally {
     for (const cf of chunkFiles) {
       try {
@@ -456,12 +632,16 @@ async function main() {
       // ignore cleanup
     }
   }
-  writeFileSync(timelinePath, JSON.stringify(timeline, null, 2));
+  const timelineWithMeta = { ...timeline, ttsEngine: engine, ttsModelUsed, ttsFallbackNote: ttsFallbackNote || undefined, voiceFx: voiceFxId };
+  writeFileSync(timelinePath, JSON.stringify(timelineWithMeta, null, 2));
 
   console.log(
     JSON.stringify({
       ok: true,
       ttsEngine: engine,
+      ttsModelUsed,
+      ttsFallbackNote: ttsFallbackNote || undefined,
+      voiceFx: voiceFxId,
       scenes: timelineScenes.length,
       subtitleChunks: subtitleChunks.length,
       sfxCount: sfxEvents.length,

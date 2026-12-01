@@ -13,6 +13,11 @@
       <span class="brand-sub" data-i18n="topbarSub">Săn Trend · Giải mã DNA · Sản xuất Video AI</span>
     </div>
     <div class="topbar-right">
+      <div class="llm-mode-switch" id="llm-mode-switch" role="group" aria-label="Chế độ AI xử lý">
+        <button type="button" data-llm-mode="antigravity" aria-pressed="true" title="Gửi toàn bộ tác vụ sang Antigravity Agent">⚡ Antigravity</button>
+        <button type="button" data-llm-mode="hybrid" aria-pressed="false" title="Hybrid: Dịch, Trend, Motion & AI Video → Gemini Web (0 token AGY) · Riêng 3D & Code Engine → Antigravity">🔀 Hybrid</button>
+        <button type="button" data-llm-mode="gemini_web" aria-pressed="false" title="Gửi toàn bộ tác vụ sang phiên Gemini Web đã đăng nhập (0 token Antigravity)">🌐 Gemini Web <span class="gw-dot" id="gemini-web-dot" data-state="off" aria-hidden="true"></span></button>
+      </div>
       <div class="ui-lang-switch" id="ui-lang-switch" role="group" aria-label="Interface language">
         <button type="button" data-ui-lang="vi" aria-pressed="true">VI</button>
         <button type="button" data-ui-lang="en" aria-pressed="false">EN</button>
@@ -53,79 +58,166 @@
       <div role="tabpanel" aria-labelledby="tab-trends" tabindex="0" id="panel-trends">
         <div class="panel-body trends-shell">
           <section class="trend-toolbar" aria-label="Bộ lọc săn trend">
-            <div class="trend-toolbar-top">
-              <div class="trend-url-row">
-                <input id="trend-url-input" type="url" data-i18n-placeholder="trendUrlPlaceholder" placeholder="Dán link video bất kỳ (YouTube, TikTok, Bilibili, Douyin, Reels, Reddit, X)…">
+            <!-- Section 1 (Always Visible): Primary Search, Scan & Quick Controls -->
+            <div class="trend-primary-bar">
+              <div class="trend-search-combo trend-search-main">
+                <input id="trend-q" type="text" data-i18n-placeholder="trendSearchPlaceholder" placeholder="Tìm ngách / từ khoá (Enter để quét trực tiếp)…">
+                <button type="button" class="btn btn-sm" id="trend-search-live-btn" title="Quét trực tiếp từ khóa này trên các nền tảng đang bật (0 Token)">🔍</button>
+                <button type="button" class="btn btn-sm" id="trend-save-niche-btn" title="Lưu từ khóa này thành Ngách yêu thích">⭐</button>
               </div>
-              <div class="trend-actions-row">
-                <button type="button" class="btn primary" id="trend-scan-btn" data-i18n="btnScanTrends">Quét Trend (0 Token)</button>
-                <button type="button" class="btn" id="trend-url-btn" data-i18n="btnInspectUrl">Kiểm tra link (0 Token)</button>
-                <button type="button" class="btn" id="trend-vision-audit-btn">👁️ Duyệt chuẩn 16 clip (Flash · Tuỳ chọn)</button>
-                <button type="button" class="btn" id="trend-settings-btn" data-i18n="btnTrendSettings">Cài đặt nguồn</button>
-              </div>
-            </div>
-
-            <div class="trend-platform-groups">
-              <div class="platform-group">
-                <span class="group-lbl" data-i18n="lblPriorityPlatforms">Ưu tiên:</span>
-                <div class="platform-chips" id="trend-platforms-priority"></div>
-              </div>
-              <div class="platform-group">
-                <span class="group-lbl" data-i18n="lblExtendedPlatforms">Mở rộng:</span>
-                <div class="platform-chips" id="trend-platforms-extended"></div>
-              </div>
-            </div>
-
-            <div class="trend-filters-row">
-              <input id="trend-q" type="text" data-i18n-placeholder="trendSearchPlaceholder" placeholder="Tìm từ khoá (+bắtbuộc !loạitrừ)…">
-              <select id="trend-region" aria-label="Khu vực">
-                <option value="all" data-i18n="optAllRegions">Mọi khu vực</option>
-                <option value="VN">Việt Nam (VN)</option>
-                <option value="US">Hoa Kỳ (US)</option>
-                <option value="GLOBAL">Toàn cầu (Global)</option>
-                <option value="CN">Trung Quốc (CN)</option>
+              <button type="button" class="btn primary" id="trend-scan-btn" data-i18n="btnScanTrends">Quét Trend (0 Token)</button>
+              <select id="trend-region" class="trend-quick-select" aria-label="Khu vực">
+                <optgroup label="Nhóm đa quốc gia">
+                  <option value="ALL" selected>🌍 Tất cả các nước (Đa vùng)</option>
+                  <option value="TIER1">💰 Tier-1 RPM Cao (US·UK·CA·AU)</option>
+                  <option value="ASIA">🌏 Châu Á (VN·JP·KR·TW·TH·CN)</option>
+                </optgroup>
+                <optgroup label="Quốc gia đơn lẻ">
+                  <option value="US">🇺🇸 Hoa Kỳ (US)</option>
+                  <option value="VN">🇻🇳 Việt Nam (VN)</option>
+                  <option value="GB">🇬🇧 Anh Quốc (UK)</option>
+                  <option value="CA">🇨🇦 Canada (CA)</option>
+                  <option value="AU">🇦🇺 Úc (AU)</option>
+                  <option value="JP">🇯🇵 Nhật Bản (JP)</option>
+                  <option value="KR">🇰🇷 Hàn Quốc (KR)</option>
+                  <option value="DE">🇩🇪 Đức (DE)</option>
+                  <option value="FR">🇫🇷 Pháp (FR)</option>
+                  <option value="BR">🇧🇷 Brazil (BR)</option>
+                  <option value="IN">🇮🇳 Ấn Độ (IN)</option>
+                  <option value="TH">🇹🇭 Thái Lan (TH)</option>
+                  <option value="ID">🇮🇩 Indonesia (ID)</option>
+                  <option value="TW">🇹🇼 Đài Loan (TW)</option>
+                  <option value="CN">🇨🇳 Trung Quốc (CN)</option>
+                </optgroup>
               </select>
-              <select id="trend-time" aria-label="Thời gian đăng">
-                <option value="all" data-i18n="optTimeAll">Mọi thời gian</option>
-                <option value="24h" data-i18n="optTime24h">24 giờ qua</option>
-                <option value="7d" data-i18n="optTime7d">7 ngày qua</option>
-                <option value="30d" data-i18n="optTime30d">30 ngày qua</option>
-              </select>
-              <select id="trend-duration" aria-label="Thời lượng">
-                <option value="all" data-i18n="optDurAll">Mọi thời lượng</option>
-                <option value="short" data-i18n="optDurShort">Ngắn (≤ 65s)</option>
-                <option value="medium" data-i18n="optDurMed">Trung (1–3 phút)</option>
-                <option value="long" data-i18n="optDurLong">Dài (&gt; 3 phút)</option>
-              </select>
-              <select id="trend-studio-filter" aria-label="Khả năng Studio">
-                <option value="all" data-i18n="optStudioAll">Mọi dạng AI</option>
-                <option value="ready" data-i18n="optStudioReady">Studio đã có dạng này</option>
-                <option value="new_candidate" data-i18n="optStudioNew">✨ Dạng mới tiềm năng</option>
-              </select>
-              <select id="trend-monetization-filter" aria-label="Kiếm tiền">
-                <option value="all" data-i18n="optMoneyAll">Mọi mức YPP</option>
-                <option value="safe" data-i18n="optMoneySafe">🟢 An toàn bật kiếm tiền</option>
-                <option value="caution" data-i18n="optMoneyCaution">🟡 Cần biến tấu sâu</option>
-              </select>
-              <select id="trend-min-outlier" aria-label="Ngưỡng Outlier">
-                <option value="0" data-i18n="optOutlierAll">Outlier: Tất cả</option>
-                <option value="2">Outlier ≥ 2x</option>
-                <option value="3">Outlier ≥ 3x</option>
-                <option value="5">Outlier ≥ 5x</option>
-              </select>
-              <select id="trend-sort" aria-label="Sắp xếp">
+              <select id="trend-sort" class="trend-quick-select" aria-label="Sắp xếp">
                 <option value="hotScore" data-i18n="sortHot">Sắp xếp: Hot Score</option>
                 <option value="outlierScore" data-i18n="sortOutlier">Sắp xếp: Outlier x</option>
                 <option value="vph" data-i18n="sortVph">Sắp xếp: Views/giờ</option>
                 <option value="views" data-i18n="sortViews">Sắp xếp: Tổng Views</option>
                 <option value="aiFeasibility" data-i18n="sortAi">Sắp xếp: Khả năng AI</option>
               </select>
-              <select id="trend-pagesize" aria-label="Số dòng mỗi trang">
-                <option value="20">20 / trang</option>
-                <option value="50">50 / trang</option>
-                <option value="100">100 / trang</option>
-              </select>
             </div>
+
+            <div class="trend-mode-bar">
+              <div class="content-mode-switch" id="trend-content-mode" role="group" aria-label="Chế độ ưu tiên nội dung">
+                <button type="button" data-content-kind="video" aria-pressed="true">🎬 Chỉ Video/Clip</button>
+                <button type="button" data-content-kind="short_video" aria-pressed="false">⚡ Clip Ngắn (≤3p)</button>
+                <button type="button" data-content-kind="long_video" aria-pressed="false">📽️ Video Dài (&gt;3p)</button>
+                <button type="button" data-content-kind="all" aria-pressed="false">📰 + Tin Text</button>
+              </div>
+              <div class="trend-section-toggles">
+                <button type="button" class="btn btn-sm section-toggle-btn" id="trend-toggle-filters-btn" aria-expanded="false" aria-controls="trend-sec-filters">🎛️ Ngách, Nguồn &amp; Bộ lọc</button>
+                <button type="button" class="btn btn-sm section-toggle-btn" id="trend-toggle-tools-btn" aria-expanded="false" aria-controls="trend-sec-tools">🔗 Dán Link &amp; Công cụ</button>
+              </div>
+            </div>
+
+            <!-- Section 2 (Collapsible): Niches, Platforms & Detailed Filters -->
+            <section id="trend-sec-filters" class="trend-sub-section" hidden aria-label="Ngách, Nguồn và Bộ lọc chi tiết">
+              <div class="trend-sub-block">
+                <div class="trend-sub-head">
+                  <span class="group-lbl">🎯 Ngách nội dung</span>
+                </div>
+                <div class="niche-chips is-grid" id="trend-niche-chips"></div>
+              </div>
+
+              <div class="trend-sub-block">
+                <div class="trend-sub-head">
+                  <span class="group-lbl" data-i18n="lblPriorityPlatforms">📺 Video ưu tiên</span>
+                </div>
+                <div class="trend-platform-groups">
+                  <div class="platform-chips" id="trend-platforms-priority"></div>
+                  <details class="platform-group-details" id="trend-text-sources-details">
+                    <summary class="group-lbl" data-i18n="lblExtendedPlatforms">Tin / Text (tuỳ chọn)</summary>
+                    <div class="platform-chips" id="trend-platforms-extended"></div>
+                  </details>
+                </div>
+              </div>
+
+              <div class="trend-sub-block">
+                <div class="trend-sub-head">
+                  <span class="group-lbl">⚙️ Lọc chi tiết</span>
+                </div>
+                <div class="trend-filters-row">
+                  <select id="trend-time" aria-label="Thời gian đăng">
+                    <option value="all" data-i18n="optTimeAll">Mọi thời gian</option>
+                    <option value="24h" data-i18n="optTime24h">24 giờ qua</option>
+                    <option value="7d" data-i18n="optTime7d">7 ngày qua</option>
+                    <option value="30d" data-i18n="optTime30d">30 ngày qua</option>
+                  </select>
+                  <select id="trend-duration" aria-label="Thời lượng">
+                    <option value="all" data-i18n="optDurAll">Mọi thời lượng</option>
+                    <option value="short" data-i18n="optDurShort">Ngắn (≤ 65s)</option>
+                    <option value="medium" data-i18n="optDurMed">Trung (1–3 phút)</option>
+                    <option value="long" data-i18n="optDurLong">Dài (&gt; 3 phút)</option>
+                  </select>
+                  <select id="trend-studio-filter" aria-label="Khả năng Studio">
+                    <option value="all" data-i18n="optStudioAll">Mọi dạng AI</option>
+                    <option value="ready" data-i18n="optStudioReady">Studio đã có dạng này</option>
+                    <option value="new_candidate" data-i18n="optStudioNew">✨ Dạng mới tiềm năng</option>
+                  </select>
+                  <select id="trend-monetization-filter" aria-label="Kiếm tiền">
+                    <option value="all" data-i18n="optMoneyAll">Mọi mức YPP</option>
+                    <option value="safe" data-i18n="optMoneySafe">🟢 An toàn bật kiếm tiền</option>
+                    <option value="caution" data-i18n="optMoneyCaution">🟡 Cần biến tấu sâu</option>
+                  </select>
+                  <select id="trend-min-outlier" aria-label="Ngưỡng Outlier">
+                    <option value="0" data-i18n="optOutlierAll">Outlier: Tất cả</option>
+                    <option value="2">Outlier ≥ 2x</option>
+                    <option value="3">Outlier ≥ 3x</option>
+                    <option value="5">Outlier ≥ 5x</option>
+                  </select>
+                  <select id="trend-pagesize" aria-label="Số dòng mỗi trang">
+                    <option value="30" selected>30 / trang</option>
+                    <option value="50">50 / trang</option>
+                    <option value="100">100 / trang</option>
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            <!-- Section 3 (Collapsible): Direct URL Inspector & Studio Tools -->
+            <section id="trend-sec-tools" class="trend-sub-section" hidden aria-label="Kiểm tra link và Công cụ nâng cao">
+              <div class="trend-sub-block">
+                <div class="trend-sub-head">
+                  <span class="group-lbl">🔗 Kiểm tra video bất kỳ (0 Token)</span>
+                </div>
+                <div class="trend-url-hero">
+                  <input id="trend-url-input" type="url" data-i18n-placeholder="trendUrlPlaceholder" placeholder="Dán link video bất kỳ (YouTube, TikTok, Bilibili, Douyin, Reels, Reddit, X)…">
+                  <button type="button" class="btn" id="trend-url-btn" data-i18n="btnInspectUrl">Kiểm tra link (0 Token)</button>
+                </div>
+              </div>
+
+              <div class="trend-sub-block">
+                <div class="trend-sub-head">
+                  <span class="group-lbl">🧰 Công cụ &amp; Cài đặt nguồn</span>
+                </div>
+                <div class="trend-tools-cluster">
+                  <button type="button" class="btn btn-sm" id="trend-niche-explorer-btn">🧭 Tìm Ngách (0 Token)</button>
+                  <button type="button" class="btn btn-sm" id="trend-vision-audit-btn">👁️ Duyệt 16 clip</button>
+                  <button type="button" class="btn btn-sm" id="trend-platform-regions-btn">🌐 Vùng nguồn</button>
+                  <button type="button" class="btn btn-sm cache-pill-btn" id="trend-cache-btn" data-health="light">💾 Cache</button>
+                  <button type="button" class="btn btn-sm" id="trend-settings-btn" data-i18n="btnTrendSettings">Cài đặt nguồn</button>
+                </div>
+              </div>
+            </section>
+
+            <section id="niche-explorer-panel" class="niche-explorer-panel" hidden aria-label="Công cụ tìm ngách 0-token">
+              <div class="niche-explorer-head">
+                <div>
+                  <strong>🧭 Khám phá &amp; Chấm điểm Ngách (0 Token · YouTube Autocomplete + Icon Method)</strong>
+                  <p class="hint" style="margin:2px 0 0;">Nhập chủ đề gốc → đào 25–36 ngách con người xem đang tìm theo quốc gia → bấm Chấm điểm để tìm ngách kênh nhỏ dễ bùng nổ, hoặc lưu làm ngách tủ.</p>
+                </div>
+                <button type="button" class="btn btn-sm" id="niche-explorer-close">✕ Đóng</button>
+              </div>
+              <div class="niche-explorer-controls">
+                <input id="niche-seed-input" type="text" placeholder="Nhập từ khoá gốc (VD: psychology, finance, AI, lịch sử, review phim, để trống để gợi ý ngách hot)…">
+                <button type="button" class="btn primary btn-sm" id="niche-discover-btn">🔎 Đào ngách con (0 Token)</button>
+                <button type="button" class="btn btn-sm" id="niche-score-seed-btn">📊 Chấm điểm từ khóa này</button>
+              </div>
+              <div id="niche-scorecard-box" class="niche-scorecard-box" hidden></div>
+              <div class="niche-explorer-results" id="niche-explorer-results"></div>
+            </section>
 
             <div id="trend-toolbar-progress" class="toolbar-progress-slot" hidden></div>
             <div class="trend-status-strip" id="trend-status-strip"></div>
@@ -172,6 +264,10 @@
                 </table>
               </div>
               <div id="trend-sort-status" class="sr-only" role="status"></div>
+              <div class="trend-loadmore-bar" id="trend-loadmore-bar">
+                <button type="button" class="btn primary" id="trend-loadmore-btn">⬇️ Tải thêm video từ nguồn (+30–50 clip · 0 Token)</button>
+                <span class="hint" id="trend-loadmore-info" style="margin:0;"></span>
+              </div>
               <div class="trend-pagination" id="trend-pagination"></div>
             </section>
 
@@ -286,6 +382,7 @@
                   <label data-i18n="lblAutoDur">Thời lượng (Tự động A–Z)</label>
                   <div class="dur-row" id="auto-dur-row" role="group" aria-label="Thời lượng cho chế độ tự động">
                     <button type="button" class="dur-btn auto-dur-btn" data-sec="0" aria-pressed="true" data-i18n="autoDur0">Tự động (AI chọn)</button>
+                    <button type="button" class="dur-btn auto-dur-btn" data-sec="15" aria-pressed="false" data-i18n="dur15">15 giây</button>
                     <button type="button" class="dur-btn auto-dur-btn" data-sec="30" aria-pressed="false" data-i18n="dur30">30 giây</button>
                     <button type="button" class="dur-btn auto-dur-btn" data-sec="60" aria-pressed="false" data-i18n="dur60">60 giây</button>
                     <button type="button" class="dur-btn auto-dur-btn" data-sec="90" aria-pressed="false" data-i18n="dur90">90 giây</button>
@@ -311,11 +408,11 @@
               <div class="wide form-grid" id="manual-fields">
                 <div class="wide field-block">
                   <label for="f-duration" data-i18n="lblDurTarget">Thời lượng mục tiêu (giây)</label>
-                  <span id="dur-hint" class="hint" data-i18n="durHint">Từ 15 đến 300 giây (tối đa 5 phút). Shorts chuẩn ≤ 60 giây, Shorts dài ≤ 180 giây.</span>
+                  <span id="dur-hint" class="hint" data-i18n="durHint">Từ 8 đến 300 giây (tối đa 5 phút). Clip AI ngắn 8–20 giây (2–3 cảnh Veo), Shorts chuẩn ≤ 60 giây.</span>
                   <div class="dur-row" id="form-dur-row" role="group" aria-label="Chọn nhanh thời lượng"></div>
-                  <input id="f-duration" name="targetDurationSec" type="number" min="15" max="300" step="5" value="60" required aria-describedby="dur-hint" data-error="dur-error">
+                  <input id="f-duration" name="targetDurationSec" type="number" min="8" max="300" step="1" value="60" required aria-describedby="dur-hint" data-error="dur-error">
                   <div id="dur-error" class="error-msg">
-                    <span role="img" aria-label="Error">!</span> <span data-i18n="durError">Nhập thời lượng từ 15 đến 300 giây.</span>
+                    <span role="img" aria-label="Error">!</span> <span data-i18n="durError">Nhập thời lượng từ 8 đến 300 giây.</span>
                   </div>
                   <p class="hint" id="form-dur-estimate"></p>
                 </div>
@@ -361,12 +458,25 @@
                   </label>
                 </fieldset>
 
-                <label for="f-voice"><span data-i18n="lblVoice">Giọng đọc chính</span>
-                  <select id="f-voice" name="voice"></select>
-                </label>
-                <label for="f-bgm"><span data-i18n="lblBgm">Nhạc nền</span>
+                <div class="wide field-block">
+                  <label for="f-voice"><span data-i18n="lblVoice">Giọng đọc chính</span> <span class="hint" id="voice-count-hint"></span></label>
+                  <div class="bgm-cat-row" id="voice-cat-row" role="group" aria-label="Lọc giọng đọc theo thể loại"></div>
+                  <div class="voice-select-row">
+                    <select id="f-voice" name="voice"></select>
+                    <button type="button" class="btn btn-sm voice-play-btn" id="f-voice-play-btn" title="Nghe thử giọng đọc" aria-label="Nghe thử giọng đọc">▶</button>
+                  </div>
+                  <p class="hint" id="voice-bestfor-hint" style="margin:4px 0 0"></p>
+                  <div id="tab2-voice-ypp-tip" class="lic-tip-box" hidden style="margin-top:6px"></div>
+                  <details class="wide" id="tab2-voice-studio-det" style="margin-top:8px">
+                    <summary>🧬 Lai tạo giọng độc quyền (Voice Morph 🟢 YPP Safe) &amp; Clone giọng từ mẫu</summary>
+                    <div id="tab2-voice-studio-slot" style="margin-top:8px"></div>
+                  </details>
+                </div>
+                <div class="wide field-block">
+                  <label for="f-bgm"><span data-i18n="lblBgm">Nhạc nền</span> <span class="hint" id="bgm-count-hint"></span></label>
+                  <div class="bgm-cat-row" id="bgm-cat-row" role="group" aria-label="Lọc nhạc nền theo thể loại"></div>
                   <select id="f-bgm" name="bgm"></select>
-                </label>
+                </div>
                 <audio id="bgm-audio" controls class="wide"></audio>
 
                 <details class="wide bgm-finder" id="bgm-finder">
@@ -419,17 +529,56 @@
 
       <!-- Tab 3: Manage & Render (5-Step Guided Stepper) -->
       <div role="tabpanel" aria-labelledby="tab-manage" id="panel-manage" hidden="until-found">
-        <div class="panel-body manage-layout">
-          <aside aria-labelledby="h-eps">
-            <h2 id="h-eps" data-i18n="hEpisodes">Các tập</h2>
-            <ul class="episode-list" id="episode-list"></ul>
-          </aside>
+        <div class="panel-body manage-shell">
+          <section class="ep-toolbar" id="ep-filters" aria-label="Tìm kiếm và lọc tập">
+            <input id="ep-search" type="search" data-i18n-placeholder="epSearchPh" placeholder="Tìm mã tập, tiêu đề, ngôn ngữ, loại video…" aria-label="Tìm tập">
+            <select id="ep-filter-engine" aria-label="Loại video / Engine">
+              <option value="all">Mọi loại video</option>
+            </select>
+            <select id="ep-filter-kind" aria-label="Nguồn sản xuất">
+              <option value="all" data-i18n="epKindAll">Mọi nguồn</option>
+              <option value="original" data-i18n="epKindOriginal">Tự dựng gốc</option>
+              <option value="localized_dub" data-i18n="epKindDub">Dịch &amp; Lồng tiếng</option>
+              <option value="movie_recap" data-i18n="epKindRecap">Review &amp; Tóm tắt phim</option>
+            </select>
+            <select id="ep-filter-lang" aria-label="Ngôn ngữ">
+              <option value="all">Mọi ngôn ngữ</option>
+            </select>
+            <select id="ep-filter-ypp" aria-label="Trạng thái kiếm tiền">
+              <option value="all" data-i18n="epYppAll">Mọi mức YPP</option>
+              <option value="ypp_safe" data-i18n="epYppSafe">🟢 An toàn bật YPP</option>
+              <option value="ai_label" data-i18n="epYppAi">🟡 Cần gắn nhãn AI</option>
+              <option value="ypp_caution" data-i18n="epYppCaution">🟡 YPP Trung bình (Fair Use)</option>
+              <option value="no_ypp_redub" data-i18n="epYppNo">🔴 Không bật YPP / Rủi ro cao</option>
+            </select>
+            <select id="ep-filter-status" aria-label="Trạng thái render">
+              <option value="all">Mọi trạng thái</option>
+              <option value="rendered">✅ Đã có final.mp4</option>
+              <option value="draft">⏳ Chưa render MP4</option>
+              <option value="has_warnings">⚠ Có cảnh báo / lỗi QA</option>
+            </select>
+            <span class="hint ep-count-pill" id="ep-count"></span>
+            <button type="button" class="btn btn-sm" id="ep-filter-reset" hidden>↺ Xoá lọc</button>
+          </section>
 
-          <section aria-labelledby="h-stage" id="episode-stage">
+          <div class="manage-layout">
+            <aside aria-labelledby="h-eps">
+              <h2 id="h-eps" data-i18n="hEpisodes">Các tập</h2>
+              <ul class="episode-list" id="episode-list"></ul>
+            </aside>
+
+            <section aria-labelledby="h-stage" id="episode-stage">
             <div class="stage-head">
               <h2 id="h-stage" data-i18n="hStageDefault">Chọn một tập</h2>
-              <button type="button" class="btn btn-sm" id="ep-reveal-btn" hidden data-i18n="btnRevealFolder">📂 Mở thư mục</button>
+              <div class="stage-head-actions">
+                <button type="button" class="btn btn-sm" id="ep-reveal-btn" hidden data-i18n="btnRevealFolder">📂 Mở thư mục</button>
+                <button type="button" class="btn btn-sm btn-danger" id="ep-delete-btn" hidden data-i18n="btnDeleteEp">🗑 Xóa tập</button>
+              </div>
             </div>
+
+            <div id="ep-dub-banner" class="dub-banner" role="alert" hidden></div>
+            <div id="ep-recap-banner" class="recap-stage-panel" hidden></div>
+            <div id="ep-compliance-banner" class="compliance-banner" hidden></div>
 
             <div class="media-bay">
               <video id="ep-video" controls width="270" height="480" hidden></video>
@@ -454,6 +603,14 @@
               </details>
             </div>
 
+            <div class="blind-qa-panel" id="blind-qa-panel" hidden>
+              <div class="stepper-head">
+                <h3>🔍 Blind Director QA (Gemini Web · 0 token AGY)</h3>
+                <button type="button" class="btn btn-sm primary" id="btn-blind-qa-web">🔍 Chấm ảnh Stills QA bằng Gemini Web</button>
+              </div>
+              <div id="blind-qa-result" class="blind-qa-result" hidden></div>
+            </div>
+
             <section class="ai-workbench" id="ai-workbench" hidden aria-labelledby="h-ai-wb">
               <div class="ai-wb-head">
                 <div>
@@ -461,7 +618,8 @@
                   <p class="hint" id="ai-wb-summary"></p>
                 </div>
                 <div class="ai-wb-actions">
-                  <a id="ai-open-flow" class="btn primary" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer" data-i18n="btnOpenFlow">Mở Google Flow ↗</a>
+                  <button type="button" class="btn primary" id="ai-flow-auto-btn" data-i18n="btnFlowAuto">🤖 Tự chạy Flow (Playwright)</button>
+                  <a id="ai-open-flow" class="btn" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer" data-i18n="btnOpenFlow">Mở Google Flow ↗</a>
                   <button type="button" class="btn" id="ai-extract-chains-btn" data-i18n="btnExtractChains">Trích khung cuối (Chain)</button>
                   <button type="button" class="btn" id="ai-refresh-btn" data-i18n="btnRefreshDownloads">Quét ~/Downloads</button>
                   <button type="button" class="btn" id="ai-placeholder-btn" data-i18n="btnMockDraft">Dựng nháp Mock</button>
@@ -508,6 +666,7 @@
               </div>
             </details>
           </section>
+          </div>
         </div>
       </div>
 
@@ -601,10 +760,51 @@
     </form>
   </dialog>
 
+  <dialog id="delete-ep-dialog" aria-labelledby="delete-ep-title">
+    <h1 id="delete-ep-title" data-i18n="dlgDeleteEpTitle">Xác nhận xóa tập video</h1>
+    <p id="delete-ep-body" class="hint"></p>
+    <form method="dialog" class="dialog-actions">
+      <button class="btn" value="cancel" autofocus data-i18n="dlgCancel">Huỷ</button>
+      <button class="btn btn-danger" value="confirm" data-i18n="dlgDeleteEpConfirm">🗑 Xác nhận xóa vĩnh viễn</button>
+    </form>
+  </dialog>
+
   <dialog id="trend-settings-dialog" closedby="any" aria-labelledby="trend-settings-title">
     <h1 id="trend-settings-title" data-i18n="dlgSettingsTitle">Cài đặt Nguồn Trend Radar</h1>
     <p class="hint">Tất cả 14 nguồn đã chạy mặc định 0-Key + Local CLIP ONNX (0 token). Điền <strong>Gemini API Key</strong> miễn phí bên dưới nếu bạn muốn dùng nút <em>Duyệt chuẩn 16 clip</em> gọi thẳng Gemini Flash API (~1.5K token/16 clip, không qua Agent).</p>
     <div class="form-grid">
+      <div class="gw-settings-box wide">
+        <div class="gw-settings-head">
+          <strong>🤖 Chế độ AI xử lý (Giảm token Antigravity)</strong>
+          <span class="badge" id="set-gw-status">Đang kiểm tra…</span>
+        </div>
+        <p class="hint"><strong>Hybrid (Khuyên dùng):</strong> Dịch lồng tiếng, Trend DNA/Vision, Motion &amp; AI Video → Gemini Web (0 token AGY); riêng 3D (<code>threejs-2d3d</code>) &amp; Code Engine mới → Antigravity. <strong>Gemini Web:</strong> Đẩy cả 3D sang Chrome (bật <em>Enhanced</em> bên dưới để bơm đủ Skill + <code>prefabs.js</code> + tự sửa 3D theo ảnh).</p>
+        <div class="gw-settings-row">
+          <label for="set-llm-mode">Chế độ mặc định
+            <select id="set-llm-mode">
+              <option value="antigravity">⚡ Antigravity Agent (IDE — giữ nguyên chế độ cũ)</option>
+              <option value="hybrid">🔀 Hybrid (Khuyên dùng · 3D→AGY, còn lại→Gemini Web)</option>
+              <option value="gemini_web">🌐 Gemini Web (Toàn bộ qua Chrome · 0 token AGY)</option>
+            </select>
+          </label>
+          <div style="display:grid;gap:6px;">
+            <label class="gw-check-lbl">
+              <input type="checkbox" id="set-gw-enhanced" checked>
+              <span>✨ <strong>Gemini Web Enhanced</strong> (Bơm đủ Skill &amp; Luật Vàng, đính kèm nguyên file <code>prefabs.js</code> + world mẫu, tự gửi ảnh <code>stills_qa.jpg</code> để sửa lỗi 3D)</span>
+            </label>
+            <label class="gw-check-lbl">
+              <input type="checkbox" id="set-gw-autopipe" checked>
+              <span>Tự chạy CLI sau khi Gemini Web trả kịch bản (validate → audio:preview → stills)</span>
+            </label>
+          </div>
+        </div>
+        <div class="gw-btn-row">
+          <button type="button" class="btn btn-sm primary" id="btn-gw-login">🔑 Mở Chrome đăng nhập Gemini Web</button>
+          <button type="button" class="btn btn-sm" id="btn-gw-verify">✓ Kiểm tra đăng nhập</button>
+          <button type="button" class="btn btn-sm" id="btn-gw-test">🧪 Test kết nối</button>
+        </div>
+      </div>
+
       <label for="set-gemini-key" class="wide">
         <span class="label-head">
           <span>Gemini API Key (cho nút Duyệt chuẩn 16 clip)</span>
@@ -637,18 +837,36 @@
       <label for="set-rd-secret">Reddit Client Secret (tùy chọn)
         <input id="set-rd-secret" type="password" placeholder="Secret ứng dụng Reddit (script)">
       </label>
-      <label for="set-dy-url" class="wide">Douyin / TikTok Docker API URL (tùy chọn — local)
+      <label for="set-dy-url" class="wide">
+        <span class="label-head">
+          <span>Douyin / TikTok Docker API URL (tùy chọn nâng cao — video Douyin thật &amp; TikTok không giới hạn)</span>
+        </span>
         <input id="set-dy-url" type="text" placeholder="Ví dụ: http://127.0.0.1:8080">
+        <small class="hint" style="margin:3px 0 0;">Chạy cách ly 1 lệnh: <code>docker compose -f docker-compose.trend-api.yml up -d</code> (chỉ mở localhost 127.0.0.1:8080, không mount ổ cứng).</small>
       </label>
-      <label for="set-apify-token" class="wide">Apify API Token (tùy chọn — fallback TikTok nếu cần)
+      <label for="set-apify-token" class="wide">Apify API Token (tùy chọn — fallback TikTok/Facebook Reels nếu cần)
         <input id="set-apify-token" type="password" placeholder="apify_api_... (tùy chọn)">
       </label>
       <label for="set-region">Khu vực mặc định
         <select id="set-region">
-          <option value="VN">VN</option>
-          <option value="US">US</option>
-          <option value="GLOBAL">GLOBAL</option>
-          <option value="CN">CN</option>
+          <option value="ALL">🌍 Tất cả các nước (ALL)</option>
+          <option value="TIER1">💰 Tier-1 RPM Cao (US·UK·CA·AU)</option>
+          <option value="ASIA">🌏 Châu Á (ASIA)</option>
+          <option value="US">🇺🇸 Hoa Kỳ (US)</option>
+          <option value="VN">🇻🇳 Việt Nam (VN)</option>
+          <option value="GB">🇬🇧 Anh Quốc (GB)</option>
+          <option value="CA">🇨🇦 Canada (CA)</option>
+          <option value="AU">🇦🇺 Úc (AU)</option>
+          <option value="JP">🇯🇵 Nhật Bản (JP)</option>
+          <option value="KR">🇰🇷 Hàn Quốc (KR)</option>
+          <option value="DE">🇩🇪 Đức (DE)</option>
+          <option value="FR">🇫🇷 Pháp (FR)</option>
+          <option value="BR">🇧🇷 Brazil (BR)</option>
+          <option value="IN">🇮🇳 Ấn Độ (IN)</option>
+          <option value="TH">🇹🇭 Thái Lan (TH)</option>
+          <option value="ID">🇮🇩 Indonesia (ID)</option>
+          <option value="TW">🇹🇼 Đài Loan (TW)</option>
+          <option value="CN">🇨🇳 Trung Quốc (CN)</option>
         </select>
       </label>
       <label for="set-autoscan">Tự quét ngầm (phút, 0 = tắt)
@@ -687,6 +905,58 @@
     <div class="dialog-actions">
       <button type="button" class="btn" id="fmt-cancel-btn" data-i18n="dlgCancel">Huỷ</button>
       <button type="button" class="btn primary" id="fmt-confirm-btn" data-i18n="btnConfirmSaveFormat">Lưu vào Thư viện Studio</button>
+    </div>
+  </dialog>
+
+  <dialog id="platform-regions-dialog" closedby="any" aria-labelledby="plat-regions-title">
+    <h1 id="plat-regions-title">🌐 Gán vùng riêng cho từng nền tảng (Nâng cao)</h1>
+    <p class="hint">Mặc định mọi nền tảng theo bộ chọn Khu vực chung. Bạn có thể ghim vùng riêng ở đây — ví dụ <strong>YouTube Mỹ (US) + TikTok Việt Nam (VN) + Bilibili Trung Quốc (CN)</strong> cùng lúc.</p>
+    <div class="form-grid" id="plat-regions-form"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="plat-regions-reset-btn">♻️ Đặt lại theo vùng chung</button>
+      <button type="button" class="btn" id="plat-regions-cancel-btn">Đóng</button>
+      <button type="button" class="btn primary" id="plat-regions-save-btn">Lưu &amp; Quét lại</button>
+    </div>
+  </dialog>
+
+  <dialog id="save-niche-dialog" closedby="any" aria-labelledby="save-niche-title">
+    <h1 id="save-niche-title">⭐ Lưu Ngách Săn Trend Yêu Thích</h1>
+    <div class="form-grid">
+      <label for="niche-save-name" class="wide">Tên hiển thị của ngách
+        <input id="niche-save-name" type="text" required placeholder="Ví dụ: Kiếm tiền AI Mỹ · Kinh dị có thật">
+      </label>
+      <label for="niche-save-icon">Biểu tượng (Emoji)
+        <input id="niche-save-icon" type="text" value="⭐" maxlength="4">
+      </label>
+      <label for="niche-save-region">Vùng ưu tiên khi bấm ngách (tuỳ chọn)
+        <select id="niche-save-region">
+          <option value="">Giữ vùng đang chọn</option>
+          <option value="ALL">🌍 Tất cả các nước</option>
+          <option value="TIER1">💰 Tier-1 (US·UK·CA·AU)</option>
+          <option value="US">🇺🇸 Mỹ (US)</option>
+          <option value="VN">🇻🇳 Việt Nam (VN)</option>
+          <option value="JP">🇯🇵 Nhật (JP)</option>
+          <option value="KR">🇰🇷 Hàn (KR)</option>
+          <option value="GB">🇬🇧 Anh (UK)</option>
+          <option value="CN">🇨🇳 Trung Quốc (CN)</option>
+        </select>
+      </label>
+      <label for="niche-save-keywords" class="wide">Từ khóa tìm kiếm (cách nhau bằng dấu phẩy — tối đa 8 cụm)
+        <input id="niche-save-keywords" type="text" required placeholder="VD: ai automation tutorial, faceless youtube ai, ai tools 2026">
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="niche-save-cancel-btn">Huỷ</button>
+      <button type="button" class="btn primary" id="niche-save-confirm-btn">⭐ Lưu ngách</button>
+    </div>
+  </dialog>
+
+  <dialog id="cache-manager-dialog" closedby="any" aria-labelledby="cache-mgr-title">
+    <h1 id="cache-mgr-title">💾 Quản lý Cache Dữ liệu Săn Trend</h1>
+    <div id="cache-mgr-body" class="cache-mgr-body"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="cache-mgr-refresh-btn">↻ Làm mới</button>
+      <button type="button" class="btn" id="cache-mgr-close-btn">Đóng</button>
     </div>
   </dialog>
 

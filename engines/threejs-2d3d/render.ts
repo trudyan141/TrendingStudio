@@ -12,7 +12,16 @@ const ffmpegPath = require('ffmpeg-static') as string;
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.hdr': 'application/octet-stream',
+  '.exr': 'application/octet-stream',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
 };
 
 function getFlag(name: string): string | undefined {
@@ -24,25 +33,52 @@ function hasFlag(name: string): boolean {
   return process.argv.includes(name);
 }
 
-function startStaticServer(sceneDir: string, threeDir: string): Promise<{ url: string; close: () => void }> {
+function safeResolveUnder(rootDir: string, relPath: string): string | null {
+  const clean = relPath.replace(/^\/+/, '');
+  const full = resolve(rootDir, clean);
+  const rootPrefix = rootDir.endsWith('/') ? rootDir : `${rootDir}/`;
+  if (full !== rootDir && !full.startsWith(rootPrefix)) return null;
+  return full;
+}
+
+function startStaticServer(
+  sceneDir: string,
+  threeBuildDir: string,
+  threeAddonsDir: string,
+  vendorDir: string,
+  assetsDir: string
+): Promise<{ url: string; close: () => void }> {
   return new Promise((resolvePromise) => {
     const server = createServer((req, res) => {
-      const reqPath = (req.url ?? '/').split('?')[0];
+      const reqPath = decodeURIComponent((req.url ?? '/').split('?')[0]);
       if (reqPath === '/favicon.ico') {
         res.writeHead(204);
         res.end();
         return;
       }
-      const filePath = reqPath.startsWith('/three/')
-        ? resolve(threeDir, reqPath.replace('/three/', ''))
-        : resolve(sceneDir, reqPath === '/' ? 'scene.html' : reqPath.replace(/^\//, ''));
 
-      if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
+      let filePath: string | null = null;
+      if (reqPath.startsWith('/three/addons/')) {
+        filePath = safeResolveUnder(threeAddonsDir, reqPath.slice('/three/addons/'.length));
+      } else if (reqPath.startsWith('/three/')) {
+        filePath = safeResolveUnder(threeBuildDir, reqPath.slice('/three/'.length));
+      } else if (reqPath.startsWith('/vendor/')) {
+        filePath = safeResolveUnder(vendorDir, reqPath.slice('/vendor/'.length));
+      } else if (reqPath.startsWith('/assets/')) {
+        filePath = safeResolveUnder(assetsDir, reqPath.slice('/assets/'.length));
+      } else {
+        filePath = safeResolveUnder(sceneDir, reqPath === '/' ? 'scene.html' : reqPath.slice(1));
+      }
+
+      if (!filePath || !existsSync(filePath) || statSync(filePath).isDirectory()) {
         res.writeHead(404);
         res.end('Not found');
         return;
       }
-      res.writeHead(200, { 'Content-Type': MIME_TYPES[extname(filePath)] ?? 'application/octet-stream' });
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      });
       createReadStream(filePath).pipe(res);
     });
     server.listen(0, '127.0.0.1', () => {
@@ -59,32 +95,66 @@ function findChrome(): string {
     : '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
 }
 
-async function launchBrowserPage(chromePath: string, url: string, timeline: Timeline) {
-  const browser = await chromium.launch({
-    executablePath: chromePath,
-    headless: true,
-    args: ['--enable-webgl', '--ignore-gpu-blocklist', '--use-gl=angle', '--use-angle=swiftshader', '--no-sandbox'],
-  });
-  const page = await browser.newPage({ viewport: { width: timeline.width, height: timeline.height } });
-  page.on('pageerror', (err) => console.error('[PAGEERROR]', err));
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') console.error('[CONSOLE ERROR]', msg.text());
-  });
-  await page.goto(url, { waitUntil: 'networkidle' });
-  await page.waitForFunction(() => typeof (window as unknown as { initTimeline?: unknown }).initTimeline === 'function', {
-    timeout: 10000,
-  });
-  await page.evaluate((tl) => {
-    return (window as unknown as { initTimeline: (t: Timeline) => Promise<void> | void }).initTimeline(tl);
-  }, timeline);
-  return { browser, page };
+function buildGpuLaunchArgs(gpuMode: string): string[] {
+  const mode = gpuMode.toLowerCase();
+  const useMetal = mode === 'metal' || (mode === 'auto' && process.platform === 'darwin');
+  if (useMetal) {
+    return ['--enable-webgl', '--enable-gpu', '--ignore-gpu-blocklist', '--use-gl=angle', '--use-angle=metal', '--no-sandbox'];
+  }
+  return ['--enable-webgl', '--ignore-gpu-blocklist', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'];
 }
 
-async function renderStills(timeline: Timeline, serverUrl: string, chromePath: string, outDir: string) {
+let loggedGpuBackend = false;
+
+async function launchBrowserPage(chromePath: string, url: string, timeline: Timeline, gpuMode = 'auto') {
+  const modesToTry =
+    gpuMode === 'auto' && process.platform === 'darwin' ? ['metal', 'swiftshader'] : [gpuMode];
+
+  let lastErr: unknown = null;
+  for (const mode of modesToTry) {
+    const browser = await chromium.launch({
+      executablePath: chromePath,
+      headless: true,
+      args: buildGpuLaunchArgs(mode),
+    });
+    try {
+      const page = await browser.newPage({ viewport: { width: timeline.width, height: timeline.height } });
+      page.on('pageerror', (err) => console.error('[PAGEERROR]', err));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') console.error('[CONSOLE ERROR]', msg.text());
+      });
+      await page.goto(url, { waitUntil: 'networkidle' });
+      await page.waitForFunction(() => typeof (window as unknown as { initTimeline?: unknown }).initTimeline === 'function', {
+        timeout: 15000,
+      });
+      if (!loggedGpuBackend) {
+        loggedGpuBackend = true;
+        const gpuInfo = await page.evaluate(() => {
+          const gl = (document.getElementById('gl') as HTMLCanvasElement | null)?.getContext('webgl2');
+          const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+          return ext && gl ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : 'unknown';
+        });
+        console.error(`[render:2d3d] GPU (${mode}): ${gpuInfo}`);
+      }
+      await page.evaluate((tl) => {
+        return (window as unknown as { initTimeline: (t: Timeline) => Promise<void> | void }).initTimeline(tl);
+      }, timeline);
+      return { browser, page };
+    } catch (err) {
+      lastErr = err;
+      await browser.close().catch(() => {});
+      if (mode === modesToTry[modesToTry.length - 1]) throw err;
+      console.error(`[render:2d3d] GPU mode "${mode}" failed, falling back...`, (err as Error).message);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Failed to launch headless WebGL browser');
+}
+
+async function renderStills(timeline: Timeline, serverUrl: string, chromePath: string, outDir: string, gpuMode: string) {
   const stillsDir = resolve(outDir, 'stills');
   rmSync(stillsDir, { recursive: true, force: true });
   mkdirSync(stillsDir, { recursive: true });
-  const { browser, page } = await launchBrowserPage(chromePath, serverUrl, timeline);
+  const { browser, page } = await launchBrowserPage(chromePath, serverUrl, timeline, gpuMode);
 
   const isContinuousShots = timeline.scenes.length <= 12;
   const sampleRatios: Array<[string, number]> = isContinuousShots
@@ -101,6 +171,7 @@ async function renderStills(timeline: Timeline, serverUrl: string, chromePath: s
   const orderedFiles: string[] = [];
   const metricFailures: Array<{ shot: number; t: number; type: string; detail: string }> = [];
   const seenKeys = new Set<string>();
+  const camSamples: Array<{ shot: number; distance: number; azimuthDeg: number; elevationDeg: number; fov: number; shotIntent: string }> = [];
 
   for (const scene of timeline.scenes) {
     for (const [suffix, ratio] of sampleRatios) {
@@ -124,11 +195,23 @@ async function renderStills(timeline: Timeline, serverUrl: string, chromePath: s
               ok: boolean;
               t: number;
               shot: number;
+              shotIntent?: string;
+              camera?: { distance: number; azimuthDeg: number; elevationDeg: number; fov: number };
               issues: Array<{ shot: number; type: string; detail: string }>;
             };
           }
         ).inspectFrameMetrics(timeSec);
       }, t);
+      if (res.camera) {
+        camSamples.push({
+          shot: res.shot,
+          distance: res.camera.distance,
+          azimuthDeg: res.camera.azimuthDeg,
+          elevationDeg: res.camera.elevationDeg,
+          fov: res.camera.fov,
+          shotIntent: res.shotIntent ?? 'hero_framing',
+        });
+      }
       for (const iss of res.issues) {
         const key = `${iss.shot}|${iss.type}|${iss.detail.split('(')[0]}`;
         if (!seenKeys.has(key)) {
@@ -141,6 +224,15 @@ async function renderStills(timeline: Timeline, serverUrl: string, chromePath: s
 
   await browser.close();
 
+  const distances = camSamples.map((c) => c.distance);
+  const azimuths = camSamples.map((c) => c.azimuthDeg);
+  const elevations = camSamples.map((c) => c.elevationDeg);
+  const minDist = distances.length ? Math.min(...distances) : 0;
+  const maxDist = distances.length ? Math.max(...distances) : 0;
+  const scaleRatio = minDist > 0 ? Number((maxDist / minDist).toFixed(2)) : 1;
+  const azSpread = azimuths.length ? Number((Math.max(...azimuths) - Math.min(...azimuths)).toFixed(1)) : 0;
+  const elSpread = elevations.length ? Number((Math.max(...elevations) - Math.min(...elevations)).toFixed(1)) : 0;
+
   const qaMetricsPath = resolve(outDir, 'qa_metrics.json');
   writeFileSync(
     qaMetricsPath,
@@ -150,6 +242,14 @@ async function renderStills(timeline: Timeline, serverUrl: string, chromePath: s
         totalShots: timeline.scenes.length,
         recommendedMaxRounds: timeline.scenes.length >= 9 ? 3 : 2,
         issueCount: metricFailures.length,
+        cameraDiversity: {
+          minDistanceM: Number(minDist.toFixed(2)),
+          maxDistanceM: Number(maxDist.toFixed(2)),
+          scaleRatio,
+          azimuthSpreadDeg: azSpread,
+          elevationSpreadDeg: elSpread,
+          intentsUsed: [...new Set(camSamples.map((c) => c.shotIntent))],
+        },
         issues: metricFailures,
       },
       null,
@@ -188,7 +288,8 @@ async function renderVideoParallel(
   serverUrl: string,
   chromePath: string,
   outMp4: string,
-  workersCount: number
+  workersCount: number,
+  gpuMode: string
 ) {
   const totalFrames = Math.ceil(timeline.totalDurationSec * timeline.fps);
   const tmpFramesDir = resolve(dirname(outMp4), '.tmp_frames');
@@ -204,7 +305,7 @@ async function renderVideoParallel(
       const endFrame = Math.min(totalFrames, startFrame + chunkSize);
       if (startFrame >= endFrame) return;
 
-      const { browser, page } = await launchBrowserPage(chromePath, serverUrl, timeline);
+      const { browser, page } = await launchBrowserPage(chromePath, serverUrl, timeline, gpuMode);
       for (let frame = startFrame; frame < endFrame; frame++) {
         const t = frame / timeline.fps;
         const b64 = await page.evaluate((timeSec) => {
@@ -266,17 +367,24 @@ async function main() {
   const timelinePath = resolve(getFlag('--timeline') ?? 'workspace/output/demo_01/timeline.json');
   const outMp4 = resolve(getFlag('--out') ?? resolve(dirname(timelinePath), 'video_raw.mp4'));
   const workers = Math.max(1, Number(getFlag('--workers') ?? '4'));
+  const gpuMode = getFlag('--gpu') ?? 'auto';
   const stillsOnly = hasFlag('--stills-only');
   const timeline = JSON.parse(readFileSync(timelinePath, 'utf8')) as Timeline;
 
-  const server = await startStaticServer(resolve('engines/threejs-2d3d'), resolve('node_modules/three/build'));
+  const server = await startStaticServer(
+    resolve('engines/threejs-2d3d'),
+    resolve('node_modules/three/build'),
+    resolve('node_modules/three/examples/jsm'),
+    resolve('node_modules'),
+    resolve('workspace/assets')
+  );
   const chromePath = findChrome();
 
   try {
     if (stillsOnly) {
-      await renderStills(timeline, server.url, chromePath, dirname(timelinePath));
+      await renderStills(timeline, server.url, chromePath, dirname(timelinePath), gpuMode);
     } else {
-      await renderVideoParallel(timeline, server.url, chromePath, outMp4, workers);
+      await renderVideoParallel(timeline, server.url, chromePath, outMp4, workers, gpuMode);
     }
   } finally {
     server.close();

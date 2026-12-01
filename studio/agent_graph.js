@@ -480,13 +480,25 @@ export function initAgentMonitor({ onOpenTab } = {}) {
       ? `<span class="badge bad">⚠ ${totals.cacheMissSpikes} ${t('kpiSpike')}</span>`
       : `<span class="badge ok">${t('kpiCacheOk')}</span>`;
 
-    const bd = totals.cacheMissBreakdown ?? { modelSwitch: 0, ttlExpired: 0, prefixInvalidated: 0 };
+    const bd = totals.cacheMissBreakdown ?? {
+      modelSwitch: 0,
+      ttlExpired: 0,
+      serverCacheMiss: 0,
+      checkpointRewind: 0,
+      prefixInvalidated: 0,
+    };
     const parts = [];
     if (bd.modelSwitch > 0) parts.push(`${bd.modelSwitch}x ${t('cacheModelSwitch')}`);
     if (bd.ttlExpired > 0) parts.push(`${bd.ttlExpired}x ${t('cacheTtlExpired')}`);
+    if (bd.serverCacheMiss > 0) parts.push(`${bd.serverCacheMiss}x ${t('cacheServerMiss')}`);
+    if (bd.checkpointRewind > 0) parts.push(`${bd.checkpointRewind}x ${t('cacheCheckpointRewind')}`);
     if (bd.prefixInvalidated > 0) parts.push(`${bd.prefixInvalidated}x ${t('cachePrefixInvalidated')}`);
     const breakdownHtml = totals.cacheMissSpikes > 0 && parts.length > 0
       ? `<div class="ag-cache-breakdown">${t('cacheBreakTitle')} ${parts.join(' · ')}</div>`
+      : '';
+    const ctxTokens = Number(totals.latestContextTokens || 0);
+    const ctxWarnHtml = ctxTokens >= 200_000
+      ? `<div class="ag-ctx-warn">${t('ctxHeavyWarn').replace('{k}', String(Math.round(ctxTokens / 1000)))}</div>`
       : '';
 
     kpi.innerHTML = `
@@ -502,6 +514,7 @@ export function initAgentMonitor({ onOpenTab } = {}) {
         </div>
       </div>
       ${breakdownHtml}
+      ${ctxWarnHtml}
       <div class="ag-stack-bar" role="img" aria-label="Token ratio">
         <span class="bar-uncached" style="width:${pUn}%"></span>
         <span class="bar-cache" style="width:${pCa}%"></span>

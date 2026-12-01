@@ -7,5 +7,35 @@
     "sourceUrl": "https://freesound.org/people/younoise/sounds/569642",
     "durationSec": 38.45,
     "downloadedAt": "2026-11-27T17:48:08.722Z"
+  },
+  {
+    "filename": "cc0_ov_busy_room_ambience_people_talking_in_backg.mp3",
+    "title": "Busy Room Ambience / People talking in background #2",
+    "creator": "Breviceps",
+    "license": "CC0",
+    "sourceUrl": "https://freesound.org/people/Breviceps/sounds/465699",
+    "category": "corporate",
+    "durationSec": 27.56,
+    "downloadedAt": "2026-12-01T09:52:40.235Z"
+  },
+  {
+    "filename": "cc0_ov_sad_war_music_01.mp3",
+    "title": "Sad War Music 01",
+    "creator": "Magmi.Soundtracks",
+    "license": "CC0",
+    "sourceUrl": "https://freesound.org/people/Magmi.Soundtracks/sounds/507206",
+    "category": "emotional",
+    "durationSec": 237.43,
+    "downloadedAt": "2026-12-01T09:53:52.436Z"
+  },
+  {
+    "filename": "cc0_ov_ambient_sounds_13_mp3.mp3",
+    "title": "ambient sounds 13.mp3",
+    "creator": "burning-mir",
+    "license": "CC0",
+    "sourceUrl": "https://freesound.org/people/burning-mir/sounds/117358",
+    "category": "cinematic",
+    "durationSec": 109.79,
+    "downloadedAt": "2026-12-01T11:26:43.509Z"
   }
 ]

@@ -17,10 +17,25 @@
     <canvas id="hud" width="1080" height="1920"></canvas>
   </div>
 
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/three/three.module.js",
+        "three/addons/": "/three/addons/",
+        "three/examples/jsm/": "/three/addons/",
+        "postprocessing": "/vendor/postprocessing/build/index.js",
+        "n8ao": "/vendor/n8ao/dist/N8AO.js",
+        "simplex-noise": "/vendor/simplex-noise/dist/esm/simplex-noise.js"
+      }
+    }
+  </script>
+
   <script type="module">
-    import * as THREE from '/three/three.module.js';
+    import * as THREE from 'three';
     import { createCharacterRig } from '/characters.js';
     import { applyCinematicCamera } from '/camera_rig.js';
+    import { createCinemaLightingRig, enableShadowsRecursive } from '/lighting_rig.js';
+    import { createCinemaRenderPipeline } from '/render_pipeline.js';
     import {
       addCyl,
       addOutlinedBox,
@@ -43,22 +58,29 @@
     const hudCanvas = document.getElementById('hud');
     const hudCtx = hudCanvas.getContext('2d');
 
-    const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+    const renderer = new THREE.WebGLRenderer({
+      canvas: glCanvas,
+      antialias: false,
+      powerPreference: 'high-performance',
+      stencil: false,
+      depth: true,
+      preserveDrawingBuffer: true,
+    });
     renderer.setSize(1080, 1920, false);
-    renderer.shadowMap.enabled = false;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#1e293b');
-    scene.fog = new THREE.FogExp2('#1e293b', 0.016);
+    scene.fog = new THREE.FogExp2('#1e293b', 0.014);
 
-    const camera = new THREE.PerspectiveCamera(48, 1080 / 1920, 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(48, 1080 / 1920, 0.08, 420);
 
-    scene.add(new THREE.HemisphereLight('#e0f2fe', '#334155', 1.05));
-    const keyLight = new THREE.DirectionalLight('#fff3db', 1.45);
-    keyLight.position.set(5, 9, 6);
-    scene.add(keyLight);
+    // Cinema 3-Point Lighting + PCFSoftShadowMap 2048px + PMREM IBL + Physical Sky
+    const lightingRig = createCinemaLightingRig(renderer, scene);
+    const keyLight = lightingRig.keyLight;
+
+    // Cinema HDR Post-Processing (N8AO + Rack-Focus DoF + Mipmap Bloom + AgX + Vignette + SMAA)
+    const pipeline = createCinemaRenderPipeline(renderer, scene, camera, { width: 1080, height: 1920 });
+    const cinemaContext = { renderer, lightingRig, pipeline };
 
     // Warm Wood Cafe Floor & Asphalt Road Floor (for outdoor parking barrier)
     const woodFloorMat = new THREE.MeshLambertMaterial({ map: makeWoodTexture('#7c5338', '#543622') });
@@ -263,6 +285,7 @@
 
     let timelineData = null;
     let customWorld = null;
+    let lastCameraTelemetry = null;
     const rigs = {};
     const cafeWorldObjects = [
       floor,
@@ -291,7 +314,9 @@
         cafeWorldObjects.forEach((obj) => (obj.visible = false));
         const mod = await import(`/worlds/${tl.world}.js`);
         const factory = mod.createWorld || mod.createNakedStreetWorld;
-        customWorld = factory(scene, keyLight);
+        customWorld = factory(scene, keyLight, cinemaContext);
+        // Safety net: ensure all solid world meshes cast & receive soft shadows even for legacy or external-LLM worlds
+        enableShadowsRecursive(scene, { cast: true, receive: true });
       }
     };
 
@@ -368,7 +393,8 @@
         if (!customWorld) return;
         cafeWorldObjects.forEach((obj) => (obj.visible = false));
         customWorld.update(t, activeScene, p, liveActorPositions);
-        customWorld.applyCamera(activeScene.camera, p, t, camera);
+        const camOut = customWorld.applyCamera(activeScene.camera, p, t, camera, pipeline);
+        lastCameraTelemetry = camOut && typeof camOut === 'object' ? camOut : null;
       } else {
         const isDark = loc === 'router_room';
         const isOutdoor = loc === 'storefront' || loc === 'parking_barrier';
@@ -447,7 +473,7 @@
         });
       });
 
-      renderer.render(scene, camera);
+      pipeline.render();
       drawHud(getActiveSubtitleText(t));
     };
 
@@ -483,6 +509,9 @@
       camera.updateMatrixWorld(true);
 
       const activeScene = getActiveScene(t);
+      const shotIntent = lastCameraTelemetry?.shotIntent || activeScene?.shotIntent || 'hero_framing';
+      const allowOffscreenActors =
+        shotIntent === 'macro_insert' || shotIntent === 'prop_focus' || shotIntent === 'landscape_reveal';
       const issues = [];
       const rigMeshes = new Set(Object.values(rigs).map((r) => r.mesh));
       const rigShadows = new Set(Object.values(rigs).map((r) => r.shadow));
@@ -505,37 +534,49 @@
             maxY = Math.max(maxY, _v.y);
           }
         }
-        if (minX < -1.03 || maxX > 1.03) {
-          issues.push({ shot: activeScene?.id ?? 0, type: 'CLIPPED_EDGE', detail: `Actor "${id}" outside horizontal margin (ndcX=[${minX.toFixed(2)}, ${maxX.toFixed(2)}])` });
-        }
-        if (maxY > 0.99) {
-          issues.push({ shot: activeScene?.id ?? 0, type: 'CLIPPED_TOP', detail: `Actor "${id}" clipped top border (ndcY=${maxY.toFixed(2)})` });
+        if (!allowOffscreenActors) {
+          if (minX < -1.03 || maxX > 1.03) {
+            issues.push({ shot: activeScene?.id ?? 0, type: 'CLIPPED_EDGE', detail: `Actor "${id}" outside horizontal margin (ndcX=[${minX.toFixed(2)}, ${maxX.toFixed(2)}])` });
+          }
+          if (maxY > 0.99) {
+            issues.push({ shot: activeScene?.id ?? 0, type: 'CLIPPED_TOP', detail: `Actor "${id}" clipped top border (ndcY=${maxY.toFixed(2)})` });
+          }
         }
 
         // Subtitle safe-band check (face center near HUD subtitle line)
         const facePos = new THREE.Vector3(pos.x, pos.y + 1.42, pos.z);
         const faceNdc = facePos.clone().project(camera);
-        if (faceNdc.z < 1 && Math.abs(faceNdc.x) < 0.45 && faceNdc.y > -0.66 && faceNdc.y < -0.50) {
+        if (
+          faceNdc.z < 1 &&
+          Math.abs(faceNdc.x) < 0.45 &&
+          faceNdc.y > -0.66 &&
+          faceNdc.y < -0.50 &&
+          (!allowOffscreenActors || (lastCameraTelemetry?.distance ?? 8) < 12)
+        ) {
           issues.push({ shot: activeScene?.id ?? 0, type: 'SUBTITLE_FACE_OVERLAP', detail: `Subtitle band overlaps actor "${id}" face (ndcY=${faceNdc.y.toFixed(2)})` });
         }
 
-        // Camera Raycast occlusion check toward actor face
-        const faceDist = camera.position.distanceTo(facePos);
-        _dir.copy(facePos).sub(camera.position).normalize();
-        _raycaster.set(camera.position, _dir);
-        _raycaster.far = Math.max(0.1, faceDist - 0.35);
-        const hits = _raycaster.intersectObjects(scene.children, true);
-        for (const h of hits) {
-          if (!isWorldVisible(h.object)) continue;
-          if (rigMeshes.has(h.object) || rigShadows.has(h.object)) continue;
-          const mat = Array.isArray(h.object.material) ? h.object.material[0] : h.object.material;
-          if (mat && mat.transparent && (mat.opacity ?? 1) < 0.85) continue;
-          _box.setFromObject(h.object);
-          const sz = _box.getSize(new THREE.Vector3());
-          if (sz.y < 0.2) continue; // Ignore ground/road/runway planes
-          if (_box.max.y < pos.y + 1.05 && sz.y < 1.2) continue; // Ignore foreground low desk/counter below chest height
-          issues.push({ shot: activeScene?.id ?? 0, type: 'OCCLUDED_ACTOR', detail: `3D mesh blocks sightline to actor "${id}" at d=${h.distance.toFixed(2)}m` });
-          break;
+        // Camera Raycast occlusion check toward actor face (skip when macro/landscape shot intentionally focuses on prop/skyline)
+        if (!allowOffscreenActors) {
+          const faceDist = camera.position.distanceTo(facePos);
+          _dir.copy(facePos).sub(camera.position).normalize();
+          _raycaster.camera = camera;
+          _raycaster.set(camera.position, _dir);
+          _raycaster.far = Math.max(0.1, faceDist - 0.35);
+          const hits = _raycaster.intersectObjects(scene.children, true);
+          for (const h of hits) {
+            if (!isWorldVisible(h.object)) continue;
+            if (h.object.isSprite || h.object.isPoints) continue;
+            if (rigMeshes.has(h.object) || rigShadows.has(h.object)) continue;
+            const mat = Array.isArray(h.object.material) ? h.object.material[0] : h.object.material;
+            if (mat && mat.transparent && (mat.opacity ?? 1) < 0.85) continue;
+            _box.setFromObject(h.object);
+            const sz = _box.getSize(new THREE.Vector3());
+            if (sz.y < 0.2) continue; // Ignore ground/road/runway planes
+            if (_box.max.y < pos.y + 1.05 && sz.y < 1.2) continue; // Ignore foreground low desk/counter below chest height
+            issues.push({ shot: activeScene?.id ?? 0, type: 'OCCLUDED_ACTOR', detail: `3D mesh blocks sightline to actor "${id}" at d=${h.distance.toFixed(2)}m` });
+            break;
+          }
         }
 
         actorBoxes.push({
@@ -597,7 +638,26 @@
         }
       }
 
-      return { ok: issues.length === 0, t: Number(t.toFixed(2)), shot: activeScene?.id ?? 0, issues };
+      return {
+        ok: issues.length === 0,
+        t: Number(t.toFixed(2)),
+        shot: activeScene?.id ?? 0,
+        shotIntent,
+        camera: lastCameraTelemetry
+          ? {
+              distance: Number((lastCameraTelemetry.distance ?? 0).toFixed(2)),
+              azimuthDeg: Number((lastCameraTelemetry.azimuthDeg ?? 0).toFixed(1)),
+              elevationDeg: Number((lastCameraTelemetry.elevationDeg ?? 0).toFixed(1)),
+              fov: Number((lastCameraTelemetry.fov ?? camera.fov).toFixed(1)),
+            }
+          : {
+              distance: Number(camera.position.length().toFixed(2)),
+              azimuthDeg: Number(THREE.MathUtils.radToDeg(Math.atan2(camera.position.x, camera.position.z)).toFixed(1)),
+              elevationDeg: Number(THREE.MathUtils.radToDeg(Math.atan2(camera.position.y, Math.max(0.01, Math.hypot(camera.position.x, camera.position.z)))).toFixed(1)),
+              fov: Number(camera.fov.toFixed(1)),
+            },
+        issues,
+      };
     };
   </script>
 </body>

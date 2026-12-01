@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   createReadStream,
   createWriteStream,
@@ -6,17 +7,51 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
+import { createRequire } from 'node:module';
 import { extname, resolve, sep } from 'node:path';
-import { downloadCc0Bgm, searchOpenverseCc0Music } from '../core/audio/bgm_fetch.js';
-import { ENGLISH_VOICE_LIST } from '../core/tts/edge-tts.js';
+import { buildAntigravityEngineAddendum, resolveExecutionRoute } from '../core/llm/engine_contracts.js';
+import {
+  BGM_CATEGORIES,
+  BGM_LICENSE_TYPES,
+  downloadCc0Bgm,
+  listBgmCatalog,
+  saveUploadedBgm,
+  searchOpenverseCc0Music,
+  type BgmCategoryId,
+  type BgmLicenseTypeId,
+} from '../core/audio/bgm_fetch.js';
+import {
+  deleteCustomVoice,
+  readCustomVoicesMeta,
+  upsertCustomVoiceMeta,
+  VOICE_YPP_TAGS,
+  type VoiceYppTag,
+} from '../core/tts/custom_voices.js';
+import { ENGLISH_VOICE_LIST, synthesizeWithCache } from '../core/tts/edge-tts.js';
+import { postProcessVoiceAudio, resolveVoiceFormantAndPitch } from '../core/tts/formant_runner.js';
+import { getGeminiTtsQuotaSnapshot, synthesizeWithGeminiTtsCache } from '../core/tts/gemini-tts.js';
+import { synthesizeWithVieNeuCache } from '../core/tts/vieneu-tts.js';
+import {
+  GEMINI_VOICES,
+  getVoiceFxFilter,
+  listGeminiVoicesCatalog,
+  listVoiceCatalog,
+  recommendStyleForTopic,
+  recommendVoiceForTopic,
+  resolveVoiceYppInfo,
+  VOICE_FX_PRESETS,
+  VOICE_STYLE_PRESETS,
+} from '../core/tts/voice_catalog.js';
 import { estimateEpisodeCost } from '../engines/ai-video/cost.js';
 import { defaultAnchorRelPath, extractEpisodeChainFrames, inspectEpisodeAnchors } from '../engines/ai-video/anchors.js';
+import { automateGoogleFlowEpisode, isFlowAutomationBusy, readFlowState } from '../engines/ai-video/flow_browser.js';
 import { exportGoogleFlowPack, importFlowClip, listRecentDownloads } from '../engines/ai-video/providers/google_flow.js';
 import {
   AI_PROVIDERS,
@@ -41,10 +76,17 @@ import {
   type SaveFormatInput,
 } from '../core/formats/registry.js';
 import { PROVIDER_CATALOG } from '../core/trends/providers/registry.js';
+import { REGION_CATALOG } from '../core/trends/regions.js';
+import { deleteCustomNiche, listAllNiches, saveCustomNiche } from '../core/trends/niches.js';
+import { discoverNicheIdeas, scoreNicheOpportunity } from '../core/trends/niche_explorer.js';
 import {
+  analyzeDnaViaGemini,
   buildDnaAnalysisPrompt,
+  clearTrendCache,
+  getTrendCacheStats,
   inspectTrendUrl,
   listTrendsFromCache,
+  loadMoreTrends,
   readInspectedData,
   readTopicSummaryCache,
   runDirectGeminiVisionAudit,
@@ -56,6 +98,45 @@ import {
 } from '../core/trends/radar.js';
 import type { PlatformId, TrendScanFilter } from '../core/trends/types.js';
 import {
+  getGeminiWebStatus,
+  openGeminiWebLogin,
+  testGeminiWebConnection,
+  verifyGeminiWebLogin,
+} from '../core/llm/gemini_web.js';
+import {
+  analyzeDnaViaGeminiWeb,
+  auditDubTranslationViaGeminiWeb,
+  blindQaViaGeminiWeb,
+  createEpisodeViaGeminiWeb,
+  shortenDubSegmentsViaGeminiWeb,
+  summarizeTopicViaGeminiWeb,
+  translateDubViaGeminiWeb,
+  visionAuditViaGeminiWeb,
+} from '../core/llm/orchestrator.js';
+import {
+  auditDubProjectStatic,
+  buildTranslatePrompt,
+  checkDubProject,
+  dubDirFor,
+  dubIdFor,
+  extractDub,
+  readDub,
+  saveDubProject,
+} from '../core/dub/dub_store.js';
+import type { DubProject } from '../engines/postprocess/dub_pipeline.js';
+import {
+  buildRecapAgentPrompt,
+  cancelRecapTask,
+  checkRecapProject,
+  extractRecap,
+  readRecap,
+  recapDirFor,
+  recapIdFor,
+  saveRecapProject,
+} from '../core/recap/recap_store.js';
+import { generateRecapScript } from '../core/recap/recap_director.js';
+import type { RecapProject } from '../core/recap/types.js';
+import {
   buildSessionSnapshot,
   listTelemetrySessions,
   probeAntigravityRunState,
@@ -64,9 +145,13 @@ import {
 } from './telemetry.js';
 
 const ROOT = resolve('.');
+const TTS_CACHE_DIR = resolve(ROOT, 'workspace/.cache/tts');
+const requireForServer = createRequire(import.meta.url);
+const ffmpegServerPath = requireForServer('ffmpeg-static') as string;
 const STUDIO_DIR = resolve(ROOT, 'studio');
 const MOTION_DIR = resolve(ROOT, 'engines/hyperframes-remotion');
 const OUTPUT_DIR = resolve(ROOT, 'workspace/output');
+const RECAP_DIR = resolve(ROOT, 'workspace/recap');
 const TRENDS_DIR = resolve(ROOT, 'workspace/trends');
 const BGM_DIR = resolve(ROOT, 'workspace/assets/bgm');
 const BRIEF_PATH = resolve(ROOT, 'workspace/STUDIO_BRIEF.json');
@@ -300,45 +385,416 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
 }
 
+function dubVoiceCatalog() {
+  return {
+    vi: [
+      ...['Minh Đức', 'Hải Đăng', 'Thái Sơn', 'Quang Sơn', 'Adam bựa', 'Thiền Tâm Đức'].map((id) => ({ engine: 'vieneu', id, label: `${id} (nam)` })),
+      ...['Ngọc Huyền', 'Trúc Ly', 'Thùy Dung', 'Ngọc Trân'].map((id) => ({ engine: 'vieneu', id, label: `${id} (nữ)` })),
+      { engine: 'edge', id: 'vi-VN-NamMinhNeural', label: 'Edge NamMinh (nam)' },
+      { engine: 'edge', id: 'vi-VN-HoaiMyNeural', label: 'Edge HoaiMy (nữ)' },
+    ],
+    en: ENGLISH_VOICE_LIST.map((id) => ({ engine: 'edge', id, label: id.replace(/^en-/, '').replace('Neural', '') })),
+  };
+}
+
+interface EpisodeComplianceItem {
+  area: 'video' | 'voice' | 'bgm' | 'audio' | 'qa';
+  status: 'ok' | 'warn' | 'block';
+  titleVi: string;
+  titleEn: string;
+  detailVi: string;
+  detailEn: string;
+  fixHintVi?: string;
+  fixHintEn?: string;
+}
+
+function computeEpisodeCompliance(opts: {
+  engine: string;
+  isDub: boolean;
+  isRecap: boolean;
+  dubTag?: string;
+  recapTag?: string;
+  recap?: RecapProject | null;
+  script?: {
+    voice?: string;
+    ttsEngine?: string;
+    bgm?: string;
+    targetDurationSec?: number;
+  } | null;
+  timeline?: { totalDurationSec?: number; ttsEngine?: string; ttsModelUsed?: string } | null;
+  qaIssueCount?: number | null;
+  bgmCatalog: ReturnType<typeof listBgmCatalog>;
+}) {
+  const items: EpisodeComplianceItem[] = [];
+  let hasBlock = false;
+  let hasWarn = false;
+  let needsAiLabel = false;
+
+  // 1. Video / Content source check
+  if (opts.isDub) {
+    hasBlock = true;
+    items.push({
+      area: 'video',
+      status: 'block',
+      titleVi: 'Hình ảnh giữ nguyên từ video gốc (Reused Content)',
+      titleEn: 'Original video reused as-is (Reused Content)',
+      detailVi: 'Video dịch/lồng tiếng lại chưa biến đổi hình ảnh nên có nguy cơ bị YouTube từ chối kiếm tiền YPP.',
+      detailEn: 'Translated/redubbed footage without visual transformation risks YouTube Reused Content rejection.',
+      fixHintVi: 'Chỉ dùng để test / kéo traffic, hoặc tạo tập mới biến tấu kịch bản & dựng hình riêng ở Tab 2.',
+      fixHintEn: 'Use for non-monetized tests/traffic, or create an original transformed video in Tab 2.',
+    });
+  } else if (opts.isRecap) {
+    const ratio = opts.recap?.config?.commentaryRatio;
+    const ratioTxt = typeof ratio === 'number' ? ` (${ratio}% bình luận)` : '';
+    if (opts.recapTag === 'no_ypp_recap') {
+      hasBlock = true;
+      items.push({
+        area: 'video',
+        status: 'block',
+        titleVi: `Review / Tóm tắt phim${ratioTxt} — Rủi ro cao Reused Content / Content ID`,
+        titleEn: 'Movie Recap — High Reused Content / Content ID Risk',
+        detailVi: 'Tỉ lệ bình luận thấp hoặc còn giữ nhạc phim gốc. Hãy bật Demucs xóa nhạc gốc, cắt <= 4s và nâng bình luận >= 55%.',
+        detailEn: 'Low commentary ratio or original film music kept. Enable Demucs music removal, micro-cuts <= 4s, and commentary >= 55%.',
+        fixHintVi: 'Bấm "✏️ Chỉnh sửa Review & Storyboard" bên dưới để tối ưu sang chuẩn YPP Safe rồi render lại.',
+        fixHintEn: 'Click "✏️ Edit Recap & Storyboard" below to auto-optimize for YPP Safe and re-render.',
+      });
+    } else if (opts.recapTag === 'ypp_safe') {
+      items.push({
+        area: 'video',
+        status: 'ok',
+        titleVi: `Review / Tóm tắt phim${ratioTxt} đạt chuẩn Fair Use (Transformative)`,
+        titleEn: 'Movie Review / Recap meets Fair Use (Transformative)',
+        detailVi: 'Tỉ lệ bình luận cao, micro-cut ngắn, tách nhạc phim gốc bằng Demucs và đổi tên nhân vật — khả năng bật YPP tốt.',
+        detailEn: 'High commentary ratio, short micro-cuts, Demucs music removal, and aliased characters — good YPP readiness.',
+      });
+    } else {
+      hasWarn = true;
+      items.push({
+        area: 'video',
+        status: 'warn',
+        titleVi: `Review / Tóm tắt phim${ratioTxt} (Fair Use Trung bình)`,
+        titleEn: 'Movie Recap / Commentary (Moderate Fair Use)',
+        detailVi: 'Cần giữ clip trích <= 4s, đổi tên nhân vật (alias) và tăng tỉ lệ bình luận >= 55% để an toàn YPP hơn.',
+        detailEn: 'Keep clips <= 4s, alias character names, and raise commentary >= 55% for stronger YPP safety.',
+        fixHintVi: 'Mở "✏️ Chỉnh sửa Review & Storyboard" và bấm "🛡️ Tự tối ưu cho Kiếm Tiền (YPP Safe)".',
+        fixHintEn: 'Open "✏️ Edit Recap & Storyboard" and click "🛡️ Auto-optimize for YPP Safe".',
+      });
+    }
+  } else if (opts.engine === 'ai-video') {
+    needsAiLabel = true;
+    hasWarn = true;
+    items.push({
+      area: 'video',
+      status: 'warn',
+      titleVi: 'Video tạo bởi AI (Veo / Flow / Kling)',
+      titleEn: 'AI-Generated Video (Veo / Flow / Kling)',
+      detailVi: 'Vẫn bật kiếm tiền YouTube YPP bình thường nếu kịch bản gốc của bạn, NHƯNG nhớ tick nhãn "Altered or synthetic content" khi đăng.',
+      detailEn: 'Eligible for YouTube YPP if script is original, BUT check "Altered or synthetic content" when uploading.',
+      fixHintVi: 'Khi upload YouTube Studio → bật mục "Nội dung bị thay đổi hoặc tổng hợp (AI)".',
+      fixHintEn: 'In YouTube Studio upload → disclose "Altered or synthetic content".',
+    });
+  } else {
+    items.push({
+      area: 'video',
+      status: 'ok',
+      titleVi: 'Hình ảnh dựng gốc 100% (2D/3D hoặc Motion)',
+      titleEn: '100% Original Rendered Visuals (2D/3D or Motion)',
+      detailVi: 'Hình ảnh tự dựng nội bộ, không dính bản quyền hình ảnh bên thứ 3.',
+      detailEn: 'Locally rendered visuals with zero 3rd-party footage copyright risk.',
+    });
+  }
+
+  // 2. Voice compliance check
+  const voiceId = opts.script?.voice ?? (opts.isRecap ? opts.recap?.config?.voiceId : undefined);
+  const ttsEng = opts.timeline?.ttsEngine || opts.script?.ttsEngine || (opts.isRecap ? opts.recap?.config?.voiceEngine : undefined) || 'vieneu';
+  const voiceTag = resolveVoiceYppInfo(voiceId, ttsEng);
+  if (voiceTag === 'no_ypp') {
+    hasBlock = true;
+    items.push({
+      area: 'voice',
+      status: 'block',
+      titleVi: `Giọng đọc "${voiceId}" đang gắn nhãn 🔴 No-YPP (Điều khoản hạn chế)`,
+      titleEn: `Voice "${voiceId}" is tagged 🔴 No-YPP (Restricted Terms)`,
+      detailVi: 'Giọng này được clone trực tiếp từ audio bên thứ 3 hoặc chưa có quyền thương mại — KHÔNG nên bật kiếm tiền YPP.',
+      detailEn: 'This voice was cloned directly from 3rd-party/unlicensed audio — do NOT monetize on YPP.',
+      fixHintVi: 'Mở Bước 2 → "✏️ Đổi giọng / BGM" → đổi sang giọng VieNeu gốc hoặc giọng Lai tạo (🧬 Voice Morph 🟢 YPP Safe).',
+      fixHintEn: 'Open Step 2 → Edit Voice/BGM → switch to a native VieNeu or Morphed voice (🟢 YPP Safe).',
+    });
+  } else if (voiceTag === 'ypp_ai_label') {
+    needsAiLabel = true;
+    hasWarn = true;
+    items.push({
+      area: 'voice',
+      status: 'warn',
+      titleVi: `Giọng AI (${ttsEng === 'gemini-tts' ? (opts.timeline?.ttsModelUsed || 'Gemini 3.8 TTS') : 'Edge Neural'})`,
+      titleEn: `AI Voice (${ttsEng === 'gemini-tts' ? (opts.timeline?.ttsModelUsed || 'Gemini 3.8 TTS') : 'Edge Neural'})`,
+      detailVi: 'Dùng thương mại hợp lệ; có watermark SynthID (Gemini) và nên tick nhãn AI nếu video mang tính tả thực.',
+      detailEn: 'Commercial use allowed; carries SynthID (Gemini) — disclose synthetic media if realistic.',
+    });
+  } else {
+    items.push({
+      area: 'voice',
+      status: 'ok',
+      titleVi: `Giọng đọc "${voiceId || 'VieNeu'}" đạt chuẩn 🟢 YPP Safe (Apache-2.0 / Sở hữu)`,
+      titleEn: `Voice "${voiceId || 'VieNeu'}" is 🟢 YPP Safe (Apache-2.0 / Owned)`,
+      detailVi: 'Giọng local Apache-2.0 / Lai tạo hoặc tự sở hữu, bật kiếm tiền YPP an toàn.',
+      detailEn: 'Apache-2.0 local, morphed, or owned voice — safe for YPP monetization.',
+    });
+  }
+
+  // 3. BGM compliance check
+  const bgmFile = opts.script?.bgm ?? (opts.isRecap ? opts.recap?.config?.bgmTrack : undefined);
+  if (bgmFile) {
+    const bgmItem = opts.bgmCatalog.find((b) => b.filename === bgmFile);
+    const licType = bgmItem?.licenseType ?? (bgmFile.toLowerCase().startsWith('cc0_') ? 'cc0' : 'licensed_own');
+    if (licType === 'no_ypp') {
+      hasBlock = true;
+      items.push({
+        area: 'bgm',
+        status: 'block',
+        titleVi: `Nhạc nền "${bgmFile}" là 🔴 No-YPP (Có bản quyền bên thứ 3)`,
+        titleEn: `BGM "${bgmFile}" is 🔴 No-YPP (Copyrighted)`,
+        detailVi: 'Bài nhạc này gắn nhãn không dùng cho kiếm tiền — upload lên YouTube dễ bị Content ID claim hoặc tắt kiếm tiền.',
+        detailEn: 'This BGM is tagged non-commercial / copyrighted — high Content ID claim risk on YouTube.',
+        fixHintVi: 'Mở Bước 2 → "✏️ Đổi giọng / BGM" → đổi sang bài có nhãn 🟢 CC0 hoặc 🟢 Licensed rồi bấm Remux nhanh (3s).',
+        fixHintEn: 'Open Step 2 → Edit Voice/BGM → pick a 🟢 CC0 or 🟢 Licensed track and Fast Remux (3s).',
+      });
+    } else if (licType === 'cc_by') {
+      hasWarn = true;
+      items.push({
+        area: 'bgm',
+        status: 'warn',
+        titleVi: `Nhạc nền "${bgmFile}" là 🟡 CC-BY (Cần ghi nguồn)`,
+        titleEn: `BGM "${bgmFile}" is 🟡 CC-BY (Attribution Required)`,
+        detailVi: 'Bật YPP được nhưng BẮT BUỘC ghi tên tác giả & link nguồn vào mô tả video khi đăng YouTube.',
+        detailEn: 'YPP allowed, MUST credit creator & source link in YouTube video description.',
+        fixHintVi: `Thêm dòng credit tác giả (${bgmItem?.creator || 'xem CREDITS.json'}) vào mô tả video YouTube.`,
+        fixHintEn: `Include creator credit (${bgmItem?.creator || 'see CREDITS.json'}) in description.`,
+      });
+    } else {
+      items.push({
+        area: 'bgm',
+        status: 'ok',
+        titleVi: `Nhạc nền "${bgmFile}" an toàn bản quyền (${bgmItem?.licenseBadge || '🟢 CC0'})`,
+        titleEn: `BGM "${bgmFile}" is copyright-safe (${bgmItem?.licenseBadge || '🟢 CC0'})`,
+        detailVi: 'Nhạc CC0 miễn phí bản quyền hoặc nhạc có giấy phép sở hữu, bật YPP bình thường.',
+        detailEn: 'Royalty-free CC0 or commercially licensed BGM — safe for YPP.',
+      });
+    }
+  }
+
+  // 4. QA & Shorts duration check
+  const dur = opts.timeline?.totalDurationSec;
+  const targetDur = opts.script?.targetDurationSec;
+  if (typeof dur === 'number' && typeof targetDur === 'number' && targetDur <= 60 && dur > 59.5) {
+    hasWarn = true;
+    items.push({
+      area: 'audio',
+      status: 'warn',
+      titleVi: `Thời lượng thực tế ${dur.toFixed(1)}s vượt giới hạn 59.5s của Shorts`,
+      titleEn: `Duration ${dur.toFixed(1)}s exceeds 59.5s Shorts cap`,
+      detailVi: 'YouTube Shorts yêu cầu ≤ 60 giây (nếu dài hơn sẽ thành video ngang/thường).',
+      detailEn: 'YouTube Shorts must stay ≤ 60s.',
+      fixHintVi: 'Mở Bước 1 → rút gọn vài chữ hoặc tăng tốc độ đọc nhẹ ở Bước 2.',
+      fixHintEn: 'Trim a few words in Step 1 or slightly increase pace in Step 2.',
+    });
+  }
+  if (typeof opts.qaIssueCount === 'number' && opts.qaIssueCount > 0) {
+    hasWarn = true;
+    items.push({
+      area: 'qa',
+      status: 'warn',
+      titleVi: `Còn ${opts.qaIssueCount} cảnh báo QA khung hình`,
+      titleEn: `${opts.qaIssueCount} QA layout warnings detected`,
+      detailVi: 'Nên xem Ảnh QA hoặc chạy Blind Director QA trước khi xuất bản.',
+      detailEn: 'Inspect Stills QA or run Blind Director QA before publishing.',
+    });
+  }
+
+  const overallStatus: 'ypp_safe' | 'ypp_caution' | 'no_ypp' = hasBlock ? 'no_ypp' : hasWarn ? 'ypp_caution' : 'ypp_safe';
+  const monetizationTag = hasBlock
+    ? (opts.isDub ? (opts.dubTag ?? 'no_ypp_redub') : 'no_ypp_redub')
+    : opts.isRecap
+      ? (opts.recapTag ?? 'ypp_caution')
+      : needsAiLabel
+        ? 'ai_label'
+        : 'ypp_safe';
+
+  return { overallStatus, monetizationTag, items };
+}
+
 function listEpisodes() {
-  if (!existsSync(OUTPUT_DIR)) return [];
-  const rows = readdirSync(OUTPUT_DIR)
-    .filter((name) => ID_RE.test(name) && statSync(resolve(OUTPUT_DIR, name)).isDirectory())
-    .map((id) => {
+  const idSet = new Set<string>();
+  if (existsSync(OUTPUT_DIR)) {
+    for (const name of readdirSync(OUTPUT_DIR)) {
+      if (ID_RE.test(name) && statSync(resolve(OUTPUT_DIR, name)).isDirectory()) idSet.add(name);
+    }
+  }
+  if (existsSync(RECAP_DIR)) {
+    for (const name of readdirSync(RECAP_DIR)) {
+      if (
+        ID_RE.test(name) &&
+        statSync(resolve(RECAP_DIR, name)).isDirectory() &&
+        existsSync(resolve(RECAP_DIR, name, 'recap_project.json'))
+      ) {
+        idSet.add(name);
+      }
+    }
+  }
+  if (!idSet.size) return [];
+  const bgmCatalog = listBgmCatalog();
+  const rows = [...idSet].map((id) => {
       const dir = resolve(OUTPUT_DIR, id);
-      const script = readJson<{
-        title?: string;
-        engine?: string;
-        language?: string;
-        world?: string;
-        targetDurationSec?: number;
-        motion?: { theme?: string };
-        ai?: AiVideoConfig;
-        scenes?: Array<{ id?: number; aiShot?: { clipPath?: string } }>;
-      }>(resolve(dir, 'script.json'));
-      const timeline = readJson<{ totalDurationSec?: number; scenes?: unknown[] }>(resolve(dir, 'timeline.json'));
-      const qa = readJson<{ issueCount?: number }>(resolve(dir, 'qa_metrics.json'));
-      const cost = readJson<{ readyShots?: number; totalShots?: number; provider?: string }>(resolve(dir, 'cost_estimate.json'));
-      const has = (f: string) => existsSync(resolve(dir, f));
+      const outExists = existsSync(dir);
+      const script = outExists
+        ? readJson<{
+            title?: string;
+            engine?: string;
+            language?: string;
+            voice?: string;
+            ttsEngine?: string;
+            bgm?: string;
+            world?: string;
+            targetDurationSec?: number;
+            motion?: { theme?: string };
+            ai?: AiVideoConfig;
+            scenes?: Array<{ id?: number; aiShot?: { clipPath?: string } }>;
+          }>(resolve(dir, 'script.json'))
+        : null;
+      const timeline = outExists
+        ? readJson<{ totalDurationSec?: number; ttsEngine?: string; ttsModelUsed?: string; scenes?: unknown[] }>(resolve(dir, 'timeline.json'))
+        : null;
+      const qa = outExists ? readJson<{ issueCount?: number }>(resolve(dir, 'qa_metrics.json')) : null;
+      const cost = outExists ? readJson<{ readyShots?: number; totalShots?: number; provider?: string }>(resolve(dir, 'cost_estimate.json')) : null;
+      const has = (f: string) => outExists && existsSync(resolve(dir, f));
       const clipsDir = resolve(dir, 'clips');
-      const clipFilesCount = existsSync(clipsDir)
+      const clipFilesCount = outExists && existsSync(clipsDir)
         ? readdirSync(clipsDir).filter((f) => /\.(mp4|mov|webm)$/i.test(f) && !f.startsWith('.')).length
         : 0;
-      const engine = script?.engine ?? 'threejs-2d3d';
-      const shots = script?.scenes?.length ?? timeline?.scenes?.length ?? 0;
+      const dubMeta = outExists
+        ? readJson<{
+            productionKind?: string;
+            monetizationTag?: string;
+            title?: string;
+            sourceUrl?: string;
+            sourceLang?: string;
+            targetLang?: string;
+            segments?: number;
+            durationSec?: number;
+            warnings?: string[];
+          }>(resolve(dir, 'dub_meta.json'))
+        : null;
+      const recapMeta = outExists
+        ? readJson<{
+            productionKind?: string;
+            monetizationTag?: string;
+            monetization?: RecapProject['monetization'];
+            itemId?: string;
+            title?: string;
+            hookTitle?: string | null;
+            ratingScore?: string | null;
+            targetLang?: 'vi' | 'en';
+            sourceUrl?: string;
+            sourcePlatform?: string;
+            style?: string;
+            commentaryRatio?: number;
+            aspect?: string;
+            subMode?: string;
+            voiceEngine?: string;
+            voiceId?: string;
+            bgmTrack?: string | null;
+            beatsCount?: number;
+            targetDurationSec?: number;
+            durationSec?: number;
+          }>(resolve(dir, 'recap_meta.json'))
+        : null;
+      const recapProjectPath = resolve(RECAP_DIR, recapMeta?.itemId ? recapIdFor(recapMeta.itemId) : id, 'recap_project.json');
+      const recapProject = readJson<RecapProject>(recapProjectPath);
+      const isDub = dubMeta?.productionKind === 'localized_dub';
+      const isRecap = recapMeta?.productionKind === 'movie_recap' || Boolean(recapProject);
+      const engine = isDub ? 'localized-dub' : isRecap ? 'movie-recap' : (script?.engine ?? 'threejs-2d3d');
+      const shots = isDub
+        ? (dubMeta?.segments ?? 0)
+        : isRecap
+          ? (recapProject?.beats?.length ?? recapMeta?.beatsCount ?? 0)
+          : (script?.scenes?.length ?? timeline?.scenes?.length ?? 0);
+      const recapTag = recapProject?.monetization?.overallTag ?? recapMeta?.monetizationTag;
+      const compliance = computeEpisodeCompliance({
+        engine,
+        isDub,
+        isRecap,
+        dubTag: dubMeta?.monetizationTag,
+        recapTag,
+        recap: recapProject,
+        script,
+        timeline,
+        qaIssueCount: qa?.issueCount ?? null,
+        bgmCatalog,
+      });
+      const recapItemId = recapMeta?.itemId ?? recapProject?.itemId ?? (id.startsWith('recap_') ? id.replace(/^recap_/, '') : id);
+      const recapInfo = isRecap
+        ? {
+            itemId: recapItemId,
+            style: recapProject?.config?.style ?? recapMeta?.style ?? 'review_critique',
+            commentaryRatio: recapProject?.config?.commentaryRatio ?? recapMeta?.commentaryRatio ?? 65,
+            aspect: recapProject?.config?.aspect ?? recapMeta?.aspect ?? '16:9',
+            subMode: recapProject?.config?.subMode ?? recapMeta?.subMode ?? 'clean_pill',
+            voiceEngine: recapProject?.config?.voiceEngine ?? recapMeta?.voiceEngine ?? 'vieneu',
+            voiceId: recapProject?.config?.voiceId ?? recapMeta?.voiceId ?? 'Minh Đức',
+            bgmTrack: recapProject?.config?.bgmTrack ?? recapMeta?.bgmTrack ?? null,
+            hookTitle: recapProject?.hookTitle ?? recapMeta?.hookTitle ?? null,
+            ratingScore: recapProject?.ratingScore ?? recapMeta?.ratingScore ?? null,
+            sourceTitle: recapProject?.sourceTitle ?? null,
+            sourcePlatform: recapProject?.sourcePlatform ?? recapMeta?.sourcePlatform ?? null,
+            sourceDurationSec: recapProject?.sourceDurationSec ?? null,
+            aliasCount: recapProject?.characterAliases?.length ?? 0,
+            beatsCount: recapProject?.beats?.length ?? recapMeta?.beatsCount ?? 0,
+            monetization: recapProject?.monetization ?? recapMeta?.monetization ?? null,
+          }
+        : null;
+      const baseMtime = outExists
+        ? statSync(dir).mtimeMs
+        : existsSync(recapProjectPath)
+          ? statSync(recapProjectPath).mtimeMs
+          : Date.now();
+      const outputFilesMtime = outExists
+        ? ['final.mp4', 'video_raw.mp4', 'audio_mastered.mp3', 'voiceover.mp3', 'script.json', 'timeline.json', 'recap_meta.json'].reduce(
+            (maxM, fn) => {
+              const p = resolve(dir, fn);
+              return existsSync(p) ? Math.max(maxM, statSync(p).mtimeMs) : maxM;
+            },
+            baseMtime,
+          )
+        : baseMtime;
+      const mtimeMs = existsSync(recapProjectPath) ? Math.max(outputFilesMtime, statSync(recapProjectPath).mtimeMs) : outputFilesMtime;
       return {
         id,
-        title: script?.title ?? id,
+        title: isDub
+          ? (dubMeta?.title ?? id)
+          : isRecap
+            ? (recapProject?.title ?? recapMeta?.title ?? id)
+            : (script?.title ?? id),
         engine,
-        language: script?.language ?? 'vi',
+        productionKind: isDub ? 'localized_dub' : isRecap ? 'movie_recap' : 'original',
+        monetizationTag: compliance.monetizationTag,
+        compliance,
+        sourceUrl: isDub ? (dubMeta?.sourceUrl ?? null) : isRecap ? (recapProject?.sourceUrl ?? recapMeta?.sourceUrl ?? null) : null,
+        sourceLang: isDub ? (dubMeta?.sourceLang ?? null) : null,
+        dubWarnings: isDub ? (dubMeta?.warnings ?? []) : [],
+        recapInfo,
+        language: isDub
+          ? (dubMeta?.targetLang ?? 'vi')
+          : isRecap
+            ? (recapProject?.config?.targetLang ?? recapMeta?.targetLang ?? 'vi')
+            : (script?.language ?? 'vi'),
         world: script?.world ?? null,
         theme: script?.motion?.theme ?? null,
         aiProvider: engine === 'ai-video' ? (cost?.provider ?? script?.ai?.provider ?? 'google-flow') : null,
         shots,
         clipsReady: engine === 'ai-video' ? (cost?.readyShots ?? clipFilesCount) : null,
         clipsTotal: engine === 'ai-video' ? (cost?.totalShots ?? shots) : null,
-        targetDurationSec: script?.targetDurationSec ?? null,
-        totalDurationSec: timeline?.totalDurationSec ?? null,
+        targetDurationSec: isRecap ? (recapProject?.config?.targetDurationSec ?? recapMeta?.targetDurationSec ?? null) : (script?.targetDurationSec ?? null),
+        totalDurationSec: isDub ? (dubMeta?.durationSec ?? null) : isRecap ? (recapMeta?.durationSec ?? null) : (timeline?.totalDurationSec ?? null),
         hasScript: has('script.json'),
         hasAudioPreview: has('audio_mastered.mp3'),
         hasStillsQa: has('stills_qa.jpg'),
@@ -349,7 +805,7 @@ function listEpisodes() {
         hasVideoRaw: has('video_raw.mp4'),
         hasFinalMp4: has('final.mp4'),
         qaIssueCount: qa?.issueCount ?? null,
-        mtimeMs: statSync(dir).mtimeMs,
+        mtimeMs,
       };
     });
   return rows.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -367,7 +823,7 @@ function buildPrompt(brief: Record<string, unknown>): string {
   const lang = String(brief.language ?? 'vi').toLowerCase().startsWith('en') ? 'en' : 'vi';
   const isEn = lang === 'en';
   const rawDur = Number(brief.targetDurationSec ?? 0);
-  const hasFixedDur = Number.isFinite(rawDur) && rawDur >= 15 && rawDur <= 300;
+  const hasFixedDur = Number.isFinite(rawDur) && rawDur >= 8 && rawDur <= 300;
   const dur = hasFixedDur ? Math.round(rawDur) : 60;
   const minW = isEn ? Math.round(dur * 2.35) : Math.round(dur * 3.1);
   const maxW = isEn ? Math.round(dur * 2.85) : Math.round(dur * 3.45);
@@ -378,12 +834,19 @@ function buildPrompt(brief: Record<string, unknown>): string {
     : `NGÔN NGỮ: Tiếng Việt ("language": "vi", "ttsEngine": "vieneu", giọng VieNeu).`;
 
   const dna = (brief.viralDna && typeof brief.viralDna === 'object' ? brief.viralDna : null) as Record<string, unknown> | null;
+  const tt = (brief.trendingTopic && typeof brief.trendingTopic === 'object' ? brief.trendingTopic : null) as Record<string, unknown> | null;
+  const hasTopicSummary = Boolean(
+    tt && (tt.summary || (Array.isArray(tt.keyPoints) && tt.keyPoints.length > 0))
+  );
   const customFmtId = brief.customFormatId ? String(brief.customFormatId) : '';
-  const dnaPart = dna
-    ? ` DỰA TRÊN DNA VIDEO HOT (${String(dna.id ?? '')} · "${String(dna.sourceTitle ?? '')}" — đọc file workspace/trends/dna_cache/${sanitizeItemId(String(dna.id ?? ''))}.json nếu cần, GIỮ NGUYÊN cấu trúc hook/nhịp cắt/dàn dựng nhưng đổi sang NỘI DUNG MỚI 100%, không sao chép sự kiện gốc).`
-    : customFmtId
-      ? ` Áp dụng cấu trúc Dạng Video Đã Lưu "${customFmtId}" trong workspace/formats/${customFmtId}.json.`
-      : '';
+  const dnaPart =
+    tt && !dna
+      ? ` DỰA TRÊN CHỦ ĐỀ NÓNG (${String(tt.platform ?? 'trend')} · "${String(tt.title ?? '')}"${tt.sourceUrl ? ` · link gốc: ${String(tt.sourceUrl)}` : ''}${hasTopicSummary ? ' — đã đính kèm bản tóm tắt, 3 ý chính và link gốc trong trường trendingTopic của STUDIO_BRIEF.json' : ' — xem chi tiết nguồn trong trường trendingTopic của STUDIO_BRIEF.json'}).`
+      : dna
+        ? ` DỰA TRÊN DNA VIDEO HOT (${String(dna.id ?? '')} · "${String(dna.sourceTitle ?? '')}" — đọc file workspace/trends/dna_cache/${sanitizeItemId(String(dna.id ?? ''))}.json nếu cần, GIỮ NGUYÊN cấu trúc hook/nhịp cắt/dàn dựng nhưng đổi sang NỘI DUNG MỚI 100%, không sao chép sự kiện gốc${hasTopicSummary ? '; đã kèm tóm tắt + 3 ý chính trong trendingTopic của STUDIO_BRIEF.json' : ''}).`
+        : customFmtId
+          ? ` Áp dụng cấu trúc Dạng Video Đã Lưu "${customFmtId}" trong workspace/formats/${customFmtId}.json.`
+          : '';
 
   if (brief.mode === 'auto') {
     const engineText =
@@ -404,14 +867,16 @@ function buildPrompt(brief: Record<string, unknown>): string {
       ? 'nếu kho nhạc hiện tại chưa có track thật khớp cảm xúc, tự chạy "./scripts/env_node.sh npm run bgm:fetch -- --query \\"<mood tiếng Anh>\\"" để tải nhạc nền CC0 mới vào workspace/assets/bgm/'
       : 'chọn nhạc nền hợp nhất trong workspace/assets/bgm/';
     if (brief.engine === 'ai-video') {
-      return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Thiết kế mạch chuyện liền mạch kèm 1–3 Master Anchors (ai.anchors) và gán continuityMode (ingredients / chain_last_frame / first_last_frame) cho từng cảnh, viết kịch bản + prompt tiếng Anh chuẩn điện ảnh, qua Audio Gate (audio:preview), chạy "npm run render:ai -- --timeline workspace/output/${id}/timeline.json --dry-run" và "--stills-only" để xuất Google Flow Prompt Pack (flow_prompts.md) / báo giá. Nếu dùng Google Flow credit hãy dừng gửi bảng prompt (kèm Bước 0 ảnh neo) & hướng dẫn nạp vào tab Quản lý & Render trước khi ghép final.mp4 (-14 LUFS).`;
+      return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart}${buildAntigravityEngineAddendum('ai-video')} Thiết kế mạch chuyện liền mạch kèm 1–3 Master Anchors (ai.anchors) và gán continuityMode (ingredients / chain_last_frame / first_last_frame) cho từng cảnh, viết kịch bản + prompt tiếng Anh chuẩn điện ảnh, qua Audio Gate (audio:preview), chạy "npm run render:ai -- --timeline workspace/output/${id}/timeline.json --dry-run" và "--stills-only" để xuất Google Flow Prompt Pack (flow_prompts.md) / báo giá. Nếu dùng Google Flow credit hãy dừng gửi bảng prompt (kèm Bước 0 ảnh neo) & hướng dẫn nạp vào tab Quản lý & Render trước khi ghép final.mp4 (-14 LUFS).`;
     }
-    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Tự quyết định bảng màu/bối cảnh, mẫu cảnh, dàn nhân vật và ${bgmPart}. Điều phối các subagent (script-architect -> Audio Gate audio:preview -> scene-builder -> --stills-only + Blind director-qa -> pipeline-runner Render MP4 + Master -14 LUFS), cập nhật workspace/STUDIO_MEMORY.md rồi báo cáo kết quả kèm file final.mp4.`;
+    const briefEngineId = String(brief.engine ?? 'hyperframes-remotion');
+    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart}${buildAntigravityEngineAddendum(briefEngineId)} Tự quyết định bảng màu/bối cảnh, mẫu cảnh, dàn nhân vật và ${bgmPart}. Điều phối các subagent (script-architect -> Audio Gate audio:preview -> scene-builder -> --stills-only + Blind director-qa -> pipeline-runner Render MP4 + Master -14 LUFS), cập nhật workspace/STUDIO_MEMORY.md rồi báo cáo kết quả kèm file final.mp4.`;
   }
   if (brief.engine === 'ai-video') {
-    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (Video AI điện ảnh, provider "${aiProvider}", mục tiêu ${dur} giây, ${minW}–${maxW} từ). ${langRule}${dnaPart} Viết script.json có ai.anchors (1–3 ảnh neo đồng nhất) + continuityMode cho từng cảnh + aiShot.prompt tiếng Anh, chạy audio:preview + render:ai --dry-run + --stills-only rồi gửi tao duyệt prompt & chi phí/credit trước khi tạo clip.`;
+    return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (Video AI điện ảnh, provider "${aiProvider}", mục tiêu ${dur} giây, ${minW}–${maxW} từ). ${langRule}${dnaPart}${buildAntigravityEngineAddendum('ai-video')} Viết script.json có ai.anchors (1–3 ảnh neo đồng nhất) + continuityMode cho từng cảnh + aiShot.prompt tiếng Anh, chạy audio:preview + render:ai --dry-run + --stills-only rồi gửi tao duyệt prompt & chi phí/credit trước khi tạo clip.`;
   }
-  return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (thời lượng mục tiêu ${dur} giây, khoảng ${minW}–${maxW} từ, ghi targetDurationSec=${dur} vào script.json). ${langRule}${dnaPart} Viết kịch bản, qua Audio Gate (audio:preview) và gửi tao duyệt trước khi dựng.`;
+  const briefEngineId = String(brief.engine ?? 'threejs-2d3d');
+  return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (thời lượng mục tiêu ${dur} giây, khoảng ${minW}–${maxW} từ, ghi targetDurationSec=${dur} vào script.json). ${langRule}${dnaPart}${buildAntigravityEngineAddendum(briefEngineId)} Viết kịch bản, qua Audio Gate (audio:preview) và gửi tao duyệt trước khi dựng.`;
 }
 
 function saveBrief(brief: Record<string, unknown>) {
@@ -565,10 +1030,12 @@ function buildAiStatus(episodeId: string) {
   if (estimate.provider === 'google-flow') {
     exportGoogleFlowPack(timeline, estimate, dir);
   }
+  const flowState = readFlowState(dir, episodeId);
   return {
     ok: true,
     hasTimeline,
-    flowUrl: GOOGLE_FLOW_URL,
+    flowUrl: flowState.projectUrl || GOOGLE_FLOW_URL,
+    flowState,
     config: resolveAiConfig(timeline.ai),
     estimate,
     anchors,
@@ -576,13 +1043,33 @@ function buildAiStatus(episodeId: string) {
   };
 }
 
+function parseAiMode(val: unknown): 'antigravity' | 'hybrid' | 'gemini_web' | undefined {
+  return val === 'antigravity' || val === 'hybrid' || val === 'gemini_web' ? val : undefined;
+}
+
+function shouldUseGeminiWebForEpisode(
+  mode: 'antigravity' | 'hybrid' | 'gemini_web',
+  engine: string,
+): boolean {
+  return resolveExecutionRoute(mode, engine).backend === 'gemini_web';
+}
+
 async function handleApi(req: IncomingMessage, res: ServerResponse, path: string, url: URL) {
   const method = req.method ?? 'GET';
 
   if (method === 'GET' && path === '/api/overview') {
+    const tSettings = readTrendSettings();
+    const geminiWebStatus = getGeminiWebStatus();
     sendJson(res, 200, {
       ok: true,
       antigravityBridgeAvailable: Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN),
+      llm: {
+        aiExecutionMode: tSettings.aiExecutionMode ?? 'antigravity',
+        geminiWebAutoPipeline: tSettings.geminiWebAutoPipeline !== false,
+        geminiWebEnhanced: tSettings.geminiWebEnhanced !== false,
+        geminiWebKeepOpen: tSettings.geminiWebKeepOpen !== false,
+        geminiWebStatus,
+      },
       phase2: {
         templates: MOTION_TEMPLATES.filter((t) => t !== 'custom'),
         themes: MOTION_THEMES,
@@ -603,14 +1090,27 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         },
       },
       bgmTracks: listBgm(),
+      bgmCatalog: listBgmCatalog(),
+      bgmCategories: BGM_CATEGORIES,
+      bgmLicenseTypes: BGM_LICENSE_TYPES,
+      geminiVoices: listGeminiVoicesCatalog(),
+      voiceStyles: VOICE_STYLE_PRESETS,
+      voiceFxPresets: VOICE_FX_PRESETS,
+      voiceYppTags: VOICE_YPP_TAGS,
+      customVoices: readCustomVoicesMeta(),
+      geminiTtsQuota: getGeminiTtsQuotaSnapshot(),
       languages: [
         { id: 'vi', label: 'Tiếng Việt (VI)' },
         { id: 'en', label: 'English (EN)' },
       ],
-      voices: ['Minh Đức', 'Trúc Ly', 'Adam bựa', 'Thái Sơn', 'Hải Đăng', 'Ngọc Huyền', 'Vĩnh', 'Bình', 'Ngọc', 'Dung'],
+      voices: listVoiceCatalog('vi').map((v) => v.id),
       voicesByLang: {
-        vi: ['Minh Đức', 'Trúc Ly', 'Adam bựa', 'Thái Sơn', 'Hải Đăng', 'Ngọc Huyền', 'Vĩnh', 'Bình', 'Ngọc', 'Dung'],
-        en: [...ENGLISH_VOICE_LIST],
+        vi: listVoiceCatalog('vi').map((v) => v.id),
+        en: listVoiceCatalog('en').map((v) => v.id),
+      },
+      voiceCatalog: {
+        vi: listVoiceCatalog('vi'),
+        en: listVoiceCatalog('en'),
       },
       formats: listAllFormats(),
       episodes: listEpisodes(),
@@ -621,10 +1121,53 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
   const scriptMatch = /^\/api\/episodes\/([^/]+)\/script$/.exec(path);
   if (method === 'GET' && scriptMatch) {
-    const id = scriptMatch[1];
-    const data = ID_RE.test(id) ? readJson(resolve(OUTPUT_DIR, id, 'script.json')) : null;
+    const id = decodeURIComponent(scriptMatch[1]);
+    const data = ID_RE.test(id) ? readJson<Record<string, unknown>>(resolve(OUTPUT_DIR, id, 'script.json')) : null;
     if (!data) return sendJson(res, 404, { ok: false, error: 'script.json not found' });
-    return sendJson(res, 200, data);
+    const lang: 'vi' | 'en' = String(data.language ?? 'vi').toLowerCase().startsWith('en') ? 'en' : 'vi';
+    const topicHint = `${String(data.title ?? '')} ${Array.isArray(data.scenes) ? data.scenes.map((s: Record<string, unknown>) => String(s.narration ?? '')).join(' ') : ''}`;
+    const hintMeta = {
+      engine: String(data.engine ?? ''),
+      stylePreset: String((data.ai as Record<string, unknown> | undefined)?.stylePreset ?? ''),
+      theme: String((data.motion as Record<string, unknown> | undefined)?.theme ?? ''),
+    };
+    const recommendedVoice = recommendVoiceForTopic(topicHint, lang, hintMeta);
+    const recommendedStyle = recommendStyleForTopic(topicHint, hintMeta);
+    const tl = readJson<Record<string, unknown>>(resolve(OUTPUT_DIR, id, 'timeline.json'));
+    const qa = readJson<{ issueCount?: number }>(resolve(OUTPUT_DIR, id, 'qa_metrics.json'));
+    const dubMeta = readJson<{ productionKind?: string; monetizationTag?: string }>(resolve(OUTPUT_DIR, id, 'dub_meta.json'));
+    const recapMeta = readJson<{ productionKind?: string; monetizationTag?: string }>(resolve(OUTPUT_DIR, id, 'recap_meta.json'));
+    const isDub = dubMeta?.productionKind === 'localized_dub';
+    const isRecap = recapMeta?.productionKind === 'movie_recap';
+    const compliance = computeEpisodeCompliance({
+      engine: isDub ? 'localized-dub' : isRecap ? 'movie-recap' : String(data.engine ?? 'threejs-2d3d'),
+      isDub,
+      isRecap,
+      dubTag: dubMeta?.monetizationTag,
+      recapTag: recapMeta?.monetizationTag,
+      script: data as { voice?: string; ttsEngine?: string; bgm?: string; targetDurationSec?: number },
+      timeline: tl as { totalDurationSec?: number; ttsEngine?: string; ttsModelUsed?: string } | null,
+      qaIssueCount: qa?.issueCount ?? null,
+      bgmCatalog: listBgmCatalog(),
+    });
+    const timelineMeta = tl
+      ? {
+          ttsEngine: tl.ttsEngine,
+          ttsModelUsed: tl.ttsModelUsed,
+          ttsFallbackNote: tl.ttsFallbackNote,
+          voiceFx: tl.voiceFx,
+        }
+      : null;
+    return sendJson(res, 200, {
+      ...data,
+      ok: true,
+      script: data,
+      recommendedVoice,
+      recommendedStyle,
+      timelineMeta,
+      compliance,
+      geminiTtsQuota: getGeminiTtsQuotaSnapshot(),
+    });
   }
 
   if (method === 'POST' && path === '/api/brief') {
@@ -649,8 +1192,696 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       license: body.license ? String(body.license) : undefined,
       sourceUrl: body.sourceUrl ? String(body.sourceUrl) : undefined,
       slug: body.slug ? String(body.slug) : undefined,
+      category: body.category ? (String(body.category) as BgmCategoryId) : undefined,
     });
-    return sendJson(res, 200, { ...dl, bgmTracks: listBgm() });
+    return sendJson(res, 200, { ...dl, bgmTracks: listBgm(), bgmCatalog: listBgmCatalog() });
+  }
+
+  if (method === 'POST' && path === '/api/tts/preview') {
+    const body = await readBody(req);
+    const episodeId = typeof body.episodeId === 'string' && ID_RE.test(body.episodeId) ? body.episodeId : '';
+    const lang: 'vi' | 'en' = String(body.language ?? 'vi').toLowerCase().startsWith('en') ? 'en' : 'vi';
+    const requestedEngine = String(body.ttsEngine ?? (lang === 'en' ? 'edge' : 'vieneu')).toLowerCase();
+    const voice = String(body.voice ?? (requestedEngine === 'gemini-tts' ? 'Charon' : lang === 'en' ? 'en-US-AndrewNeural' : 'Minh Đức')).trim();
+    const voiceStyle = typeof body.voiceStyle === 'string' ? body.voiceStyle : 'story_warm';
+    const voiceStylePrompt = typeof body.voiceStylePrompt === 'string' ? body.voiceStylePrompt : '';
+    const voiceFx = typeof body.voiceFx === 'string' ? body.voiceFx : 'none';
+    const explicitFormant = typeof body.voiceFormant === 'number' ? body.voiceFormant : undefined;
+    const explicitPitch = typeof body.voicePitch === 'number' ? body.voicePitch : undefined;
+    const { formantPct, pitchSt } = resolveVoiceFormantAndPitch(voice, explicitFormant, explicitPitch);
+    const rate = typeof body.rate === 'string' ? body.rate : '+0%';
+
+    let text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!text && episodeId) {
+      const sc = readJson<{ scenes?: Array<{ narration?: string }> }>(resolve(OUTPUT_DIR, episodeId, 'script.json'));
+      if (sc?.scenes?.length) {
+        text = sc.scenes.map((s) => String(s.narration ?? '').trim()).filter(Boolean).join('\n');
+      }
+    }
+    if (!text) {
+      text = lang === 'en'
+        ? 'At midnight, the unplugged television suddenly flickered to life in the dark room.'
+        : 'Đúng nửa đêm, chiếc tivi cũ đã rút điện bỗng tự bật sáng giữa căn phòng tối.';
+    }
+
+    mkdirSync(TTS_CACHE_DIR, { recursive: true });
+    let rawAudioBuf: Buffer | null = null;
+    let modelUsed = requestedEngine;
+    let fallbackNote = '';
+
+    if (requestedEngine === 'gemini-tts') {
+      const gem = await synthesizeWithGeminiTtsCache({
+        fullText: text,
+        voiceName: voice,
+        styleId: voiceStyle,
+        customStylePrompt: voiceStylePrompt,
+        language: lang,
+      });
+      if (gem.ok && gem.audioBuffer) {
+        rawAudioBuf = gem.audioBuffer;
+        modelUsed = gem.modelUsed || 'gemini-3.8-flash-tts';
+        if (gem.fromCache) fallbackNote = 'Cached SHA-256 (0 quota)';
+        else if (gem.fallbackFrom?.length) fallbackNote = `Auto-fallback → ${modelUsed}`;
+      } else {
+        fallbackNote = gem.reason || 'Gemini TTS unavailable → fallback local';
+      }
+    }
+
+    if (!rawAudioBuf) {
+      const m = rate.trim().match(/^([+-]?\d+(?:\.\d+)?)%$/);
+      const speed = m ? Math.max(0.7, Math.min(1.4, Number((1 + Number(m[1]) / 100).toFixed(2)))) : 1.0;
+      const sampleText = text.split('\n')[0] || text;
+      if (!lang.startsWith('en') && (requestedEngine === 'vieneu' || requestedEngine === 'gemini-tts')) {
+        const one = await synthesizeWithVieNeuCache([{ text: sampleText, voiceId: voice, speed }], TTS_CACHE_DIR);
+        rawAudioBuf = one.audio;
+        modelUsed = 'VieNeu-TTS (Local 0đ)';
+      } else {
+        const one = await synthesizeWithCache([{ text: sampleText, voiceId: voice, speed }], TTS_CACHE_DIR);
+        rawAudioBuf = one.audio;
+        modelUsed = 'Edge Neural TTS (0đ)';
+      }
+    }
+
+    const previewHash = createHash('sha256')
+      .update(JSON.stringify({ modelUsed, voice, voiceStyle, voiceStylePrompt, voiceFx, formantPct, pitchSt, rate, text: text.slice(0, 200) }))
+      .digest('hex')
+      .slice(0, 16);
+    const outName = `preview_${previewHash}.mp3`;
+    const outFile = resolve(TTS_CACHE_DIR, outName);
+    const tmpIn = resolve(TTS_CACHE_DIR, `_prev_in_${Date.now()}.mp3`);
+    writeFileSync(tmpIn, rawAudioBuf);
+    try {
+      postProcessVoiceAudio({
+        inPath: tmpIn,
+        outPath: outFile,
+        voiceFxId: voiceFx,
+        formantPct,
+        pitchSt,
+      });
+    } finally {
+      try {
+        unlinkSync(tmpIn);
+      } catch {
+        // ignore
+      }
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      audioUrl: `/media/tts-preview/${outName}?t=${Date.now()}`,
+      previewFile: outName,
+      modelUsed,
+      fallbackNote,
+      voiceFx,
+      formantPct,
+      pitchSt,
+      quota: getGeminiTtsQuotaSnapshot(),
+    });
+  }
+
+  if (method === 'POST' && path === '/api/voices/morph') {
+    const body = await readBody(req);
+    const name = String(body.name ?? '').trim();
+    const voiceA = String(body.voiceA ?? 'Thiền Tâm Đức').trim();
+    const voiceB = String(body.voiceB ?? 'Thiện Minh').trim();
+    const styleVoice = String(body.styleVoice ?? voiceA).trim();
+    const mix = Math.max(0, Math.min(1, Number(body.mix ?? 0.5)));
+    const variation = Math.max(0, Math.min(0.25, Number(body.variation ?? 0.08)));
+    const seed = Math.round(Number(body.seed ?? Date.now() % 10000));
+    const formantPct = Math.max(-20, Math.min(20, Number(body.formantPct ?? 0)));
+    const pitchSt = Math.max(-4, Math.min(4, Number(body.pitchSt ?? 0)));
+    const category = String(body.category ?? 'horror') as BgmCategoryId;
+    const gender = body.gender === 'female' ? 'female' : 'male';
+    const recommendedRate = String(body.recommendedRate ?? '+0%');
+    const previewOnly = Boolean(body.previewOnly);
+    const sampleText = String(body.sampleText ?? 'Đúng nửa đêm, chiếc tivi cũ đã rút điện bỗng tự bật sáng giữa căn phòng tối.').trim();
+    if (!name && !previewOnly) return sendJson(res, 400, { ok: false, error: 'Hãy đặt tên cho giọng lai mới.' });
+
+    const targetName = previewOnly ? `_tmp_morph_${Date.now()}` : name;
+    const venvPy = resolve(ROOT, '.venv-vieneu/bin/python');
+    const morphScript = resolve(ROOT, 'core/tts/voice_morph.py');
+    const morphProc = spawnSync(
+      venvPy,
+      [
+        morphScript,
+        'morph',
+        '--name',
+        targetName,
+        '--voice-a',
+        voiceA,
+        '--voice-b',
+        voiceB,
+        '--style-voice',
+        styleVoice,
+        '--mix',
+        String(mix),
+        '--variation',
+        String(variation),
+        '--seed',
+        String(seed),
+        '--description',
+        `Lai tạo ${voiceA} + ${voiceB} (style=${styleVoice}, formant=${formantPct}%, pitch=${pitchSt}st)`,
+      ],
+      { cwd: ROOT, encoding: 'utf8', timeout: 60_000 },
+    );
+    if (morphProc.status !== 0) {
+      return sendJson(res, 500, { ok: false, error: morphProc.stderr || morphProc.stdout || 'Morph voice failed' });
+    }
+
+    mkdirSync(TTS_CACHE_DIR, { recursive: true });
+    const prevName = `morph_${Date.now()}.mp3`;
+    const prevPath = resolve(TTS_CACHE_DIR, prevName);
+    const prevProc = spawnSync(
+      venvPy,
+      [
+        morphScript,
+        'preview',
+        '--name',
+        targetName,
+        '--text',
+        sampleText,
+        '--out',
+        prevPath,
+        '--ffmpeg',
+        ffmpegServerPath,
+        '--formant',
+        String(formantPct),
+        '--pitch',
+        String(pitchSt),
+      ],
+      { cwd: ROOT, encoding: 'utf8', timeout: 90_000 },
+    );
+
+    if (previewOnly) {
+      deleteCustomVoice(targetName);
+      if (prevProc.status !== 0) {
+        return sendJson(res, 500, { ok: false, error: prevProc.stderr || prevProc.stdout || 'Preview morph failed' });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        audioUrl: `/media/tts-preview/${prevName}?t=${Date.now()}`,
+      });
+    }
+
+    const customVoices = upsertCustomVoiceMeta({
+      id: name,
+      kind: 'morph',
+      lang: 'vi',
+      gender,
+      category,
+      yppTag: 'ypp_safe',
+      sourceNote: `Lai tạo Apache-2.0 (${voiceA} ${Math.round((1 - mix) * 100)}% + ${voiceB} ${Math.round(mix * 100)}% · nhịp ${styleVoice} · Formant ${formantPct >= 0 ? '+' : ''}${formantPct}%)`,
+      voiceA,
+      voiceB,
+      styleVoice,
+      mix,
+      formantPct,
+      pitchSt,
+      recommendedRate,
+      createdAt: new Date().toISOString(),
+    });
+    return sendJson(res, 200, {
+      ok: true,
+      voiceId: name,
+      audioUrl: prevProc.status === 0 ? `/media/tts-preview/${prevName}?t=${Date.now()}` : null,
+      customVoices,
+      voiceCatalog: { vi: listVoiceCatalog('vi'), en: listVoiceCatalog('en') },
+    });
+  }
+
+  if (method === 'POST' && path === '/api/voices/clone') {
+    const name = decodeURIComponent(String(url.searchParams.get('name') ?? '')).trim();
+    const category = (url.searchParams.get('category') || 'horror') as BgmCategoryId;
+    const gender = url.searchParams.get('gender') === 'female' ? 'female' : 'male';
+    const rawYpp = url.searchParams.get('yppTag') || 'no_ypp';
+    const yppTag: VoiceYppTag = rawYpp === 'ypp_safe' || rawYpp === 'ypp_ai_label' ? rawYpp : 'no_ypp';
+    const formantPct = Math.max(-20, Math.min(20, Number(url.searchParams.get('formantPct') ?? 0)));
+    const pitchSt = Math.max(-4, Math.min(4, Number(url.searchParams.get('pitchSt') ?? 0)));
+    const previewFile = (url.searchParams.get('previewFile') || '').trim();
+    const sourceNote = decodeURIComponent(String(url.searchParams.get('sourceNote') ?? '')).trim();
+    if (!name) return sendJson(res, 400, { ok: false, error: 'Hãy nhập tên giọng riêng.' });
+
+    const tmpSample = resolve(TTS_CACHE_DIR, `_clone_src_${Date.now()}.bin`);
+    mkdirSync(TTS_CACHE_DIR, { recursive: true });
+    try {
+      if (previewFile) {
+        const safePrev = safeJoin(TTS_CACHE_DIR, previewFile);
+        if (!safePrev || !existsSync(safePrev)) {
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy file audio preview vừa tạo.' });
+        }
+        writeFileSync(tmpSample, readFileSync(safePrev));
+      } else {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const MAX_AUDIO = 20 * 1024 * 1024;
+        await new Promise<void>((resolveReq, rejectReq) => {
+          req.on('data', (chunk: Buffer) => {
+            total += chunk.length;
+            if (total > MAX_AUDIO) {
+              rejectReq(new Error('File mẫu vượt quá 20MB'));
+              req.destroy();
+              return;
+            }
+            chunks.push(chunk);
+          });
+          req.on('end', () => resolveReq());
+          req.on('error', rejectReq);
+        });
+        const buf = Buffer.concat(chunks);
+        if (buf.length < 2048) return sendJson(res, 400, { ok: false, error: 'File mẫu quá ngắn hoặc rỗng.' });
+        writeFileSync(tmpSample, buf);
+      }
+
+      // Trim cleanly to first 8s speech (eliminating leading silence) at 44.1kHz mono WAV for optimal VieNeu cloning
+      const cleanWav = resolve(TTS_CACHE_DIR, `_clone_clean_${Date.now()}.wav`);
+      try {
+        execFileSync(ffmpegServerPath, [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-y',
+          '-i',
+          tmpSample,
+          '-af',
+          'silenceremove=start_periods=1:start_duration=0.05:start_threshold=-40dB',
+          '-t',
+          '8',
+          '-ar',
+          '44100',
+          '-ac',
+          '1',
+          cleanWav,
+        ]);
+        const venvPy = resolve(ROOT, '.venv-vieneu/bin/python');
+        const morphScript = resolve(ROOT, 'core/tts/voice_morph.py');
+        const cloneProc = spawnSync(
+          venvPy,
+          [morphScript, 'clone', '--name', name, '--ref-audio', cleanWav, '--gender', gender, '--description', sourceNote || 'Cloned sample'],
+          { cwd: ROOT, encoding: 'utf8', timeout: 90_000 },
+        );
+        if (cloneProc.status !== 0) {
+          return sendJson(res, 500, { ok: false, error: cloneProc.stderr || cloneProc.stdout || 'Clone voice failed' });
+        }
+
+        const prevOutName = `clone_${Date.now()}.mp3`;
+        const prevOutPath = resolve(TTS_CACHE_DIR, prevOutName);
+        const prevProc = spawnSync(
+          venvPy,
+          [
+            morphScript,
+            'preview',
+            '--name',
+            name,
+            '--text',
+            'Đúng nửa đêm, chiếc tivi cũ đã rút điện bỗng tự bật sáng giữa căn phòng tối.',
+            '--out',
+            prevOutPath,
+            '--ffmpeg',
+            ffmpegServerPath,
+            '--formant',
+            String(formantPct),
+            '--pitch',
+            String(pitchSt),
+          ],
+          { cwd: ROOT, encoding: 'utf8', timeout: 90_000 },
+        );
+
+        const customVoices = upsertCustomVoiceMeta({
+          id: name,
+          kind: 'clone',
+          lang: 'vi',
+          gender,
+          category,
+          yppTag,
+          sourceNote: sourceNote || (previewFile ? 'Nhân bản từ Gemini TTS Preview' : 'Nhân bản từ file audio upload'),
+          formantPct,
+          pitchSt,
+          createdAt: new Date().toISOString(),
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          voiceId: name,
+          audioUrl: prevProc.status === 0 ? `/media/tts-preview/${prevOutName}?t=${Date.now()}` : null,
+          customVoices,
+          voiceCatalog: { vi: listVoiceCatalog('vi'), en: listVoiceCatalog('en') },
+        });
+      } finally {
+        if (existsSync(cleanWav)) unlinkSync(cleanWav);
+      }
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (existsSync(tmpSample)) {
+        try {
+          unlinkSync(tmpSample);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  const voiceDelMatch = /^\/api\/voices\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && voiceDelMatch) {
+    const vid = decodeURIComponent(voiceDelMatch[1]);
+    const customVoices = deleteCustomVoice(vid);
+    return sendJson(res, 200, {
+      ok: true,
+      customVoices,
+      voiceCatalog: { vi: listVoiceCatalog('vi'), en: listVoiceCatalog('en') },
+    });
+  }
+
+  if (method === 'POST' && path === '/api/bgm/upload') {
+    const origName = decodeURIComponent(String(req.headers['x-file-name'] ?? 'custom_bgm.mp3'));
+    const category = (url.searchParams.get('category') || undefined) as BgmCategoryId | undefined;
+    const licenseType = (url.searchParams.get('licenseType') || 'licensed_own') as BgmLicenseTypeId;
+    const title = (url.searchParams.get('title') || '').trim() || undefined;
+    const MAX_BGM = 30 * 1024 * 1024;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      await new Promise<void>((resolveReq, rejectReq) => {
+        req.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > MAX_BGM) {
+            rejectReq(new Error('File nhạc vượt quá 30MB'));
+            req.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        req.on('end', () => resolveReq());
+        req.on('error', rejectReq);
+      });
+      const buf = Buffer.concat(chunks);
+      if (buf.length < 4096) return sendJson(res, 400, { ok: false, error: 'File nhạc quá nhỏ hoặc rỗng.' });
+      const saved = saveUploadedBgm({ buffer: buf, originalName: origName, title, category, licenseType });
+      return sendJson(res, 200, { ...saved, bgmTracks: listBgm(), bgmCatalog: listBgmCatalog() });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  if (method === 'GET' && path === '/api/ui-state') {
+    const uiStatePath = resolve(ROOT, 'workspace/.studio_ui_state.json');
+    const saved = readJson<Record<string, unknown>>(uiStatePath) ?? {};
+    return sendJson(res, 200, { ok: true, state: saved });
+  }
+
+  if (method === 'POST' && path === '/api/ui-state') {
+    const body = await readBody(req);
+    const uiStatePath = resolve(ROOT, 'workspace/.studio_ui_state.json');
+    const prev = readJson<Record<string, unknown>>(uiStatePath) ?? {};
+    const incoming = body.state && typeof body.state === 'object' ? (body.state as Record<string, unknown>) : body;
+    const next = { ...prev, ...incoming, updatedAt: Date.now() };
+    mkdirSync(resolve(ROOT, 'workspace'), { recursive: true });
+    writeFileSync(uiStatePath, JSON.stringify(next, null, 2));
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (method === 'GET' && path === '/api/llm/config') {
+    const s = readTrendSettings();
+    return sendJson(res, 200, {
+      ok: true,
+      aiExecutionMode: s.aiExecutionMode ?? 'antigravity',
+      geminiWebAutoPipeline: s.geminiWebAutoPipeline !== false,
+      geminiWebEnhanced: s.geminiWebEnhanced !== false,
+      geminiWebKeepOpen: s.geminiWebKeepOpen !== false,
+      geminiWebStatus: getGeminiWebStatus(),
+    });
+  }
+
+  if (method === 'POST' && path === '/api/llm/config') {
+    const body = await readBody(req);
+    const mode = parseAiMode(body.aiExecutionMode);
+    const saved = saveTrendSettings({
+      aiExecutionMode: mode,
+      geminiWebAutoPipeline: typeof body.geminiWebAutoPipeline === 'boolean' ? body.geminiWebAutoPipeline : undefined,
+      geminiWebEnhanced: typeof body.geminiWebEnhanced === 'boolean' ? body.geminiWebEnhanced : undefined,
+      geminiWebKeepOpen: typeof body.geminiWebKeepOpen === 'boolean' ? body.geminiWebKeepOpen : undefined,
+    });
+    return sendJson(res, 200, {
+      ok: true,
+      aiExecutionMode: saved.aiExecutionMode ?? 'antigravity',
+      geminiWebAutoPipeline: saved.geminiWebAutoPipeline !== false,
+      geminiWebEnhanced: saved.geminiWebEnhanced !== false,
+      geminiWebKeepOpen: saved.geminiWebKeepOpen !== false,
+      geminiWebStatus: getGeminiWebStatus(),
+    });
+  }
+
+  if (method === 'GET' && path === '/api/llm/gemini-web/status') {
+    return sendJson(res, 200, { ok: true, status: getGeminiWebStatus() });
+  }
+
+  if (method === 'POST' && path === '/api/llm/gemini-web/login') {
+    try {
+      const status = await openGeminiWebLogin();
+      return sendJson(res, 200, { ok: true, status });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, error: (err as Error).message, status: getGeminiWebStatus() });
+    }
+  }
+
+  if (method === 'POST' && path === '/api/llm/gemini-web/verify') {
+    try {
+      const status = await verifyGeminiWebLogin();
+      return sendJson(res, 200, { ok: true, status });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, error: (err as Error).message, status: getGeminiWebStatus() });
+    }
+  }
+
+  if (method === 'POST' && path === '/api/llm/gemini-web/test') {
+    const result = await testGeminiWebConnection();
+    return sendJson(res, 200, { ...result, status: getGeminiWebStatus() });
+  }
+
+  if (method === 'POST' && path === '/api/dub/translate') {
+    const body = await readBody(req);
+    const itemId = String(body.itemId ?? '').trim();
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const settings = readTrendSettings();
+    const effectiveMode = parseAiMode(body.mode) ?? (settings.aiExecutionMode ?? 'antigravity');
+    const useGeminiWeb = effectiveMode === 'gemini_web' || effectiveMode === 'hybrid';
+
+    if (useGeminiWeb) {
+      const autoQa = body.autoQa === true;
+      const runTranslate = async () => {
+        try {
+          const result = await translateDubViaGeminiWeb(
+            itemId,
+            opId ? (p, m) => setProgress(opId, 'dub-translate', p, m, 'running') : undefined,
+            { autoQa },
+          );
+          const doneMsg = result.ok
+            ? `Đã dịch xong ${result.translatedCount}/${result.totalCount} câu${result.qaScore !== undefined ? ` · QA ${result.qaScore}/100` : ''}!`
+            : (result.error ?? 'Lỗi dịch');
+          if (opId) setProgress(opId, 'dub-translate', 100, doneMsg, result.ok ? 'done' : 'error');
+          return result;
+        } catch (err) {
+          const msg = (err as Error).message;
+          if (opId) setProgress(opId, 'dub-translate', 100, msg, 'error');
+          return { ok: false, translatedCount: 0, totalCount: 0, warnings: [], elapsedMs: 0, error: msg };
+        }
+      };
+      if (opId) {
+        setProgress(opId, 'dub-translate', 5, 'Đang gửi phụ đề + ảnh ngữ cảnh sang Gemini Web…', 'running');
+        void runTranslate();
+        return sendJson(res, 200, { ok: true, async: true, opId, engine: 'gemini_web' });
+      }
+      const result = await runTranslate();
+      return sendJson(res, 200, { ...result, engine: 'gemini_web' });
+    }
+
+    // Antigravity mode
+    const dub = readDub(itemId);
+    const targetLang = dub.project?.targetLang ?? 'vi';
+    const promptText = buildTranslatePrompt(itemId, targetLang);
+    const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
+    const token = process.env.ANTIGRAVITY_CSRF_TOKEN;
+    if (!addr || !token) {
+      return sendJson(res, 200, { ok: false, engine: 'antigravity', fallbackCopy: true, promptText, reason: 'Chưa kết nối cầu nối Antigravity — đã sao chép lệnh dịch.' });
+    }
+    try {
+      const reqBody: Record<string, unknown> = {
+        title: `Dịch lồng tiếng: ${String(dub.project?.title ?? itemId).slice(0, 40)}`,
+        model: 'pro',
+        tags: ['studio-dub'],
+        prompt: [{ text: promptText }],
+      };
+      if (process.env.ANTIGRAVITY_PROJECT_ID) reqBody.projectId = process.env.ANTIGRAVITY_PROJECT_ID;
+      const r = await fetch(`http://${addr}/product.v1.ConversationService/CreateConversation`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-antigravity-csrf-token': token },
+        body: JSON.stringify(reqBody),
+      });
+      const text = await r.text();
+      if (!r.ok) return sendJson(res, 200, { ok: false, engine: 'antigravity', fallbackCopy: true, promptText, reason: `Antigravity HTTP ${r.status}: ${text.slice(0, 180)}` });
+      const data = JSON.parse(text) as { conversation?: { id?: string } };
+      if (data.conversation?.id) pinnedConversationId = data.conversation.id;
+      return sendJson(res, 200, { ok: true, engine: 'antigravity', conversationId: data.conversation?.id ?? null, promptText });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, engine: 'antigravity', fallbackCopy: true, promptText, reason: (err as Error).message });
+    }
+  }
+
+  if (method === 'POST' && path === '/api/dub/qa') {
+    const body = await readBody(req);
+    const itemId = String(body.itemId ?? '').trim();
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const autoFix = body.autoFix !== false;
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const runQa = async () => {
+      try {
+        const result = await auditDubTranslationViaGeminiWeb(
+          itemId,
+          { autoFix },
+          opId ? (p, m) => setProgress(opId, 'dub-qa', p, m, 'running') : undefined,
+        );
+        if (opId) {
+          setProgress(
+            opId,
+            'dub-qa',
+            100,
+            result.ok ? `QA xong: ${result.report?.score ?? '--'}/100 · đã tự sửa ${result.fixedCount} câu` : (result.error ?? 'QA lỗi'),
+            result.ok ? 'done' : 'error',
+          );
+        }
+        return result;
+      } catch (err) {
+        const msg = (err as Error).message;
+        if (opId) setProgress(opId, 'dub-qa', 100, msg, 'error');
+        return { ok: false, fixedCount: 0, elapsedMs: 0, error: msg };
+      }
+    };
+    if (opId) {
+      setProgress(opId, 'dub-qa', 5, 'Đang gửi bản dịch sang Gemini Web kiểm định QA…', 'running');
+      void runQa();
+      return sendJson(res, 200, { ok: true, async: true, opId });
+    }
+    const result = await runQa();
+    return sendJson(res, 200, result);
+  }
+
+  const blindQaMatch = /^\/api\/episodes\/([^/]+)\/blind-qa$/.exec(path);
+  if (method === 'POST' && blindQaMatch) {
+    const id = blindQaMatch[1];
+    const body = await readBody(req);
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    if (!ID_RE.test(id) || !existsSync(resolve(OUTPUT_DIR, id))) {
+      return sendJson(res, 404, { ok: false, error: 'Tập không tồn tại' });
+    }
+    if (opId) setProgress(opId, 'blind-qa', 6, 'Đang gửi ảnh Stills QA sang Gemini Web chấm điểm…', 'running');
+    try {
+      const out = await blindQaViaGeminiWeb(id, opId ? (p, m) => setProgress(opId, 'blind-qa', p, m, 'running') : undefined);
+      if (opId) setProgress(opId, 'blind-qa', 100, out.ok ? `QA xong: ${out.qa?.verdict ?? 'DONE'}` : (out.error ?? 'QA lỗi'), out.ok ? 'done' : 'error');
+      return sendJson(res, 200, out);
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (opId) setProgress(opId, 'blind-qa', 100, msg, 'error');
+      return sendJson(res, 200, { ok: false, error: msg });
+    }
+  }
+
+  const dubSegsMatch = /^\/api\/episodes\/([^/]+)\/dub-segments$/.exec(path);
+  if (method === 'GET' && dubSegsMatch) {
+    const epId = dubSegsMatch[1];
+    const itemId = epId.replace(/^dub_/, '');
+    const { project } = readDub(itemId);
+    if (!project) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy dub_project.json cho tập này.' });
+    const idsParam = (url.searchParams.get('ids') ?? '').trim();
+    const idSet = idsParam
+      ? new Set(idsParam.split(',').map((x) => Number(x.trim())).filter((n) => Number.isFinite(n)))
+      : null;
+    const segments = (idSet && idSet.size > 0)
+      ? project.segments.filter((s) => idSet.has(s.id))
+      : project.segments;
+    return sendJson(res, 200, { ok: true, targetLang: project.targetLang, sourceLang: project.sourceLang, segments });
+  }
+
+  const dubFixMatch = /^\/api\/episodes\/([^/]+)\/dub-fix$/.exec(path);
+  if (method === 'POST' && dubFixMatch) {
+    const epId = dubFixMatch[1];
+    const itemId = epId.replace(/^dub_/, '');
+    const body = await readBody(req);
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const mode = body.mode === 'manual' ? 'manual' : 'gemini_web';
+    const shouldRerender = body.rerender !== false;
+    const { project } = readDub(itemId);
+    if (!project) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy dub_project.json cho tập này.' });
+
+    let updatedCount = 0;
+    try {
+      if (mode === 'gemini_web') {
+        const segmentIds = Array.isArray(body.segmentIds) ? body.segmentIds.map(Number).filter((n) => Number.isFinite(n)) : [];
+        if (!segmentIds.length) return sendJson(res, 400, { ok: false, error: 'Thiếu danh sách câu cần rút gọn.' });
+        if (opId) setProgress(opId, 'dub-fix', 8, `Đang gửi ${segmentIds.length} câu quá dài sang Gemini Web…`, 'running');
+        const resFix = await shortenDubSegmentsViaGeminiWeb(
+          itemId,
+          segmentIds,
+          opId ? (p, m) => setProgress(opId, 'dub-fix', p, m, 'running') : undefined,
+        );
+        if (!resFix.ok) {
+          if (opId) setProgress(opId, 'dub-fix', 100, resFix.error ?? 'Lỗi rút gọn', 'error');
+          return sendJson(res, 200, resFix);
+        }
+        updatedCount = resFix.updatedCount;
+      } else {
+        const edits = Array.isArray(body.edits) ? (body.edits as Array<{ id: number; translated: string }>) : [];
+        const map = new Map<number, string>();
+        for (const row of edits) {
+          if (row && typeof row.id === 'number' && typeof row.translated === 'string') {
+            map.set(row.id, row.translated.trim());
+          }
+        }
+        const nextProject: DubProject = {
+          ...project,
+          segments: project.segments.map((s) => (map.has(s.id) ? { ...s, translated: map.get(s.id)! } : s)),
+        };
+        saveDubProject(itemId, nextProject);
+        updatedCount = map.size;
+      }
+
+      if (shouldRerender) {
+        const projPath = resolve(dubDirFor(itemId), 'dub_project.json');
+        if (opId) setProgress(opId, 'dub-fix', 65, 'Đang render lại video lồng tiếng (0 token)…', 'running');
+        const renderResult = await new Promise<{ ok: boolean; error?: string }>((resolveRun) => {
+          const child = spawn('./scripts/env_node.sh', ['npm', 'run', 'dub:render', '--', '--project', projPath], { cwd: ROOT, env: process.env });
+          const tail: string[] = [];
+          let buf = '';
+          child.stderr.on('data', (c: Buffer) => {
+            buf += c.toString('utf8');
+            const parts = buf.split(/\r?\n/);
+            buf = parts.pop() ?? '';
+            for (const line of parts) {
+              const m = /^PROGRESS:(\d+):(.+)$/.exec(line.trim());
+              if (m && opId) {
+                const scaled = 65 + Math.round((Number(m[1]) / 100) * 33);
+                setProgress(opId, 'dub-fix', Math.min(98, scaled), m[2], 'running');
+              } else if (line.trim()) {
+                tail.push(line.trim());
+              }
+            }
+          });
+          child.on('error', (err) => resolveRun({ ok: false, error: err.message }));
+          child.on('close', (code) => resolveRun(code === 0 ? { ok: true } : { ok: false, error: tail.slice(-3).join(' ') || `dub:render thoát mã ${code}` }));
+        });
+        if (!renderResult.ok) {
+          if (opId) setProgress(opId, 'dub-fix', 100, renderResult.error ?? 'Lỗi render lại', 'error');
+          return sendJson(res, 200, { ok: false, updatedCount, error: renderResult.error });
+        }
+      }
+
+      if (opId) setProgress(opId, 'dub-fix', 100, `Đã cập nhật ${updatedCount} câu & render lại thành công!`, 'done');
+      return sendJson(res, 200, { ok: true, updatedCount, rerendered: shouldRerender });
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (opId) setProgress(opId, 'dub-fix', 100, msg, 'error');
+      return sendJson(res, 200, { ok: false, error: msg });
+    }
   }
 
   if (method === 'POST' && path === '/api/antigravity/start') {
@@ -658,6 +1889,30 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const hasCustomPrompt = typeof brief.customPrompt === 'string' && brief.customPrompt.trim().length > 0;
     if (!hasCustomPrompt) saveBrief(brief);
     const promptText = hasCustomPrompt ? String(brief.customPrompt).trim() : buildPrompt(brief);
+    const settings = readTrendSettings();
+    const forceAntigravity = Boolean(brief.forceAntigravity) || hasCustomPrompt;
+    const effectiveMode = parseAiMode(brief.executionMode) ?? (settings.aiExecutionMode ?? 'antigravity');
+    const briefEngine = String(brief.engine ?? 'hyperframes-remotion');
+    const useGeminiWeb = !forceAntigravity && shouldUseGeminiWebForEpisode(effectiveMode, briefEngine);
+
+    if (useGeminiWeb) {
+      const opId = typeof brief.opId === 'string' ? brief.opId.trim() : '';
+      const enhanced = settings.geminiWebEnhanced !== false;
+      if (opId) setProgress(opId, 'create-episode', 5, `Đang khởi chạy Gemini Web${enhanced ? ' (Enhanced)' : ''} tạo kịch bản & pipeline…`, 'running');
+      try {
+        const result = await createEpisodeViaGeminiWeb(brief, {
+          autoPipeline: settings.geminiWebAutoPipeline !== false,
+          enhanced,
+          onProgress: opId ? (p, m) => setProgress(opId, 'create-episode', p, m, 'running') : undefined,
+        });
+        if (opId) setProgress(opId, 'create-episode', 100, `Hoàn tất tập ${result.episodeId} bằng Gemini Web!`, 'done');
+        return sendJson(res, 200, { ...result, engine: 'gemini_web', promptText });
+      } catch (err) {
+        const msg = (err as Error).message;
+        if (opId) setProgress(opId, 'create-episode', 100, msg, 'error');
+        return sendJson(res, 200, { ok: false, engine: 'gemini_web', fallbackCopy: true, promptText, reason: msg });
+      }
+    }
     const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
     const token = process.env.ANTIGRAVITY_CSRF_TOKEN;
     if (!addr || !token) {
@@ -700,6 +1955,100 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       return sendJson(res, 200, { ok: true, conversationId: data.conversation?.id ?? null, promptText });
     } catch (err) {
       return sendJson(res, 200, { ok: false, fallbackCopy: true, promptText, reason: (err as Error).message });
+    }
+  }
+
+  const epScriptMatch = /^\/api\/episodes\/([^/]+)\/script$/.exec(path);
+  if (method === 'POST' && epScriptMatch) {
+    const id = decodeURIComponent(epScriptMatch[1]);
+    if (!ID_RE.test(id)) return sendJson(res, 400, { ok: false, error: 'ID tập không hợp lệ' });
+    const dir = resolve(OUTPUT_DIR, id);
+    const scriptPath = resolve(dir, 'script.json');
+    if (!dir.startsWith(OUTPUT_DIR + sep) || !existsSync(scriptPath)) {
+      return sendJson(res, 404, { ok: false, error: 'Không tìm thấy script.json của tập này' });
+    }
+    const body = await readBody(req);
+    const current = readJson<Record<string, unknown>>(scriptPath) ?? {};
+    const next: Record<string, unknown> = { ...current };
+    if (typeof body.title === 'string' && body.title.trim()) next.title = body.title.trim();
+    if (typeof body.ttsEngine === 'string' && ['vieneu', 'edge', 'gemini-tts'].includes(body.ttsEngine)) {
+      next.ttsEngine = body.ttsEngine;
+    }
+    if (typeof body.voice === 'string' && body.voice.trim()) next.voice = body.voice.trim();
+    if (typeof body.voiceStyle === 'string') next.voiceStyle = body.voiceStyle.trim() || undefined;
+    if (typeof body.voiceStylePrompt === 'string') next.voiceStylePrompt = body.voiceStylePrompt.trim() || undefined;
+    if (typeof body.voiceFx === 'string') next.voiceFx = body.voiceFx.trim() || 'none';
+    if (typeof body.voiceFormant === 'number' && Number.isFinite(body.voiceFormant)) {
+      next.voiceFormant = Math.max(-20, Math.min(20, Number(body.voiceFormant)));
+    }
+    if (typeof body.voicePitch === 'number' && Number.isFinite(body.voicePitch)) {
+      next.voicePitch = Math.max(-4, Math.min(4, Number(body.voicePitch)));
+    }
+    if (typeof body.bgm === 'string') next.bgm = body.bgm.trim() || undefined;
+    if (typeof body.rate === 'string' && body.rate.trim()) next.rate = body.rate.trim();
+    if (typeof body.targetDurationSec === 'number' && Number.isFinite(body.targetDurationSec)) {
+      const d = Math.max(8, Math.min(300, Math.round(body.targetDurationSec)));
+      next.targetDurationSec = d;
+      next.maxDurationSec = d <= 60 ? Math.min(59.5, d) : d;
+    }
+    if (Array.isArray(body.scenes) && Array.isArray(current.scenes)) {
+      const byId = new Map<number, Record<string, unknown>>();
+      for (const s of body.scenes as Array<Record<string, unknown>>) {
+        if (typeof s.id === 'number') byId.set(s.id, s);
+      }
+      next.scenes = (current.scenes as Array<Record<string, unknown>>).map((orig) => {
+        const patch = byId.get(Number(orig.id));
+        if (!patch) return orig;
+        const merged: Record<string, unknown> = { ...orig };
+        if (typeof patch.narration === 'string') merged.narration = patch.narration.trim();
+        if (typeof patch.sfx === 'string') merged.sfx = patch.sfx;
+        if (typeof patch.aiPrompt === 'string' && orig.aiShot && typeof orig.aiShot === 'object') {
+          merged.aiShot = { ...(orig.aiShot as Record<string, unknown>), prompt: patch.aiPrompt.trim() };
+        }
+        return merged;
+      });
+    }
+    writeFileSync(scriptPath, JSON.stringify(next, null, 2));
+    return sendJson(res, 200, { ok: true, script: next });
+  }
+
+  const epDeleteMatch = /^\/api\/episodes\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && epDeleteMatch) {
+    const id = decodeURIComponent(epDeleteMatch[1]);
+    if (!ID_RE.test(id)) {
+      return sendJson(res, 400, { ok: false, error: 'ID tập không hợp lệ' });
+    }
+    const dir = resolve(OUTPUT_DIR, id);
+    const recapDir = resolve(RECAP_DIR, id);
+    const hasOut = dir.startsWith(OUTPUT_DIR + sep) && existsSync(dir);
+    const hasRecap = recapDir.startsWith(RECAP_DIR + sep) && existsSync(recapDir);
+    if (!hasOut && !hasRecap) {
+      return sendJson(res, 404, { ok: false, error: 'Tập không tồn tại' });
+    }
+    if ([...jobs.values()].some((j) => j.episodeId === id && j.status === 'running')) {
+      return sendJson(res, 409, { ok: false, error: 'Tập này đang chạy lệnh, hãy chờ xong trước khi xóa.' });
+    }
+    try {
+      const dubMeta = hasOut ? readJson<{ itemId?: string }>(resolve(dir, 'dub_meta.json')) : null;
+      const recapMeta = hasOut ? readJson<{ itemId?: string }>(resolve(dir, 'recap_meta.json')) : null;
+      if (hasOut) rmSync(dir, { recursive: true, force: true });
+      if (dubMeta?.itemId && ID_RE.test(dubMeta.itemId)) {
+        const dubDir = resolve(ROOT, 'workspace/dub', dubMeta.itemId);
+        const dubRoot = resolve(ROOT, 'workspace/dub');
+        if (dubDir.startsWith(dubRoot + sep) && existsSync(dubDir)) {
+          rmSync(dubDir, { recursive: true, force: true });
+        }
+      }
+      if (hasRecap) rmSync(recapDir, { recursive: true, force: true });
+      if (recapMeta?.itemId && ID_RE.test(recapMeta.itemId)) {
+        const rDir = recapDirFor(recapMeta.itemId);
+        if (rDir.startsWith(RECAP_DIR + sep) && existsSync(rDir)) {
+          rmSync(rDir, { recursive: true, force: true });
+        }
+      }
+      return sendJson(res, 200, { ok: true, deletedId: id });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -833,6 +2182,59 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     }
     const chainResult = extractEpisodeChainFrames(timeline, dir);
     return sendJson(res, 200, { ok: true, ...chainResult, aiStatus: buildAiStatus(id) });
+  }
+
+  const aiFlowAutomateMatch = /^\/api\/episodes\/([^/]+)\/ai-flow-automate$/.exec(path);
+  if (method === 'POST' && aiFlowAutomateMatch) {
+    const id = aiFlowAutomateMatch[1];
+    if (!ID_RE.test(id) || !existsSync(resolve(OUTPUT_DIR, id))) {
+      return sendJson(res, 404, { ok: false, error: 'Tập không tồn tại' });
+    }
+    if (isFlowAutomationBusy()) {
+      return sendJson(res, 409, { ok: false, error: 'Google Flow Playwright đang chạy. Hãy chờ hoàn tất.' });
+    }
+    const body = (await readBody(req).catch(() => ({}))) as { sceneIds?: number[]; syncOnly?: boolean; opId?: string };
+    const opId = typeof body.opId === 'string' && body.opId.trim() ? body.opId.trim() : '';
+    const syncOnly = Boolean(body.syncOnly);
+    const sceneIds = Array.isArray(body.sceneIds)
+      ? body.sceneIds.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+      : undefined;
+    const dir = resolve(OUTPUT_DIR, id);
+    if (opId) {
+      setProgress(
+        opId,
+        'flow-automate',
+        3,
+        syncOnly ? 'Đang mở Project Google Flow để kiểm tra & đồng bộ clip đã xong…' : 'Đang khởi động Chrome Playwright mở Google Flow…',
+        'running',
+      );
+    }
+    try {
+      const result = await automateGoogleFlowEpisode({
+        episodeId: id,
+        episodeDir: dir,
+        sceneIds,
+        syncOnly,
+        onProgress: opId ? (pct, msg) => setProgress(opId, 'flow-automate', pct, msg, 'running') : undefined,
+      });
+      if (opId) {
+        setProgress(
+          opId,
+          'flow-automate',
+          100,
+          result.message,
+          result.ok ? 'done' : 'error',
+        );
+      }
+      return sendJson(res, result.ok || result.needsLogin ? 200 : 500, {
+        ...result,
+        aiStatus: buildAiStatus(id),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (opId) setProgress(opId, 'flow-automate', 100, msg, 'error');
+      return sendJson(res, 500, { ok: false, error: msg, aiStatus: buildAiStatus(id) });
+    }
   }
 
   const aiUploadAnchorMatch = /^\/api\/episodes\/([^/]+)\/ai-upload-anchor$/.exec(path);
@@ -974,6 +2376,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     return sendJson(res, 200, {
       ok: true,
       providers: PROVIDER_CATALOG,
+      regions: REGION_CATALOG,
+      niches: listAllNiches(),
+      cacheStats: getTrendCacheStats(),
       settings: readTrendSettings(),
       envKeys: {
         youtube: Boolean(process.env.YOUTUBE_API_KEY?.trim()),
@@ -986,7 +2391,23 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
   if (method === 'POST' && path === '/api/trends/settings') {
     const body = await readBody(req);
+    let platformRegionsPatch: Partial<Record<PlatformId, string>> | undefined;
+    if (body.platformRegions && typeof body.platformRegions === 'object' && !Array.isArray(body.platformRegions)) {
+      platformRegionsPatch = {};
+      for (const [k, v] of Object.entries(body.platformRegions as Record<string, unknown>)) {
+        const cleanVal = String(v ?? '').trim().toUpperCase();
+        if (cleanVal && cleanVal !== 'INHERIT') {
+          platformRegionsPatch[k as PlatformId] = cleanVal;
+        }
+      }
+    }
     const saved = saveTrendSettings({
+      aiExecutionMode: parseAiMode(body.aiExecutionMode),
+      geminiWebAutoPipeline: typeof body.geminiWebAutoPipeline === 'boolean' ? body.geminiWebAutoPipeline : undefined,
+      geminiWebEnhanced: typeof body.geminiWebEnhanced === 'boolean' ? body.geminiWebEnhanced : undefined,
+      geminiWebKeepOpen: typeof body.geminiWebKeepOpen === 'boolean' ? body.geminiWebKeepOpen : undefined,
+      geminiApiKey: typeof body.geminiApiKey === 'string' ? body.geminiApiKey.trim() : undefined,
+      geminiVisionModel: typeof body.geminiVisionModel === 'string' ? body.geminiVisionModel.trim() : undefined,
       youtubeApiKey: typeof body.youtubeApiKey === 'string' ? body.youtubeApiKey.trim() : undefined,
       redditClientId: typeof body.redditClientId === 'string' ? body.redditClientId.trim() : undefined,
       redditClientSecret: typeof body.redditClientSecret === 'string' ? body.redditClientSecret.trim() : undefined,
@@ -994,17 +2415,22 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       apifyToken: typeof body.apifyToken === 'string' ? body.apifyToken.trim() : undefined,
       autoScanMinutes: typeof body.autoScanMinutes === 'number' ? Math.max(0, Math.round(body.autoScanMinutes)) : undefined,
       defaultRegion: typeof body.defaultRegion === 'string' ? body.defaultRegion.trim().toUpperCase() : undefined,
+      ...(platformRegionsPatch !== undefined ? { platformRegions: platformRegionsPatch } : {}),
     });
-    return sendJson(res, 200, { ok: true, settings: saved });
+    return sendJson(res, 200, { ok: true, settings: saved, geminiWebStatus: getGeminiWebStatus() });
   }
 
   if (method === 'GET' && path === '/api/trends/list') {
     const platformsRaw = (url.searchParams.get('platforms') ?? '').trim();
+    const settings = readTrendSettings();
     const filter: TrendScanFilter = {
       platforms: platformsRaw ? (platformsRaw.split(',').map((s) => s.trim()).filter(Boolean) as PlatformId[]) : undefined,
       query: url.searchParams.get('q') ?? undefined,
+      nicheId: url.searchParams.get('nicheId') ?? undefined,
       category: url.searchParams.get('category') ?? undefined,
       region: url.searchParams.get('region') ?? undefined,
+      platformRegions: settings.platformRegions,
+      contentKind: (url.searchParams.get('contentKind') as TrendScanFilter['contentKind']) ?? 'video',
       timeRange: (url.searchParams.get('timeRange') as TrendScanFilter['timeRange']) ?? undefined,
       durationBucket: (url.searchParams.get('duration') as TrendScanFilter['durationBucket']) ?? undefined,
       minHotScore: Number(url.searchParams.get('minHot') ?? 0) || undefined,
@@ -1015,9 +2441,352 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       sortBy: (url.searchParams.get('sortBy') as TrendScanFilter['sortBy']) ?? 'hotScore',
       sortDir: (url.searchParams.get('sortDir') as TrendScanFilter['sortDir']) ?? 'desc',
       page: Number(url.searchParams.get('page') ?? 1) || 1,
-      pageSize: Number(url.searchParams.get('pageSize') ?? 20) || 20,
+      pageSize: Number(url.searchParams.get('pageSize') ?? 30) || 30,
     };
-    return sendJson(res, 200, listTrendsFromCache(filter));
+    return sendJson(res, 200, { ...listTrendsFromCache(filter), cacheStats: getTrendCacheStats() });
+  }
+
+  if (method === 'GET' && path === '/api/trends/cache/stats') {
+    return sendJson(res, 200, { ok: true, stats: getTrendCacheStats() });
+  }
+
+  if (method === 'POST' && path === '/api/trends/cache/clear') {
+    const body = await readBody(req);
+    const validScopes = new Set(['scan', 'vision', 'summary', 'inspected', 'dna', 'all_light', 'all']);
+    const scopeRaw = String(body.scope ?? 'scan');
+    const scope = (validScopes.has(scopeRaw) ? scopeRaw : 'scan') as
+      | 'scan'
+      | 'vision'
+      | 'summary'
+      | 'inspected'
+      | 'dna'
+      | 'all_light'
+      | 'all';
+    const out = clearTrendCache(scope);
+    return sendJson(res, 200, out);
+  }
+
+  if (method === 'GET' && path === '/api/trends/niches') {
+    return sendJson(res, 200, { ok: true, niches: listAllNiches() });
+  }
+
+  if (method === 'POST' && path === '/api/trends/niches') {
+    const body = await readBody(req);
+    const name = String(body.name ?? '').trim();
+    const rawKeywords = Array.isArray(body.keywords)
+      ? body.keywords.map(String)
+      : String(body.keywords ?? name)
+          .split(/[,;\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+    const saved = saveCustomNiche({
+      id: typeof body.id === 'string' ? body.id : undefined,
+      name,
+      nameEn: typeof body.nameEn === 'string' ? body.nameEn : undefined,
+      icon: typeof body.icon === 'string' ? body.icon : undefined,
+      keywords: rawKeywords,
+      preferredRegion: typeof body.preferredRegion === 'string' ? body.preferredRegion : undefined,
+    });
+    return sendJson(res, 200, { ok: true, niche: saved, niches: listAllNiches() });
+  }
+
+  if (method === 'DELETE' && path.startsWith('/api/trends/niches/')) {
+    const id = decodeURIComponent(path.slice('/api/trends/niches/'.length));
+    const removed = deleteCustomNiche(id);
+    return sendJson(res, 200, { ok: removed, niches: listAllNiches() });
+  }
+
+  if (method === 'POST' && path === '/api/trends/niches/discover') {
+    const body = await readBody(req);
+    const out = await discoverNicheIdeas({
+      seed: typeof body.seed === 'string' ? body.seed : '',
+      region: typeof body.region === 'string' ? body.region : 'US',
+    });
+    return sendJson(res, 200, out);
+  }
+
+  if (method === 'POST' && path === '/api/trends/niches/score') {
+    const body = await readBody(req);
+    const keyword = String(body.keyword ?? '').trim();
+    if (!keyword) return sendJson(res, 400, { ok: false, error: 'Thiếu từ khóa ngách.' });
+    const out = await scoreNicheOpportunity({
+      keyword,
+      region: typeof body.region === 'string' ? body.region : 'US',
+    });
+    return sendJson(res, 200, out);
+  }
+
+  /* ---------- Localization: transcript → translate → dub & subs (Tab 1) ---------- */
+  if (method === 'POST' && path === '/api/dub/extract') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const job = recordCliJob(itemId, 'trends:inspect', `extract_dub.py --id ${itemId}`);
+    if (opId) setProgress(opId, 'dub-extract', 2, 'Đang bắt đầu bóc tách…', 'running');
+    try {
+      const out = await extractDub({
+        itemId,
+        url: typeof body.url === 'string' ? body.url.trim() : undefined,
+        separate: body.separate === true,
+        ocr: body.ocr !== false,
+        asrModel: typeof body.asrModel === 'string' ? body.asrModel : 'large-v3-turbo',
+        sourceLang: typeof body.sourceLang === 'string' ? body.sourceLang : 'auto',
+        targetLang: typeof body.targetLang === 'string' ? body.targetLang : undefined,
+        onProgress: opId ? (p, m) => setProgress(opId, 'dub-extract', p, m, 'running') : undefined,
+      });
+      if (opId) setProgress(opId, 'dub-extract', 100, 'Bóc tách xong!', 'done');
+      job.status = 'done'; job.exitCode = 0; job.finishedAt = Date.now();
+      return sendJson(res, 200, { ok: true, ...out, voices: dubVoiceCatalog() });
+    } catch (err) {
+      if (opId) setProgress(opId, 'dub-extract', 100, (err as Error).message, 'error');
+      job.status = 'failed'; job.exitCode = 1; job.finishedAt = Date.now();
+      return sendJson(res, 200, { ok: false, error: (err as Error).message });
+    }
+  }
+
+  if (method === 'GET' && path === '/api/dub/project') {
+    const itemId = sanitizeItemId(url.searchParams.get('itemId') ?? '');
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const d = readDub(itemId);
+    return sendJson(res, 200, {
+      ok: true,
+      ...d,
+      dubId: dubIdFor(itemId),
+      errors: d.project ? checkDubProject(itemId) : [],
+      voices: dubVoiceCatalog(),
+      translatePrompt: buildTranslatePrompt(itemId, d.project?.targetLang ?? 'vi'),
+    });
+  }
+
+  if (method === 'POST' && path === '/api/dub/project') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    try {
+      const saved = saveDubProject(itemId, body.project as DubProject);
+      const { transcript } = readDub(itemId);
+      return sendJson(res, 200, {
+        ok: true,
+        project: saved,
+        staticAudit: auditDubProjectStatic(saved, transcript),
+        errors: checkDubProject(itemId),
+        translatePrompt: buildTranslatePrompt(itemId, saved.targetLang),
+      });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, error: (err as Error).message });
+    }
+  }
+
+  if (method === 'POST' && path === '/api/dub/render') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const errors = checkDubProject(itemId);
+    if (errors.length) return sendJson(res, 200, { ok: false, error: errors.join(' ') });
+    const projPath = resolve(dubDirFor(itemId), 'dub_project.json');
+    const job = recordCliJob(dubIdFor(itemId), 'trends:inspect', `./scripts/env_node.sh npm run dub:render -- --project ${projPath}`);
+    if (opId) setProgress(opId, 'dub-render', 2, 'Đang khởi chạy lồng tiếng…', 'running');
+    const child = spawn('./scripts/env_node.sh', ['npm', 'run', 'dub:render', '--', '--project', projPath], { cwd: ROOT, env: process.env });
+    const tail: string[] = [];
+    let buf = '';
+    child.stderr.on('data', (c: Buffer) => {
+      buf += c.toString('utf8');
+      const parts = buf.split(/\r?\n/);
+      buf = parts.pop() ?? '';
+      for (const line of parts) {
+        const m = /^PROGRESS:(\d+):(.+)$/.exec(line.trim());
+        if (m && opId) setProgress(opId, 'dub-render', Number(m[1]), m[2], 'running');
+        else if (line.trim()) tail.push(line.trim());
+      }
+    });
+    child.on('close', (code) => {
+      job.exitCode = code;
+      job.status = code === 0 ? 'done' : 'failed';
+      job.finishedAt = Date.now();
+      if (opId) {
+        if (code === 0) setProgress(opId, 'dub-render', 100, 'Lồng tiếng & đè phụ đề xong — xem ở Tab 3 (Quản lý & Render).', 'done');
+        else setProgress(opId, 'dub-render', 100, tail.slice(-3).join(' ') || `Render lỗi (exit ${code})`, 'error');
+      }
+    });
+    return sendJson(res, 200, { ok: true, dubId: dubIdFor(itemId), opId });
+  }
+
+  /* ---------- Movie Review & Recap (Tab 1 Sub-tab 3) ---------- */
+  if (method === 'POST' && path === '/api/recap/cancel') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const cancelled = itemId ? cancelRecapTask(itemId) : false;
+    if (opId) setProgress(opId, 'recap-extract', 100, 'Đã hủy theo yêu cầu.', 'error');
+    return sendJson(res, 200, { ok: true, cancelled });
+  }
+
+  if (method === 'POST' && path === '/api/recap/extract') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const job = recordCliJob(itemId, 'trends:inspect', `extract_recap.py --id ${itemId}`);
+    if (opId) setProgress(opId, 'recap-extract', 2, 'Đang khởi chạy bóc tách phim & cảnh (0 token)…', 'running');
+    try {
+      const targetLang = body.targetLang === 'en' ? 'en' : 'vi';
+      let translatedTitle = typeof body.translatedTitle === 'string' ? body.translatedTitle.trim() : undefined;
+      const out = await extractRecap({
+        itemId,
+        url: typeof body.url === 'string' ? body.url.trim() : undefined,
+        translatedTitle,
+        sourceLang: typeof body.sourceLang === 'string' ? body.sourceLang : 'auto',
+        targetLang,
+        force: body.force === true,
+        onProgress: opId ? (p, m) => setProgress(opId, 'recap-extract', p, m, 'running') : undefined,
+      });
+      if (!out.project.translatedTitle && out.project.sourceTitle) {
+        const tr = await translateTextCached(out.project.sourceTitle, targetLang);
+        if (!tr.sameLang && tr.translated && tr.translated !== out.project.sourceTitle) {
+          out.project = saveRecapProject(itemId, {
+            translatedTitle: tr.translated,
+            hookTitle: out.project.hookTitle || tr.translated,
+          });
+        }
+      }
+      if (opId) setProgress(opId, 'recap-extract', 100, 'Phân tích phim & cảnh xong!', 'done');
+      job.status = 'done'; job.exitCode = 0; job.finishedAt = Date.now();
+      return sendJson(res, 200, {
+        ok: true,
+        ...out,
+        recapId: recapIdFor(itemId),
+        voices: dubVoiceCatalog(),
+        agentPrompt: buildRecapAgentPrompt(itemId),
+      });
+    } catch (err) {
+      if (opId) setProgress(opId, 'recap-extract', 100, (err as Error).message, 'error');
+      job.status = 'failed'; job.exitCode = 1; job.finishedAt = Date.now();
+      return sendJson(res, 200, { ok: false, error: (err as Error).message });
+    }
+  }
+
+  if (method === 'GET' && path === '/api/recap/project') {
+    const itemId = sanitizeItemId(url.searchParams.get('itemId') ?? '');
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const d = readRecap(itemId);
+    return sendJson(res, 200, {
+      ok: true,
+      ...d,
+      recapId: recapIdFor(itemId),
+      errors: d.project ? checkRecapProject(itemId) : [],
+      voices: dubVoiceCatalog(),
+      agentPrompt: buildRecapAgentPrompt(itemId),
+    });
+  }
+
+  if (method === 'POST' && path === '/api/recap/project') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    try {
+      const saved = saveRecapProject(itemId, (body.project ?? {}) as Partial<RecapProject>);
+      return sendJson(res, 200, {
+        ok: true,
+        project: saved,
+        errors: checkRecapProject(itemId),
+        agentPrompt: buildRecapAgentPrompt(itemId),
+      });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, error: (err as Error).message });
+    }
+  }
+
+  if (method === 'POST' && path === '/api/recap/generate') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+
+    // Save latest UI config before generating script
+    if (body.project && typeof body.project === 'object') {
+      try {
+        saveRecapProject(itemId, body.project as Partial<RecapProject>);
+      } catch {
+        // handled below if not extracted yet
+      }
+    }
+
+    const settings = readTrendSettings();
+    const effectiveMode = parseAiMode(body.mode) ?? (settings.aiExecutionMode ?? 'antigravity');
+    const useGeminiWeb = effectiveMode === 'gemini_web' || effectiveMode === 'hybrid';
+    const hasGeminiApi = Boolean((settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim());
+
+    if (useGeminiWeb) {
+      if (opId) setProgress(opId, 'recap-gen', 5, 'Đang gửi timeline phim sang Gemini Web (0 token)…', 'running');
+      const result = await generateRecapScript({
+        itemId,
+        engine: 'gemini_web',
+        onProgress: opId ? (p, m) => setProgress(opId, 'recap-gen', p, m, 'running') : undefined,
+      });
+      if (opId) setProgress(opId, 'recap-gen', 100, result.ok ? 'Đã tạo xong kịch bản Review bằng Gemini Web!' : (result.error ?? 'Lỗi tạo kịch bản'), result.ok ? 'done' : 'error');
+      return sendJson(res, 200, { ...result, errors: result.ok ? checkRecapProject(itemId) : [] });
+    }
+
+    if (body.preferApi === true || hasGeminiApi) {
+      if (opId) setProgress(opId, 'recap-gen', 5, 'Đang gọi Gemini API viết kịch bản Review…', 'running');
+      const result = await generateRecapScript({
+        itemId,
+        engine: 'gemini_api',
+        onProgress: opId ? (p, m) => setProgress(opId, 'recap-gen', p, m, 'running') : undefined,
+      });
+      if (opId) setProgress(opId, 'recap-gen', 100, result.ok ? `Đã tạo xong kịch bản Review (${result.model ?? 'Gemini API'})!` : (result.error ?? 'Lỗi tạo kịch bản'), result.ok ? 'done' : 'error');
+      return sendJson(res, 200, { ...result, errors: result.ok ? checkRecapProject(itemId) : [] });
+    }
+
+    // Antigravity agent handoff
+    const promptText = buildRecapAgentPrompt(itemId);
+    return sendJson(res, 200, {
+      ok: false,
+      engine: 'antigravity',
+      fallbackCopy: true,
+      promptText,
+      error: 'Đang ở chế độ Antigravity (chưa có Gemini API Key) — đã sao chép lệnh tạo kịch bản Review để dán vào chat Antigravity.',
+    });
+  }
+
+  if (method === 'POST' && path === '/api/recap/render') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    if (body.project && typeof body.project === 'object') {
+      try {
+        saveRecapProject(itemId, body.project as Partial<RecapProject>);
+      } catch {
+        // check below
+      }
+    }
+    const errors = checkRecapProject(itemId);
+    if (errors.length) return sendJson(res, 200, { ok: false, error: errors.join(' ') });
+    const projPath = resolve(recapDirFor(itemId), 'recap_project.json');
+    const job = recordCliJob(recapIdFor(itemId), 'trends:inspect', `./scripts/env_node.sh npm run recap:render -- --project ${projPath}`);
+    if (opId) setProgress(opId, 'recap-render', 2, 'Đang khởi chạy render video Review & Tóm tắt phim…', 'running');
+    const child = spawn('./scripts/env_node.sh', ['npm', 'run', 'recap:render', '--', '--project', projPath], { cwd: ROOT, env: process.env });
+    const tail: string[] = [];
+    let buf = '';
+    child.stderr.on('data', (c: Buffer) => {
+      buf += c.toString('utf8');
+      const parts = buf.split(/\r?\n/);
+      buf = parts.pop() ?? '';
+      for (const line of parts) {
+        const m = /^PROGRESS:(\d+):(.+)$/.exec(line.trim());
+        if (m && opId) setProgress(opId, 'recap-render', Number(m[1]), m[2], 'running');
+        else if (line.trim()) tail.push(line.trim());
+      }
+    });
+    child.on('close', (code) => {
+      job.exitCode = code;
+      job.status = code === 0 ? 'done' : 'failed';
+      job.finishedAt = Date.now();
+      if (opId) {
+        if (code === 0) setProgress(opId, 'recap-render', 100, 'Render video Review xong — xem ở Tab 3 (Quản lý & Render)!', 'done');
+        else setProgress(opId, 'recap-render', 100, tail.slice(-3).join(' ') || `Render lỗi (exit ${code})`, 'error');
+      }
+    });
+    return sendJson(res, 200, { ok: true, recapId: recapIdFor(itemId), opId });
   }
 
   if (method === 'GET' && path === '/api/progress') {
@@ -1035,19 +2804,42 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       const result = await scanTrends({
         forceRefresh: body.forceRefresh !== false,
         filter,
-        limitPerPlatform: Number(body.limitPerPlatform ?? 14) || 14,
+        limitPerPlatform: Number(body.limitPerPlatform ?? 24) || 24,
         onProgress: opId ? (pct, message) => setProgress(opId, 'scan', pct, message, 'running') : undefined,
       });
       if (opId) setProgress(opId, 'scan', 100, 'Quét trend hoàn tất!', 'done');
       job.status = 'done';
       job.exitCode = 0;
       job.finishedAt = Date.now();
-      return sendJson(res, 200, result);
+      return sendJson(res, 200, { ...result, cacheStats: getTrendCacheStats() });
     } catch (err) {
       if (opId) setProgress(opId, 'scan', 100, (err as Error).message, 'error');
       job.status = 'failed';
       job.exitCode = 1;
       job.finishedAt = Date.now();
+      throw err;
+    }
+  }
+
+  if (method === 'POST' && path === '/api/trends/load-more') {
+    const body = await readBody(req);
+    const filter = (body.filter && typeof body.filter === 'object' ? body.filter : {}) as TrendScanFilter;
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : undefined;
+    const platforms = Array.isArray(body.platforms) ? (body.platforms as PlatformId[]) : undefined;
+    if (opId) setProgress(opId, 'load-more', 5, 'Đang tải thêm video từ các nguồn…', 'running');
+    try {
+      const result = await loadMoreTrends({
+        sessionId,
+        platforms,
+        filter,
+        countPerPlatform: Number(body.countPerPlatform ?? 20) || 20,
+        onProgress: opId ? (pct, message) => setProgress(opId, 'load-more', pct, message, 'running') : undefined,
+      });
+      if (opId) setProgress(opId, 'load-more', 100, `Đã tải thêm ${result.addedCount ?? 0} clip mới!`, 'done');
+      return sendJson(res, 200, { ...result, cacheStats: getTrendCacheStats() });
+    } catch (err) {
+      if (opId) setProgress(opId, 'load-more', 100, (err as Error).message, 'error');
       throw err;
     }
   }
@@ -1111,6 +2903,25 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
   if (method === 'POST' && path === '/api/trends/vision-audit') {
     const body = await readBody(req);
     const itemIds = Array.isArray(body.itemIds) ? body.itemIds.map(String) : [];
+    const settings = readTrendSettings();
+    const hasApiKey = Boolean(settings.geminiApiKey?.trim() || process.env.GEMINI_API_KEY?.trim());
+    const canFallbackWeb =
+      settings.aiExecutionMode === 'gemini_web' ||
+      settings.aiExecutionMode === 'hybrid' ||
+      getGeminiWebStatus().loggedIn;
+
+    if (hasApiKey) {
+      const result = await runDirectGeminiVisionAudit(itemIds);
+      if (result.ok || !canFallbackWeb) return sendJson(res, 200, result);
+    }
+    if (canFallbackWeb) {
+      try {
+        const webRes = await visionAuditViaGeminiWeb(itemIds);
+        return sendJson(res, 200, webRes);
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, engine: 'gemini_web', error: (err as Error).message });
+      }
+    }
     const result = await runDirectGeminiVisionAudit(itemIds);
     return sendJson(res, 200, result);
   }
@@ -1125,14 +2936,34 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
   if (method === 'POST' && path === '/api/trends/topic-summary') {
     const body = await readBody(req);
-    const result = await summarizeTopicViaGemini({
+    const reqParams = {
       itemId: String(body.itemId ?? ''),
       title: String(body.title ?? ''),
       description: String(body.description ?? ''),
       url: String(body.url ?? ''),
-      targetLang: body.targetLang === 'en' ? 'en' : 'vi',
+      targetLang: (body.targetLang === 'en' ? 'en' : 'vi') as 'vi' | 'en',
       forceRefresh: Boolean(body.forceRefresh),
-    });
+    };
+    const settings = readTrendSettings();
+    const hasApiKey = Boolean(settings.geminiApiKey?.trim() || process.env.GEMINI_API_KEY?.trim());
+    const canFallbackWeb =
+      settings.aiExecutionMode === 'gemini_web' ||
+      settings.aiExecutionMode === 'hybrid' ||
+      getGeminiWebStatus().loggedIn;
+
+    if (hasApiKey) {
+      const result = await summarizeTopicViaGemini(reqParams);
+      if (result.ok || !canFallbackWeb) return sendJson(res, 200, result);
+    }
+    if (canFallbackWeb) {
+      try {
+        const webRes = await summarizeTopicViaGeminiWeb(reqParams);
+        return sendJson(res, 200, webRes);
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, engine: 'gemini_web', error: (err as Error).message });
+      }
+    }
+    const result = await summarizeTopicViaGemini(reqParams);
     return sendJson(res, 200, result);
   }
 
@@ -1142,17 +2973,128 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
     const data = readInspectedData(itemId);
     if (data.dna && !body.forceRefresh) {
-      return sendJson(res, 200, { ok: true, cached: true, ...data });
+      return sendJson(res, 200, { ok: true, cached: true, engine: 'cache', ...data });
     }
     if (!data.inspection) {
       return sendJson(res, 400, { ok: false, error: 'Chưa tải & bóc tách thô video (Bước 1). Hãy chạy Bước 1 trước để tiết kiệm token.' });
     }
+
+    const mode = body.mode === 'antigravity' ? 'antigravity' : 'gemini';
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const title = String(body.title ?? data.inspection.title ?? itemId);
+    const itemUrl = String(body.url ?? data.inspection.url ?? '');
+    const platform = (String(body.platform ?? 'youtube') as PlatformId);
+    const metricsSummary = String(
+      body.metricsSummary ?? `Views: ${String(data.inspection.viewCount ?? 0)}, Shots: ${String(data.inspection.totalShots ?? 0)}`
+    );
+
+    if (mode === 'gemini') {
+      const settings = readTrendSettings();
+      const hasApiKey = Boolean(settings.geminiApiKey?.trim() || process.env.GEMINI_API_KEY?.trim());
+      const canFallbackWeb =
+      settings.aiExecutionMode === 'gemini_web' ||
+      settings.aiExecutionMode === 'hybrid' ||
+      getGeminiWebStatus().loggedIn;
+
+      if (hasApiKey) {
+        if (opId) setProgress(opId, 'dna', 5, 'Đang khởi chạy Gemini REST API (Streaming)…', 'running');
+        try {
+          const result = await analyzeDnaViaGemini({
+            itemId,
+            title,
+            url: itemUrl,
+            platform,
+            metricsSummary,
+            targetLang: body.targetLang === 'en' ? 'en' : 'vi',
+            forceRefresh: Boolean(body.forceRefresh),
+            onProgress: opId ? (pct, message) => setProgress(opId, 'dna', pct, message, 'running') : undefined,
+          });
+          if (result.ok || !canFallbackWeb) {
+            if (opId) {
+              setProgress(
+                opId,
+                'dna',
+                100,
+                result.ok ? 'Phân tích DNA hoàn tất!' : (result.error ?? 'Phân tích DNA thất bại'),
+                result.ok ? 'done' : 'error'
+              );
+            }
+            return sendJson(res, 200, { ...result, engine: 'gemini_api' });
+          }
+        } catch (err) {
+          if (!canFallbackWeb) {
+            const msg = (err as Error).message;
+            if (opId) setProgress(opId, 'dna', 100, msg, 'error');
+            return sendJson(res, 200, { ok: false, engine: 'gemini_api', error: msg });
+          }
+        }
+      }
+
+      if (canFallbackWeb) {
+        if (opId) setProgress(opId, 'dna', 8, 'Đang tự động chuyển sang Gemini Web phân tích DNA (0đ API)…', 'running');
+        try {
+          const webRes = await analyzeDnaViaGeminiWeb({
+            itemId,
+            title,
+            url: itemUrl,
+            platform,
+            metricsSummary,
+            targetLang: body.targetLang === 'en' ? 'en' : 'vi',
+            onProgress: opId ? (pct, message) => setProgress(opId, 'dna', pct, message, 'running') : undefined,
+          });
+          if (opId) {
+            setProgress(
+              opId,
+              'dna',
+              100,
+              webRes.ok ? 'Phân tích DNA bằng Gemini Web hoàn tất!' : (webRes.error ?? 'Phân tích DNA thất bại'),
+              webRes.ok ? 'done' : 'error'
+            );
+          }
+          return sendJson(res, 200, webRes);
+        } catch (err) {
+          const msg = (err as Error).message;
+          if (opId) setProgress(opId, 'dna', 100, msg, 'error');
+          return sendJson(res, 200, { ok: false, engine: 'gemini_web', error: msg });
+        }
+      }
+
+      // Neither API key nor Gemini Web logged in — run standard Gemini API path to return clear missing-key guidance
+      if (opId) setProgress(opId, 'dna', 5, 'Đang khởi chạy Gemini REST API (Streaming)…', 'running');
+      try {
+        const result = await analyzeDnaViaGemini({
+          itemId,
+          title,
+          url: itemUrl,
+          platform,
+          metricsSummary,
+          targetLang: body.targetLang === 'en' ? 'en' : 'vi',
+          forceRefresh: Boolean(body.forceRefresh),
+          onProgress: opId ? (pct, message) => setProgress(opId, 'dna', pct, message, 'running') : undefined,
+        });
+        if (opId) {
+          setProgress(
+            opId,
+            'dna',
+            100,
+            result.ok ? 'Phân tích DNA hoàn tất!' : (result.error ?? 'Phân tích DNA thất bại'),
+            result.ok ? 'done' : 'error'
+          );
+        }
+        return sendJson(res, 200, { ...result, engine: 'gemini_api' });
+      } catch (err) {
+        const msg = (err as Error).message;
+        if (opId) setProgress(opId, 'dna', 100, msg, 'error');
+        return sendJson(res, 200, { ok: false, engine: 'gemini_api', error: msg });
+      }
+    }
+
     const promptText = buildDnaAnalysisPrompt({
       itemId,
-      title: String(body.title ?? data.inspection.title ?? itemId),
-      url: String(body.url ?? data.inspection.url ?? ''),
-      platform: (String(body.platform ?? 'youtube') as PlatformId),
-      metricsSummary: String(body.metricsSummary ?? `Views: ${String(data.inspection.viewCount ?? 0)}, Shots: ${String(data.inspection.totalShots ?? 0)}`),
+      title,
+      url: itemUrl,
+      platform,
+      metricsSummary,
       outDirRel: data.outDirRel,
       dnaCacheRel: `workspace/trends/dna_cache/${itemId}.json`,
     });
@@ -1169,7 +3111,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     }
     try {
       const reqBody: Record<string, unknown> = {
-        title: `DNA Trend: ${String(body.title ?? itemId).slice(0, 42)}`,
+        title: `DNA Trend: ${title.slice(0, 42)}`,
         model: 'flash',
         tags: ['trend-dna'],
         prompt: [{ text: promptText }],
@@ -1190,7 +3132,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       }
       const respJson = JSON.parse(text) as { conversation?: { id?: string } };
       if (respJson.conversation?.id) pinnedConversationId = respJson.conversation.id;
-      return sendJson(res, 200, { ok: true, conversationId: respJson.conversation?.id ?? null, promptText, dnaCachePath: `workspace/trends/dna_cache/${itemId}.json` });
+      return sendJson(res, 200, { ok: true, engine: 'antigravity', conversationId: respJson.conversation?.id ?? null, promptText, dnaCachePath: `workspace/trends/dna_cache/${itemId}.json` });
     } catch (err) {
       return sendJson(res, 200, { ok: false, fallbackCopy: true, promptText, reason: (err as Error).message });
     }
@@ -1239,9 +3181,11 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
   const revealMatch = /^\/api\/episodes\/([^/]+)\/reveal$/.exec(path);
   if (method === 'POST' && revealMatch) {
-    const id = revealMatch[1];
-    const dir = ID_RE.test(id) ? resolve(OUTPUT_DIR, id) : null;
-    if (!dir || !existsSync(dir)) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy thư mục tập' });
+    const id = decodeURIComponent(revealMatch[1]);
+    const outDir = ID_RE.test(id) ? resolve(OUTPUT_DIR, id) : null;
+    const recDir = ID_RE.test(id) ? resolve(RECAP_DIR, id) : null;
+    const dir = outDir && existsSync(outDir) ? outDir : recDir && existsSync(recDir) ? recDir : null;
+    if (!dir) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy thư mục tập' });
     const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     spawn(cmd, [dir], { detached: true, stdio: 'ignore' }).unref();
     return sendJson(res, 200, { ok: true, path: dir });
@@ -1272,13 +3216,14 @@ const server = createServer((req, res) => {
   let target: string | null = null;
   if (path === '/' || path === '/index.html' || path === '/monitor' || path === '/monitor.html') {
     target = resolve(STUDIO_DIR, 'index.html');
-  } else if (path === '/styles.css' || path === '/app.js' || path === '/trends.js' || path === '/agent_graph.js' || path === '/i18n.js' || path === '/progress.js') {
+  } else if (path === '/styles.css' || path === '/app.js' || path === '/trends.js' || path === '/agent_graph.js' || path === '/i18n.js' || path === '/progress.js' || path === '/dub.js' || path === '/recap.js' || path === '/voice_preview.js') {
     target = resolve(STUDIO_DIR, path.slice(1));
   } else if (path.startsWith('/motion/')) target = safeJoin(MOTION_DIR, path.slice('/motion/'.length));
   else if (path.startsWith('/compositions/')) target = safeJoin(resolve(MOTION_DIR, 'compositions'), path.slice('/compositions/'.length));
   else if (path.startsWith('/media/output/')) target = safeJoin(OUTPUT_DIR, path.slice('/media/output/'.length));
   else if (path.startsWith('/media/trends/')) target = safeJoin(TRENDS_DIR, path.slice('/media/trends/'.length));
   else if (path.startsWith('/media/bgm/')) target = safeJoin(BGM_DIR, path.slice('/media/bgm/'.length));
+  else if (path.startsWith('/media/tts-preview/')) target = safeJoin(TTS_CACHE_DIR, path.slice('/media/tts-preview/'.length));
 
   if (!target) {
     res.writeHead(404);

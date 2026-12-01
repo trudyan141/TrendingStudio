@@ -3,8 +3,12 @@
 import argparse
 import json
 import os
+import re
+import ssl
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import certifi
@@ -101,6 +105,91 @@ def _decode_audio(ffmpeg: str, video_path: Path, max_sec: float = MAX_ANALYZE_SE
     return np.frombuffer(raw, dtype=np.float32)
 
 
+def _is_tiktok_url(url: str) -> bool:
+    return bool(re.search(r"https?://([^/]*\.)?(tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com)/", url, re.I))
+
+
+def _needs_impersonate(url: str) -> bool:
+    return bool(re.search(r"https?://([^/]*\.)?(bilibili\.com|b23\.tv|tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com|douyin\.com)/", url, re.I))
+
+
+def _run_yt_dlp(yt_dlp: str, extra_args: list[str], url: str, env: dict[str, str], attempts: int = 3) -> subprocess.CompletedProcess:
+    """Run yt-dlp with IPv4, retries, and Chrome TLS impersonation (prevents Bilibili Errno 54 resets)."""
+    import time
+
+    base_net = ["--retries", "4", "--fragment-retries", "4", "--retry-sleep", "2", "--force-ipv4", "--socket-timeout", "25"]
+    use_imp = _needs_impersonate(url)
+    last_proc = None
+    for i in range(attempts):
+        imp_args = ["--impersonate", "chrome"] if (use_imp or i > 0) else []
+        cmd = [yt_dlp, "--no-warnings", "--no-playlist", *base_net, *imp_args, *extra_args, url]
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        last_proc = proc
+        if proc.returncode == 0:
+            return proc
+        err = (proc.stderr or "").lower()
+        # If impersonate target isn't supported in an alternate environment, retry without it
+        if "impersonate" in err and imp_args:
+            use_imp = False
+            continue
+        transient = any(k in err for k in ("connection reset", "errno 54", "transporterror", "timed out", "remotedisconnected", "eof occurred", "ssl"))
+        if transient and i + 1 < attempts:
+            time.sleep(1.5 * (i + 1))
+            continue
+        break
+    return last_proc  # type: ignore[return-value]
+
+
+def _fetch_tikwm(url: str, video_path: Path | None = None) -> dict:
+    """Fallback via TikWM public API when yt-dlp hits TikTok 10231 / geo / anti-bot blocks."""
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    api_url = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url, safe='')}&hd=1"
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    if payload.get("code") != 0 or not payload.get("data"):
+        raise RuntimeError(f"TikWM rejected ({payload.get('code')}): {payload.get('msg')}")
+    data = payload["data"]
+
+    if video_path is not None and not video_path.exists():
+        raw_media = data.get("hdplay") or data.get("play") or data.get("wmplay")
+        if not raw_media:
+            raise RuntimeError("TikWM returned no video URL")
+        media_url = f"https://www.tikwm.com{raw_media}" if str(raw_media).startswith("/") else str(raw_media)
+        v_req = urllib.request.Request(
+            media_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "Referer": "https://www.tiktok.com/",
+            },
+        )
+        tmp_path = video_path.with_suffix(".mp4.part")
+        with urllib.request.urlopen(v_req, context=ctx, timeout=120) as v_resp:
+            raw_bytes = v_resp.read()
+        if len(raw_bytes) < 1024:
+            raise RuntimeError("TikWM downloaded file is empty or too small")
+        tmp_path.write_bytes(raw_bytes)
+        tmp_path.rename(video_path)
+
+    author = data.get("author") or {}
+    return {
+        "title": data.get("title") or "",
+        "description": data.get("title") or "",
+        "uploader": author.get("unique_id") or author.get("nickname") or "",
+        "duration": data.get("duration") or 0,
+        "view_count": data.get("play_count") or 0,
+        "like_count": data.get("digg_count") or 0,
+        "comment_count": data.get("comment_count") or 0,
+        "extractor_key": "TikTok",
+    }
+
+
 def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     _emit_progress(10, "Đang khởi tạo công cụ (yt-dlp & ffmpeg)…")
@@ -110,41 +199,49 @@ def inspect_video(url: str, out_dir: Path, model_size: str = "base") -> dict:
     env.setdefault("SSL_CERT_FILE", certifi.where())
     env.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
 
+    video_path = out_dir / "source.mp4"
+    tikwm_used = False
+
     # 1. Fetch clean metadata JSON first
     _emit_progress(22, "Bước 1/5: Đang lấy thông tin video (yt-dlp)…")
-    meta_proc = subprocess.run(
-        [yt_dlp, "--no-warnings", "--dump-single-json", "--no-playlist", url],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
+    meta_proc = _run_yt_dlp(yt_dlp, ["--dump-single-json"], url, env)
     if meta_proc.returncode != 0:
-        raise RuntimeError(f"yt-dlp metadata failed: {meta_proc.stderr.strip()[:400]}")
-    meta = json.loads(meta_proc.stdout)
+        if _is_tiktok_url(url):
+            _emit_progress(28, "yt-dlp bị TikTok chặn — đang tải qua TikWM fallback…")
+            meta = _fetch_tikwm(url, video_path=video_path)
+            tikwm_used = True
+        else:
+            raise RuntimeError(f"yt-dlp metadata failed: {meta_proc.stderr.strip()[:400]}")
+    else:
+        meta = json.loads(meta_proc.stdout)
 
     # 2. Download video (<=720p for fast local inspection)
-    video_path = out_dir / "source.mp4"
     if not video_path.exists():
         _emit_progress(42, "Bước 2/5: Đang tải video 720p (yt-dlp)…")
-        dl_cmd = [
+        dl_proc = _run_yt_dlp(
             yt_dlp,
-            "--no-warnings",
-            "--no-playlist",
-            "-f",
-            "bestvideo[height<=480][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=720][vcodec^=avc]+bestaudio/best[height<=720][ext=mp4]/best[ext=mp4]/best",
-            "--merge-output-format",
-            "mp4",
-            "--ffmpeg-location",
-            str(Path(ffmpeg).parent),
-            "-o",
-            str(video_path),
+            [
+                "-f",
+                "bestvideo[height<=480][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=720][vcodec^=avc]+bestaudio/best[height<=720][ext=mp4]/best[ext=mp4]/best",
+                "--merge-output-format",
+                "mp4",
+                "--ffmpeg-location",
+                str(Path(ffmpeg).parent),
+                "-o",
+                str(video_path),
+            ],
             url,
-        ]
-        dl_proc = subprocess.run(dl_cmd, capture_output=True, text=True, env=env)
+            env,
+        )
         if dl_proc.returncode != 0 or not video_path.exists():
-            raise RuntimeError(f"yt-dlp download failed: {dl_proc.stderr.strip()[:400]}")
+            if _is_tiktok_url(url):
+                _emit_progress(46, "yt-dlp bị TikTok chặn — đang tải qua TikWM fallback…")
+                meta = _fetch_tikwm(url, video_path=video_path)
+                tikwm_used = True
+            else:
+                raise RuntimeError(f"yt-dlp download failed: {dl_proc.stderr.strip()[:400]}")
     else:
-        _emit_progress(42, "Bước 2/5: Video đã có sẵn trong cache…")
+        _emit_progress(42, "Bước 2/5: Video đã có sẵn trong cache…" if not tikwm_used else "Bước 2/5: Đã tải xong video TikTok qua TikWM…")
 
     # 3. Probe duration & dimensions
     probe_raw = subprocess.check_output(

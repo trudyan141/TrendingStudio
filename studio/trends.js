@@ -1,4 +1,6 @@
 import { getUiLang, onUiLangChange, getTrendMetricGuides } from '/i18n.js';
+import { mountDubPanel } from '/dub.js';
+import { mountRecapPanel } from '/recap.js';
 import { createInlineProgress, pollServerProgress, startGlobalTask, withButtonLoading } from '/progress.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -27,7 +29,7 @@ function platformLabel(id) {
     bilibili: 'Bilibili',
     douyin: 'Douyin',
     facebook: 'Facebook / Reels',
-    reddit: 'Reddit',
+    reddit: 'Reddit Video',
     google_trends: 'Google Trends',
     hackernews: 'Hacker News',
     weibo: 'Weibo',
@@ -41,6 +43,44 @@ function platformLabel(id) {
   };
   return map[id] || id;
 }
+
+function fmtBytes(bytes) {
+  const b = Number(bytes || 0);
+  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${b} B`;
+}
+
+function fmtDurShort(sec) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return r > 0 ? `${m}m${String(r).padStart(2, '0')}s` : `${m}m`;
+}
+
+const REGION_FLAGS = {
+  ALL: '🌍',
+  TIER1: '💰',
+  ASIA: '🌏',
+  US: '🇺🇸',
+  VN: '🇻🇳',
+  GB: '🇬🇧',
+  CA: '🇨🇦',
+  AU: '🇦🇺',
+  JP: '🇯🇵',
+  KR: '🇰🇷',
+  DE: '🇩🇪',
+  FR: '🇫🇷',
+  BR: '🇧🇷',
+  IN: '🇮🇳',
+  TH: '🇹🇭',
+  ID: '🇮🇩',
+  TW: '🇹🇼',
+  CN: '🇨🇳',
+  GLOBAL: '🌐',
+};
 
 const PLATFORM_BASELINES = {
   youtube: '25K',
@@ -382,10 +422,16 @@ function createMetricToggletip(tipId, guide, liveLine = '') {
 export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForEpisode, onPinnedSession, onSwitchTab }) {
   const st = {
     providers: [],
-    selectedPlatforms: new Set(['youtube', 'bilibili', 'tiktok', 'douyin', 'reddit', 'google_trends']),
+    regions: [],
+    niches: [],
+    platformRegions: {},
+    cacheStats: null,
+    selectedPlatforms: new Set(['youtube', 'youtube_long', 'tiktok', 'bilibili', 'reddit']),
     filter: {
       query: '',
-      region: 'all',
+      nicheId: '',
+      region: 'ALL',
+      contentKind: 'video',
       timeRange: 'all',
       durationBucket: 'all',
       studioReady: 'all',
@@ -394,8 +440,11 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       sortBy: 'hotScore',
       sortDir: 'desc',
       page: 1,
-      pageSize: 20,
+      pageSize: 30,
     },
+    sessionId: null,
+    hasMore: false,
+    loadMorePlatforms: [],
     scanResult: null,
     selectedItemId: null,
     inspected: null,
@@ -471,15 +520,159 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       btn.setAttribute('aria-pressed', String(active));
       const cnt = counts[p.id] ? ` (${counts[p.id]})` : '';
       btn.textContent = `${p.name}${cnt}`;
-      btn.title = p.note;
+      const ov = st.platformRegions?.[p.id];
+      if (ov) {
+        const regTag = document.createElement('span');
+        regTag.className = 'plat-chip-reg';
+        regTag.textContent = `[${ov}]`;
+        btn.append(regTag);
+      }
+      btn.title = ov ? `${p.note} · Đang ghim vùng riêng: ${ov}` : p.note;
       btn.addEventListener('click', () => {
-        if (st.selectedPlatforms.has(p.id)) st.selectedPlatforms.delete(p.id);
-        else st.selectedPlatforms.add(p.id);
+        if (st.selectedPlatforms.has(p.id)) {
+          st.selectedPlatforms.delete(p.id);
+        } else {
+          st.selectedPlatforms.add(p.id);
+          // If user explicitly activates a text-only source while in video-only mode, switch to "all" so they see it!
+          if (p.kind === 'topic_radar' && st.filter.contentKind === 'video') {
+            st.filter.contentKind = 'all';
+            syncContentModeUi();
+          }
+        }
         st.filter.page = 1;
         renderPlatformChips();
         refreshCachedList();
       });
       (p.tier === 'priority' ? priBox : extBox).append(btn);
+    }
+
+    // Update Option B button badge
+    const regBtn = $('#trend-platform-regions-btn');
+    if (regBtn) {
+      const ovCount = Object.keys(st.platformRegions || {}).length;
+      const en = getUiLang() === 'en';
+      regBtn.textContent = ovCount > 0
+        ? (en ? `🌐 Per-Source Regions (${ovCount})` : `🌐 Vùng từng nguồn (${ovCount})`)
+        : (en ? '🌐 Per-Source Regions' : '🌐 Vùng từng nguồn');
+    }
+  }
+
+  function syncContentModeUi() {
+    document.querySelectorAll('#trend-content-mode button[data-content-kind]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.contentKind === st.filter.contentKind));
+    });
+    const textDetails = $('#trend-text-sources-details');
+    if (textDetails) {
+      textDetails.open = st.filter.contentKind === 'all';
+    }
+  }
+
+  function renderNicheChips() {
+    const box = $('#trend-niche-chips');
+    if (!box) return;
+    box.replaceChildren();
+    const en = getUiLang() === 'en';
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'niche-chip';
+    allBtn.setAttribute('aria-pressed', String(!st.filter.nicheId));
+    allBtn.textContent = en ? '✨ All Trending' : '✨ Mọi ngách';
+    allBtn.addEventListener('click', () => {
+      if (!st.filter.nicheId) return;
+      st.filter.nicheId = '';
+      st.filter.page = 1;
+      renderNicheChips();
+      runScan(true);
+    });
+    box.append(allBtn);
+
+    for (const n of st.niches) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `niche-chip${n.builtIn ? '' : ' is-custom'}`;
+      btn.setAttribute('aria-pressed', String(st.filter.nicheId === n.id));
+      const label = document.createElement('span');
+      label.textContent = `${n.icon || '🎯'} ${en ? (n.nameEn || n.name) : n.name}`;
+      btn.append(label);
+      const qPreview = (n.queries?.vi || n.queries?.en || []).slice(0, 3).join(', ');
+      btn.title = n.preferredRegion
+        ? `${qPreview} · Vùng ưu tiên: ${n.preferredRegion}`
+        : qPreview;
+
+      btn.addEventListener('click', (ev) => {
+        if (ev.target instanceof Element && ev.target.closest('.niche-chip-del')) return;
+        st.filter.nicheId = st.filter.nicheId === n.id ? '' : n.id;
+        if (st.filter.nicheId) {
+          st.filter.query = '';
+          const qEl = $('#trend-q');
+          if (qEl) qEl.value = '';
+          if (n.preferredRegion) {
+            st.filter.region = n.preferredRegion;
+            const regEl = $('#trend-region');
+            if (regEl) regEl.value = n.preferredRegion;
+          }
+        }
+        st.filter.page = 1;
+        renderNicheChips();
+        runScan(true);
+      });
+
+      if (!n.builtIn) {
+        const del = document.createElement('span');
+        del.className = 'niche-chip-del';
+        del.textContent = '×';
+        del.title = en ? 'Delete custom niche' : 'Xoá ngách tự lưu';
+        del.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          const res = await fetch(`/api/trends/niches/${encodeURIComponent(n.id)}`, { method: 'DELETE' }).then((r) => r.json());
+          if (res.niches) st.niches = res.niches;
+          if (st.filter.nicheId === n.id) st.filter.nicheId = '';
+          renderNicheChips();
+          toast(en ? `Deleted niche "${n.name}".` : `Đã xoá ngách "${n.name}".`);
+        });
+        btn.append(del);
+      }
+
+      box.append(btn);
+    }
+  }
+
+  function renderCachePill() {
+    const btn = $('#trend-cache-btn');
+    if (!btn || !st.cacheStats) return;
+    const cs = st.cacheStats;
+    const en = getUiLang() === 'en';
+    btn.dataset.health = cs.health || 'light';
+    const dot = cs.health === 'heavy' ? '🔴' : cs.health === 'recommend_clean' ? '🟡' : '💾';
+    btn.textContent = `${dot} Cache: ${cs.scanItemCount} · ${fmtBytes(cs.totalBytes)}`;
+    btn.title = en ? cs.recommendationEn : cs.recommendation;
+  }
+
+  function renderLoadMoreBar() {
+    const bar = $('#trend-loadmore-bar');
+    const btn = $('#trend-loadmore-btn');
+    const info = $('#trend-loadmore-info');
+    if (!bar || !btn || !info) return;
+    const en = getUiLang() === 'en';
+    const total = st.scanResult?.total ?? 0;
+    const activeSources = (st.loadMorePlatforms ?? []).filter((c) => c.hasMore);
+
+    bar.hidden = !st.scanResult?.scannedAt;
+    btn.disabled = false;
+    btn.textContent = activeSources.length > 0
+      ? (en ? `⬇️ Load More Videos (+30–50 clips · 0 Token)` : `⬇️ Tải thêm video từ nguồn (+30–50 clip · 0 Token)`)
+      : (en ? `⬇️ Fetch Deeper Batch (+30 clips · 0 Token)` : `⬇️ Quét sâu thêm video mới (+30 clip · 0 Token)`);
+
+    if (activeSources.length > 0) {
+      const list = activeSources.map((c) => `${platformLabel(c.platform)} ✓`).join(' · ');
+      info.textContent = en
+        ? `Showing ${total} matching · More available: ${list}`
+        : `Đang có ${total} kết quả · Còn tải tiếp được: ${list}`;
+    } else {
+      info.textContent = en
+        ? `Showing ${total} matching · Click to fetch a fresh deeper batch`
+        : `Đang có ${total} kết quả · Bấm để tải thêm batch sâu hơn`;
     }
   }
 
@@ -489,7 +682,9 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       qs.set('platforms', [...st.selectedPlatforms].join(','));
     }
     if (st.filter.query) qs.set('q', st.filter.query);
-    if (st.filter.region !== 'all') qs.set('region', st.filter.region);
+    if (st.filter.nicheId) qs.set('nicheId', st.filter.nicheId);
+    if (st.filter.region && st.filter.region !== 'ALL' && st.filter.region !== 'all') qs.set('region', st.filter.region);
+    if (st.filter.contentKind) qs.set('contentKind', st.filter.contentKind);
     if (st.filter.timeRange !== 'all') qs.set('timeRange', st.filter.timeRange);
     if (st.filter.durationBucket !== 'all') qs.set('duration', st.filter.durationBucket);
     if (st.filter.studioReady !== 'all') qs.set('studioReady', st.filter.studioReady);
@@ -506,9 +701,15 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     const res = await fetch(`/api/trends/list?${buildListQuery()}`).then((r) => r.json());
     if (res.ok) {
       st.scanResult = res;
+      if (res.sessionId) st.sessionId = res.sessionId;
+      if (typeof res.hasMore === 'boolean') st.hasMore = res.hasMore;
+      if (Array.isArray(res.loadMorePlatforms)) st.loadMorePlatforms = res.loadMorePlatforms;
+      if (res.cacheStats) st.cacheStats = res.cacheStats;
       renderPlatformChips();
+      renderCachePill();
       renderStatusStrip();
       renderTable();
+      renderLoadMoreBar();
       renderPagination();
     }
   }
@@ -516,6 +717,7 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
   async function runScan(forceRefresh = true) {
     const btn = $('#trend-scan-btn');
     const urlBtn = $('#trend-url-btn');
+    const loadBtn = $('#trend-loadmore-btn');
     const slot = $('#trend-toolbar-progress');
     const en = getUiLang() === 'en';
     const prevTxt = btn.textContent;
@@ -527,9 +729,10 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     btn.setAttribute('aria-busy', 'true');
     btn.textContent = en ? 'Scanning…' : 'Đang quét…';
     if (urlBtn) urlBtn.disabled = true;
+    if (loadBtn) loadBtn.disabled = true;
 
-    const initTitle = en ? 'Scanning multi-platform trends' : 'Đang quét Trend đa nền tảng';
-    const initDetail = en ? 'Contacting enabled providers (0 tokens)…' : 'Đang lấy dữ liệu từ các nền tảng (0 tokens)…';
+    const initTitle = en ? 'Scanning multi-platform videos' : 'Đang quét Video Trend đa nền tảng';
+    const initDetail = en ? 'Contacting enabled providers (0 tokens)…' : 'Đang lấy video từ các nền tảng (0 tokens)…';
     const task = startGlobalTask({ title: initTitle, detail: initDetail, pct: 5, indeterminate: false });
     let inlineProg = null;
     if (slot) {
@@ -546,12 +749,14 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
 
     try {
       const platforms = [...st.selectedPlatforms];
+      st.filter.page = 1;
       const res = await postJson('/api/trends/scan', {
         opId,
         forceRefresh,
-        limitPerPlatform: 14,
+        limitPerPlatform: 26,
         filter: {
           ...st.filter,
+          platformRegions: st.platformRegions,
           platforms: platforms.length > 0 ? platforms : undefined,
         },
       });
@@ -560,16 +765,26 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
         return;
       }
       st.scanResult = res;
+      st.sessionId = res.sessionId || null;
+      st.hasMore = Boolean(res.hasMore);
+      st.loadMorePlatforms = res.loadMorePlatforms || [];
+      if (res.cacheStats) st.cacheStats = res.cacheStats;
       renderPlatformChips();
+      renderCachePill();
       renderStatusStrip();
       renderTable();
+      renderLoadMoreBar();
       renderPagination();
       if (res.items.length > 0 && !st.selectedItemId) {
         selectItem(res.items[0].id);
       } else if (st.selectedItemId) {
         renderInspector();
       }
-      toast(en ? `Found ${res.total} trending items (0 tokens).` : `Đã quét được ${res.total} video/chủ đề hot (0 tokens).`);
+      toast(
+        en
+          ? `Found ${res.total} items (${res.videoCount ?? res.total} videos · 0 tokens).`
+          : `Đã quét được ${res.total} kết quả (${res.videoCount ?? res.total} video thật · 0 tokens).`
+      );
     } catch (err) {
       toast(`Lỗi quét trend: ${err.message}`, 'error');
     } finally {
@@ -582,6 +797,84 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       btn.disabled = false;
       btn.textContent = prevTxt || (en ? 'Scan Trends (0 Token)' : 'Quét Trend (0 Token)');
       if (urlBtn) urlBtn.disabled = prevUrlDisabled;
+      if (loadBtn) loadBtn.disabled = false;
+    }
+  }
+
+  async function runLoadMore() {
+    const loadBtn = $('#trend-loadmore-btn');
+    const scanBtn = $('#trend-scan-btn');
+    const slot = $('#trend-toolbar-progress');
+    const en = getUiLang() === 'en';
+    if (!loadBtn) return;
+
+    const opId = `more_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    loadBtn.disabled = true;
+    loadBtn.classList.add('is-loading');
+    loadBtn.textContent = en ? 'Loading more clips…' : 'Đang tải thêm video…';
+    if (scanBtn) scanBtn.disabled = true;
+
+    const initTitle = en ? 'Loading more videos from sources' : 'Đang tải thêm video từ nguồn';
+    const task = startGlobalTask({ title: initTitle, detail: '0 tokens…', pct: 8, indeterminate: false });
+    let inlineProg = null;
+    if (slot) {
+      slot.replaceChildren();
+      slot.hidden = false;
+      inlineProg = createInlineProgress({ title: initTitle, detail: '0 tokens…', pct: 8, indeterminate: false });
+      slot.append(inlineProg.el);
+    }
+    const stopPoll = pollServerProgress(opId, (p) => {
+      task.update({ pct: p.pct, detail: p.message, indeterminate: false });
+      inlineProg?.update({ pct: p.pct, detail: p.message, indeterminate: false });
+    });
+
+    try {
+      const platforms = [...st.selectedPlatforms];
+      // Expand visible pageSize so newly loaded clips appear right below without forcing extra page click
+      st.filter.pageSize = Math.min(200, Math.max(st.filter.pageSize, (st.scanResult?.items?.length ?? 30) + 30));
+      const res = await postJson('/api/trends/load-more', {
+        opId,
+        sessionId: st.sessionId,
+        platforms: platforms.length > 0 ? platforms : undefined,
+        countPerPlatform: 22,
+        filter: {
+          ...st.filter,
+          platformRegions: st.platformRegions,
+          platforms: platforms.length > 0 ? platforms : undefined,
+        },
+      });
+      if (!res.ok) {
+        toast(res.error || 'Tải thêm thất bại', 'error');
+        return;
+      }
+      st.scanResult = res;
+      st.sessionId = res.sessionId || st.sessionId;
+      st.hasMore = Boolean(res.hasMore);
+      st.loadMorePlatforms = res.loadMorePlatforms || [];
+      if (res.cacheStats) st.cacheStats = res.cacheStats;
+      renderPlatformChips();
+      renderCachePill();
+      renderStatusStrip();
+      renderTable();
+      renderLoadMoreBar();
+      renderPagination();
+      const added = res.addedCount ?? 0;
+      toast(
+        added > 0
+          ? (en ? `Loaded +${added} fresh clips (total ${res.total} · 0 tokens)!` : `Đã tải thêm +${added} clip mới (tổng ${res.total} · 0 tokens)!`)
+          : (en ? 'No additional unique clips returned — try changing niche or region.' : 'Không còn clip mới trùng ít ở trang này — thử đổi ngách hoặc vùng.')
+      );
+    } catch (err) {
+      toast(`Lỗi tải thêm: ${err.message}`, 'error');
+    } finally {
+      stopPoll();
+      inlineProg?.remove();
+      if (slot) slot.hidden = true;
+      task.done();
+      loadBtn.classList.remove('is-loading');
+      loadBtn.disabled = false;
+      if (scanBtn) scanBtn.disabled = false;
+      renderLoadMoreBar();
     }
   }
 
@@ -778,9 +1071,16 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       const titleEl = document.createElement('strong');
       titleEl.textContent = it.title;
       const subEl = document.createElement('small');
-      const durTxt = it.isTopicRadarOnly ? 'Topic Radar' : `${it.durationSec}s`;
+      const kindSpan = document.createElement('span');
+      kindSpan.className = `video-kind-tag ${it.isTopicRadarOnly ? 'is-text' : 'is-video'}`;
+      kindSpan.textContent = it.isTopicRadarOnly ? '📰 TEXT' : '🎬 CLIP';
+      const regCode = (it.region || 'GLOBAL').toUpperCase();
+      const regSpan = document.createElement('span');
+      regSpan.className = 'region-flag-tag';
+      regSpan.textContent = `${REGION_FLAGS[regCode] || '🌐'} ${regCode}`;
+      const durTxt = it.isTopicRadarOnly ? 'Topic Radar' : fmtDurShort(it.durationSec);
       const ageTxt = it.publishedAt ? fmtAge(it.ageHours) : '—';
-      subEl.textContent = `${platformLabel(it.platform)} · ${it.author} · ${ageTxt} · ${durTxt}`;
+      subEl.append(kindSpan, regSpan, document.createTextNode(`${platformLabel(it.platform)} · ${it.author} · ${ageTxt} · ${durTxt}`));
       meta.append(titleEl, subEl);
       cell.append(meta);
       th.append(cell);
@@ -1114,7 +1414,7 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       st.inspected = null;
     }
     renderInspector();
-    const pickedItem = (st.scanResult?.items ?? []).find((x) => x.id === itemId);
+    const pickedItem = (st.scanResult?.items ?? []).find((x) => x.id === st.selectedItemId);
     if (pickedItem) {
       ensureItemTranslation(pickedItem);
       const lang = getUiLang() === 'en' ? 'en' : 'vi';
@@ -1215,13 +1515,19 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       return w;
     };
 
-    // 1. Local MP4 (if Step 1 already downloaded source.mp4) OR direct MP4 stream (e.g. TikWM play URL)
-    const directVideoSrc = localVideoUrl || item.previewVideoUrl || '';
+    // 1. Local MP4 (if Step 1 already downloaded source.mp4) OR direct MP4 stream (e.g. TikWM / Reddit fallback_url)
+    const vreddMatch = /^https?:\/\/v\.redd\.it\/([a-zA-Z0-9]+)/i.exec(item.url || '');
+    const inferredVreddUrl = !item.isTopicRadarOnly && vreddMatch
+      ? `https://v.redd.it/${vreddMatch[1]}/CMAF_360.mp4?source=fallback`
+      : '';
+    const directVideoSrc = localVideoUrl || item.previewVideoUrl || inferredVreddUrl || '';
     if (directVideoSrc) {
       sumLabel.textContent = localVideoUrl
         ? (en ? '▶ Inline Preview (Local MP4)' : '▶ Xem trước video tại chỗ (MP4 đã tải)')
         : (en ? '▶ Inline Video Preview' : '▶ Xem trước video tại chỗ');
-      const wrap = makeFrameWrap(item.platform === 'tiktok' || (item.durationSec > 0 && item.durationSec <= 65));
+      const isShortsOrTikTok =
+        item.platform === 'tiktok' || item.platform === 'douyin' || (item.url || '').includes('/shorts/');
+      const wrap = makeFrameWrap(isShortsOrTikTok);
       const vid = document.createElement('video');
       vid.controls = true;
       vid.playsInline = true;
@@ -1229,8 +1535,61 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       vid.setAttribute('referrerpolicy', 'no-referrer');
       if (item.thumbnail) vid.poster = item.thumbnail;
       vid.src = directVideoSrc;
+      vid.addEventListener('loadedmetadata', () => {
+        if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+          wrap.classList.toggle('is-vertical', vid.videoHeight > vid.videoWidth);
+        }
+      });
+      if (!localVideoUrl && directVideoSrc.includes('v.redd.it/')) {
+        let triedDash = false;
+        vid.addEventListener('error', () => {
+          if (!triedDash && vreddMatch && directVideoSrc.includes('CMAF_')) {
+            triedDash = true;
+            vid.src = `https://v.redd.it/${vreddMatch[1]}/DASH_360.mp4?source=fallback`;
+            return;
+          }
+          wrap.replaceWith(
+            (() => {
+              const fb = document.createElement('div');
+              fb.className = 'insp-preview-fallback';
+              if (item.thumbnail) {
+                const img = document.createElement('img');
+                img.src = item.thumbnail;
+                img.alt = '';
+                img.referrerPolicy = 'no-referrer';
+                fb.append(img);
+              }
+              const m = document.createElement('div');
+              m.className = 'insp-preview-fallback-meta';
+              const t = document.createElement('span');
+              t.textContent = en
+                ? 'Reddit stream preview could not load here. Click Step 1 "Download & Extract" below to play locally.'
+                : 'Không nạp được luồng phát trực tiếp từ Reddit. Bấm Bước 1 "Tải & Bóc tách" bên dưới để tải MP4 về phát ngay tại đây.';
+              const a = document.createElement('a');
+              a.href = item.url;
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+              a.className = 'btn btn-sm';
+              a.style.justifySelf = 'start';
+              a.textContent = en ? 'Open Original Video ↗' : 'Mở video gốc ↗';
+              m.append(t, a);
+              fb.append(m);
+              return fb;
+            })()
+          );
+        });
+      }
       wrap.append(vid);
       pBody.append(wrap);
+      if (!localVideoUrl && directVideoSrc.includes('v.redd.it/')) {
+        const audioHint = document.createElement('small');
+        audioHint.className = 'hint';
+        audioHint.style.margin = '0';
+        audioHint.textContent = en
+          ? '🔇 Reddit quick-preview MP4 has no audio track — run Step 1 below to download full HD video + audio.'
+          : '🔇 Video xem nhanh từ Reddit chưa ghép tiếng — bấm Bước 1 "Tải & Bóc tách" bên dưới để tải bản đầy đủ âm thanh.';
+        pBody.append(audioHint);
+      }
       det.append(sum, pBody);
       return det;
     }
@@ -1275,6 +1634,22 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       return det;
     }
 
+    // 3b. Streamable embed (used by many Reddit Video clips)
+    const streamableMatch = /streamable\.com\/(?:e\/)?([a-zA-Z0-9]+)/i.exec(item.url || '');
+    if (streamableMatch) {
+      const wrap = makeFrameWrap(false);
+      const iframe = document.createElement('iframe');
+      iframe.src = `https://streamable.com/e/${encodeURIComponent(streamableMatch[1])}`;
+      iframe.title = item.title;
+      iframe.loading = 'lazy';
+      iframe.allowFullscreen = true;
+      iframe.referrerPolicy = 'no-referrer';
+      wrap.append(iframe);
+      pBody.append(wrap);
+      det.append(sum, pBody);
+      return det;
+    }
+
     // 4. TikTok without direct MP4 URL (TikTok's /embed/v2 iframe renders blank white on localhost)
     if (item.platform === 'tiktok') {
       sumLabel.textContent = en ? '▶ TikTok Preview' : '▶ Xem trước TikTok';
@@ -1307,10 +1682,10 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       return det;
     }
 
-    // 5. Rich Topic / Summary Preview Card (shows actual topic content & context so user can decide!)
+    // 5. Rich Clip Fallback / Topic Summary Preview Card
     sumLabel.textContent = item.isTopicRadarOnly
       ? (en ? '📰 Topic Details (Read before creating)' : '📰 Nội dung chủ đề nóng (Đọc nhanh để quyết định)')
-      : (en ? '🖼 Quick Preview' : '🖼 Xem nhanh nội dung');
+      : (en ? '▶ Video Clip Preview' : '▶ Xem trước Video Clip');
     const card = document.createElement('div');
     card.className = 'insp-preview-fallback';
     if (item.thumbnail) {
@@ -1356,17 +1731,23 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     const desc = document.createElement('span');
     const cleanDesc = (item.description || '').trim();
     const tagsTxt = item.hashtags?.length ? item.hashtags.map((h) => `#${h}`).join(' ') : '';
-    desc.textContent = cleanDesc
-      ? cleanDesc.slice(0, 420)
-      : en
-        ? `Category: ${item.category} · Source: ${item.author}${tagsTxt ? ` · ${tagsTxt}` : ''} · Heat: ${fmtCompact(item.metrics.views)}`
-        : `Chuyên mục: ${item.category} · Nguồn: ${item.author}${tagsTxt ? ` · ${tagsTxt}` : ''} · Độ nóng: ${fmtCompact(item.metrics.views)} lượt tìm/tương tác`;
+    desc.textContent = !item.isTopicRadarOnly
+      ? (en
+          ? `Direct stream unavailable for this host (${fmtDurShort(item.durationSec)}). Click Step 1 "Download & Extract" below to download MP4 and play locally.`
+          : `Nguồn này chưa trả link MP4 phát trực tiếp (${fmtDurShort(item.durationSec)}). Bấm Bước 1 "Tải & Bóc tách" bên dưới để tải MP4 về phát ngay tại đây.`)
+      : cleanDesc
+        ? cleanDesc.slice(0, 420)
+        : en
+          ? `Category: ${item.category} · Source: ${item.author}${tagsTxt ? ` · ${tagsTxt}` : ''} · Heat: ${fmtCompact(item.metrics.views)}`
+          : `Chuyên mục: ${item.category} · Nguồn: ${item.author}${tagsTxt ? ` · ${tagsTxt}` : ''} · Độ nóng: ${fmtCompact(item.metrics.views)} lượt tìm/tương tác`;
     const openLink = document.createElement('a');
     openLink.href = item.url;
     openLink.target = '_blank';
     openLink.rel = 'noopener noreferrer';
     openLink.className = 'btn btn-sm';
-    openLink.textContent = en ? 'Read Full Source ↗' : 'Đọc bài gốc ↗';
+    openLink.textContent = item.isTopicRadarOnly
+      ? (en ? 'Read Full Source ↗' : 'Đọc bài gốc ↗')
+      : (en ? 'Open Original Video ↗' : 'Mở video gốc ↗');
 
     const sumKey = `${en ? 'en' : 'vi'}:${item.id}`;
     const cachedSum = st.topicSummaries[sumKey];
@@ -1613,7 +1994,7 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       nbTitle.textContent = en ? '✅ DNA Ready — Next: Step 3 (Create Video or Save Format)' : '✅ Đã giải mã xong DNA · Bước tiếp theo: Tạo video mới hoặc Lưu dạng mới ở Bước 3';
       nbSub.textContent = en ? 'Pick 1 of 3 original topic ideas below, or type your own topic.' : 'Chọn 1 trong 3 ý tưởng mới bên dưới hoặc tự nhập chủ đề rồi bấm Tạo video mới.';
     } else if (insp) {
-      nbTitle.textContent = en ? '✅ Step 1/3 Done — Next: Run Step 2 "Analyze DNA (Flash)"' : '✅ Bước 1/3 đã xong · Bước tiếp theo: Bấm "Phân tích DNA (Flash)" ở Bước 2';
+      nbTitle.textContent = en ? '✅ Step 1/3 Done — Next: Run Step 2 "Analyze DNA (Gemini)"' : '✅ Bước 1/3 đã xong · Bước tiếp theo: Bấm "Phân tích DNA (Gemini)" ở Bước 2';
       nbSub.textContent = `${insp.width}×${insp.height} · ${insp.durationSec}s · ${insp.totalShots} cảnh · ${insp.wordCount} từ`;
     } else if (item.isTopicRadarOnly) {
       nextBanner.classList.add('is-ready');
@@ -1803,39 +2184,46 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
         const next1 = document.createElement('p');
         next1.className = 'step-next-hint';
         next1.textContent = en
-          ? '→ Next step: Click "Analyze DNA (Flash)" in Step 2 below.'
-          : '→ Bước tiếp theo: Bấm "Phân tích DNA (Flash)" ở Bước 2 bên dưới.';
+          ? '→ Next step: Click "Analyze DNA (Gemini)" in Step 2 below (0 Antigravity tokens).'
+          : '→ Bước tiếp theo: Bấm "Phân tích DNA (Gemini)" ở Bước 2 bên dưới (0 tốn token Antigravity).';
         step1.append(next1);
       }
     }
 
-    // Step 2: Antigravity Flash DNA Analysis
+    // Step 2: Direct Gemini REST API (Streaming) DNA Analysis
     const step2 = document.createElement('div');
-    const s2Status = dna
-      ? 'done'
-      : fb.step2?.status === 'error'
-        ? 'error'
-        : fb.step2?.status === 'pending'
-          ? 'running'
-          : fb.step2?.status === 'prompt' || st.lastDnaPrompt
-            ? 'prompt'
-            : insp
-              ? 'ready'
-              : 'locked';
+    const isAnalyzingThis = st.analyzingDna?.itemId === item.id;
+    const s2Status = isAnalyzingThis
+      ? 'running'
+      : dna
+        ? 'done'
+        : fb.step2?.status === 'error'
+          ? 'error'
+          : fb.step2?.status === 'pending'
+            ? 'running'
+            : fb.step2?.status === 'prompt' || st.lastDnaPrompt
+              ? 'prompt'
+              : insp
+                ? 'ready'
+                : 'locked';
     step2.className = `insp-card${s2Status === 'done' ? ' is-done' : s2Status === 'error' ? ' is-error' : s2Status === 'running' ? ' is-running' : s2Status === 'ready' ? ' is-next' : ''}`;
     const s2Head = document.createElement('div');
     s2Head.className = 'insp-step-head';
     const s2Wrap = document.createElement('div');
     s2Wrap.className = 'step-title-wrap';
     const s2Title = document.createElement('strong');
-    s2Title.textContent = en ? '2. Decode Viral DNA (Flash · Low Token)' : '2. Phân tích DNA bằng Antigravity (Flash)';
+    s2Title.textContent = en
+      ? '2. Decode Viral DNA via Gemini API (0 Agent Tokens)'
+      : '2. Phân tích DNA bằng Gemini API (0 Token Antigravity)';
     const s2Pill = document.createElement('span');
     if (s2Status === 'done') {
       s2Pill.className = 'step-status-pill is-done';
       s2Pill.textContent = en ? '✅ DNA Decoded' : '✅ Đã giải mã DNA';
     } else if (s2Status === 'running') {
       s2Pill.className = 'step-status-pill is-running';
-      s2Pill.textContent = en ? '⏳ Waiting Antigravity' : '⏳ Chờ Antigravity';
+      s2Pill.textContent = isAnalyzingThis
+        ? (en ? '⏳ Streaming Gemini…' : '⏳ Đang stream Gemini…')
+        : (en ? '⏳ Waiting Antigravity' : '⏳ Chờ Antigravity');
     } else if (s2Status === 'prompt') {
       s2Pill.className = 'step-status-pill is-ready';
       s2Pill.textContent = en ? '📋 Prompt Ready' : '📋 Đã tạo lệnh';
@@ -1856,11 +2244,35 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     const s2Btn = document.createElement('button');
     s2Btn.type = 'button';
     s2Btn.className = `btn btn-sm${insp && !dna ? ' primary' : ''}`;
-    s2Btn.textContent = dna ? (en ? 'Re-decode DNA' : 'Phân tích lại') : (en ? 'Analyze DNA (Flash)' : 'Phân tích DNA (Flash)');
-    s2Btn.disabled = !insp;
+    s2Btn.textContent = dna
+      ? (en ? 'Re-decode DNA' : 'Phân tích lại')
+      : (en ? 'Analyze DNA (Gemini)' : 'Phân tích DNA (Gemini)');
+    s2Btn.disabled = !insp || isAnalyzingThis;
     s2Btn.addEventListener('click', () => {
-      withButtonLoading(s2Btn, en ? 'Analyzing…' : 'Đang gửi Flash…', async () => {
-        const task = startGlobalTask({ title: en ? 'Sending DNA analysis to Antigravity' : 'Đang gửi phân tích DNA (Flash)', detail: item.title, indeterminate: true });
+      withButtonLoading(s2Btn, en ? 'Streaming…' : 'Đang phân tích…', async () => {
+        const opId = `dna_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        st.analyzingDna = {
+          itemId: item.id,
+          pct: 6,
+          detail: en ? 'Connecting to Gemini REST API…' : 'Đang kết nối Gemini REST API (Streaming)…',
+        };
+        const task = startGlobalTask({
+          title: en ? 'Decoding Viral DNA (Gemini API)' : 'Đang phân tích DNA (Gemini API)',
+          detail: item.title,
+          pct: 6,
+          indeterminate: false,
+        });
+        renderInspector();
+
+        const stopPoll = pollServerProgress(opId, (p) => {
+          if (st.analyzingDna && st.analyzingDna.itemId === item.id) {
+            st.analyzingDna.pct = p.pct;
+            st.analyzingDna.detail = p.message;
+          }
+          task.update({ pct: p.pct, detail: p.message, indeterminate: false });
+          st.activeDnaProg?.update({ pct: p.pct, detail: p.message, indeterminate: false });
+        });
+
         try {
           const out = await postJson('/api/trends/analyze', {
             itemId: item.id,
@@ -1868,46 +2280,47 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
             url: item.url,
             platform: item.platform,
             metricsSummary: `Views ${item.metrics.views}, VPH ${item.metrics.vph}, Outlier ${item.metrics.outlierScore}x, Hot ${item.metrics.hotScore}`,
+            targetLang: en ? 'en' : 'vi',
+            mode: 'gemini',
+            opId,
             forceRefresh: Boolean(dna),
           });
-          if (out.ok && out.dna) {
-            st.inspected.dna = out.dna;
-            setStepFeedback(item.id, 'step2', { status: 'ok', message: 'Đã nạp DNA từ cache (0 token).' });
-            renderInspector();
-            toast('Đã nạp DNA từ cache (0 token)!');
+          if (out.needsApiKey) {
+            setStepFeedback(item.id, 'step2', {
+              status: 'error',
+              message: out.error || 'Chưa có Gemini API Key — hãy dán key miễn phí từ Google AI Studio vào Cài đặt nguồn.',
+            });
+            toast(out.error || 'Chưa có Gemini API Key — đang mở Cài đặt nguồn.', 'error');
+            await openSettingsDialog();
+            $('#set-gemini-key')?.focus();
             return;
           }
-          if (out.ok) {
-            if (out.conversationId) onPinnedSession?.(out.conversationId);
-            setStepFeedback(item.id, 'step2', {
-              status: 'pending',
-              conversationId: out.conversationId || null,
-              message: `Đã gửi lệnh phân tích DNA sang Antigravity (Flash). Theo dõi ở Tab Agent Live rồi bấm "Tải lại DNA".`,
-            });
-            renderInspector();
-            toast('Đã gửi Antigravity (Flash) phân tích DNA — đang chuyển sang Tab Agent Live!');
-            onSwitchTab?.('#tab-monitor');
-          } else if (out.promptText) {
-            st.lastDnaPrompt = out.promptText;
-            setStepFeedback(item.id, 'step2', {
-              status: 'prompt',
-              message: out.reason || 'Đã tạo lệnh phân tích DNA (Flash) — sao chép dán vào chat Antigravity rồi bấm "Tải lại DNA".',
-            });
-            renderInspector();
-            toast(out.reason || 'Đã tạo prompt phân tích DNA — sao chép dán vào chat Antigravity.');
-          } else {
-            const errMsg = out.error || out.reason || 'Không gửi được yêu cầu phân tích DNA';
-            setStepFeedback(item.id, 'step2', { status: 'error', message: errMsg });
-            renderInspector();
-            toast(errMsg, 'error');
+          if (out.ok && out.dna) {
+            st.inspected.dna = out.dna;
+            const tok = Number(out.usage?.totalTokenCount ?? 0);
+            const msg = out.cached
+              ? (en ? 'Loaded DNA from cache (0 tokens).' : 'Đã nạp DNA từ cache (0 token).')
+              : (en
+                  ? `Decoded via ${out.model || 'Gemini'} (${tok.toLocaleString()} API tokens · 0 Antigravity tokens · cached).`
+                  : `Đã giải mã bằng ${out.model || 'Gemini'} (${tok.toLocaleString()} tokens API · 0 token Antigravity · đã lưu cache).`);
+            setStepFeedback(item.id, 'step2', { status: 'ok', message: msg });
+            toast(msg);
+            refreshCachedList().catch(() => {});
+            return;
           }
+          const errMsg = out.error || out.reason || 'Không phân tích được DNA qua Gemini API';
+          setStepFeedback(item.id, 'step2', { status: 'error', message: errMsg });
+          toast(errMsg, 'error');
         } catch (err) {
           const errMsg = `Lỗi phân tích DNA: ${err.message}`;
           setStepFeedback(item.id, 'step2', { status: 'error', message: errMsg });
-          renderInspector();
           toast(errMsg, 'error');
         } finally {
+          stopPoll();
+          if (st.analyzingDna?.itemId === item.id) st.analyzingDna = null;
+          st.activeDnaProg = null;
           task.done();
+          renderInspector();
         }
       });
     });
@@ -1919,6 +2332,26 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     s2Btns.append(s2Btn, reloadDnaBtn);
     s2Head.append(s2Wrap, s2Btns);
     step2.append(s2Head);
+
+    if (isAnalyzingThis) {
+      const dnaProg = createInlineProgress({
+        title: en ? 'Streaming Viral DNA via Gemini REST API (0 Agent Tokens)' : 'Đang stream phân tích DNA bằng Gemini API (0 Token Antigravity)',
+        detail: st.analyzingDna.detail || '',
+        pct: st.analyzingDna.pct ?? 8,
+        indeterminate: false,
+      });
+      dnaProg.el.id = 'insp-dna-progress';
+      st.activeDnaProg = dnaProg;
+      step2.append(dnaProg.el);
+    }
+
+    if (dna && fb.step2?.status === 'ok' && fb.step2.message) {
+      const okNote = document.createElement('p');
+      okNote.className = 'hint';
+      okNote.style.margin = '0';
+      okNote.textContent = `✓ ${fb.step2.message}`;
+      step2.append(okNote);
+    }
 
     if (!dna && fb.step2?.status === 'error') {
       const eBox = document.createElement('div');
@@ -2174,16 +2607,37 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     createBtn.className = 'btn btn-sm primary';
     createBtn.textContent = en ? 'Create New Video from DNA →' : 'Tạo video mới từ DNA này →';
     createBtn.addEventListener('click', () => {
+      const isTopicRadar = Boolean(item.isTopicRadarOnly);
+      const sumKey = `${en ? 'en' : 'vi'}:${item.id}`;
+      const altSumKey = `${en ? 'vi' : 'en'}:${item.id}`;
+      const topicSummary = st.topicSummaries[sumKey] || st.topicSummaries[altSumKey] || null;
       const pickedIdea = dna?.newTopicIdeas?.[st.selectedTopicIdx];
-      const topic = st.customTopicText.trim() || pickedIdea?.title || (item.isTopicRadarOnly ? item.title : '');
+      const topic = st.customTopicText.trim() || pickedIdea?.title || (isTopicRadar ? item.title : '');
       const targetEngine = pickedIdea?.targetEngine || dna?.aiAndMonetizationAudit?.recommendedEngine || item.aiAssessment.matchedFormatEngine || 'threejs-2d3d';
+      const topicContext = (isTopicRadar || topicSummary)
+        ? {
+            id: item.id,
+            title: item.title,
+            platform: item.platform,
+            sourceUrl: item.url,
+            description: (item.description || '').trim() || undefined,
+            summary: topicSummary?.summary || undefined,
+            keyPoints: Array.isArray(topicSummary?.keyPoints) && topicSummary.keyPoints.length ? topicSummary.keyPoints : undefined,
+            videoAngle: topicSummary?.videoAngle || undefined,
+            summaryModel: topicSummary?.model || undefined,
+          }
+        : null;
       setStepFeedback(item.id, 'step3', {
         status: 'ok',
-        message: `Đã nạp DNA & chủ đề "${topic || item.title}" sang Tab Tạo tập mới (${targetEngine}).`,
+        message: isTopicRadar
+          ? `Đã nạp Chủ đề nóng${topicSummary ? ' (kèm tóm tắt Gemini + 3 ý chính + link gốc)' : ''} "${topic || item.title}" sang Tab Tạo tập mới (${targetEngine}).`
+          : `Đã nạp DNA & chủ đề "${topic || item.title}" sang Tab Tạo tập mới (${targetEngine}).`,
       });
       onUseDnaForEpisode?.({
         item,
-        dna: dna || null,
+        dna: isTopicRadar ? null : (dna || null),
+        isTopicRadar,
+        topicContext,
         topic,
         engine: targetEngine,
         durationSec: pickedIdea?.targetDurationSec || Math.min(90, Math.max(30, item.durationSec || 60)),
@@ -2276,7 +2730,76 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     }
 
     const previewBox = buildInlineVideoPreview(item, st.inspected?.videoUrl || null, en);
-    body.append(head, metrics, previewBox, nextBanner, auditBox, step1, step2, step3);
+    const dubCard = document.createElement('div');
+    dubCard.className = 'insp-card dub-card';
+    mountDubPanel(dubCard, item, { toast, onSwitchTab, onPinnedSession });
+
+    const recapCard = document.createElement('div');
+    recapCard.className = 'insp-card recap-card';
+    mountRecapPanel(recapCard, item, {
+      toast,
+      onSwitchTab,
+      onPinnedSession,
+      translatedTitle: trData && !trData.titleSameLang && trData.title ? trData.title : undefined,
+    });
+
+    const activeSubTab = st.inspectorSubTab === 'dub' ? 'dub' : st.inspectorSubTab === 'recap' ? 'recap' : 'dna';
+    const subTabBar = document.createElement('div');
+    subTabBar.className = 'insp-subtabs';
+    subTabBar.setAttribute('role', 'tablist');
+
+    const tabDnaBtn = document.createElement('button');
+    tabDnaBtn.type = 'button';
+    tabDnaBtn.className = 'insp-subtab';
+    tabDnaBtn.setAttribute('role', 'tab');
+    tabDnaBtn.setAttribute('aria-selected', String(activeSubTab === 'dna'));
+    tabDnaBtn.textContent = en ? '🎬 DNA & Create Video' : '🎬 Giải mã DNA & Tạo video';
+
+    const tabDubBtn = document.createElement('button');
+    tabDubBtn.type = 'button';
+    tabDubBtn.className = 'insp-subtab';
+    tabDubBtn.setAttribute('role', 'tab');
+    tabDubBtn.setAttribute('aria-selected', String(activeSubTab === 'dub'));
+    tabDubBtn.textContent = en ? '🌐 Subtitles & Dubbing' : '🌐 Dịch Sub & Lồng tiếng';
+
+    const tabRecapBtn = document.createElement('button');
+    tabRecapBtn.type = 'button';
+    tabRecapBtn.className = 'insp-subtab';
+    tabRecapBtn.setAttribute('role', 'tab');
+    tabRecapBtn.setAttribute('aria-selected', String(activeSubTab === 'recap'));
+    tabRecapBtn.textContent = en ? '🍿 Movie Review & Recap' : '🍿 Review & Tóm tắt phim';
+
+    subTabBar.append(tabDnaBtn, tabDubBtn, tabRecapBtn);
+
+    const dnaPanel = document.createElement('div');
+    dnaPanel.className = 'insp-subpanel';
+    dnaPanel.hidden = activeSubTab !== 'dna';
+    dnaPanel.append(nextBanner, auditBox, step1, step2, step3);
+
+    const dubPanel = document.createElement('div');
+    dubPanel.className = 'insp-subpanel';
+    dubPanel.hidden = activeSubTab !== 'dub';
+    dubPanel.append(dubCard);
+
+    const recapPanel = document.createElement('div');
+    recapPanel.className = 'insp-subpanel';
+    recapPanel.hidden = activeSubTab !== 'recap';
+    recapPanel.append(recapCard);
+
+    const switchInspectorSubTab = (tab) => {
+      st.inspectorSubTab = tab;
+      tabDnaBtn.setAttribute('aria-selected', String(tab === 'dna'));
+      tabDubBtn.setAttribute('aria-selected', String(tab === 'dub'));
+      tabRecapBtn.setAttribute('aria-selected', String(tab === 'recap'));
+      dnaPanel.hidden = tab !== 'dna';
+      dubPanel.hidden = tab !== 'dub';
+      recapPanel.hidden = tab !== 'recap';
+    };
+    tabDnaBtn.addEventListener('click', () => switchInspectorSubTab('dna'));
+    tabDubBtn.addEventListener('click', () => switchInspectorSubTab('dub'));
+    tabRecapBtn.addEventListener('click', () => switchInspectorSubTab('recap'));
+
+    body.append(head, metrics, previewBox, subTabBar, dnaPanel, dubPanel, recapPanel);
     wireHintPopovers(body);
   }
 
@@ -2356,7 +2879,75 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       st.filter.query = e.target.value.trim();
       st.filter.page = 1;
       clearTimeout(qTimer);
-      qTimer = setTimeout(refreshCachedList, 200);
+      qTimer = setTimeout(refreshCachedList, 220);
+    });
+    $('#trend-q')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        clearTimeout(qTimer);
+        st.filter.query = e.target.value.trim();
+        st.filter.nicheId = '';
+        st.filter.page = 1;
+        renderNicheChips();
+        runScan(true);
+      }
+    });
+    $('#trend-search-live-btn')?.addEventListener('click', () => {
+      st.filter.query = ($('#trend-q')?.value || '').trim();
+      st.filter.nicheId = '';
+      st.filter.page = 1;
+      renderNicheChips();
+      runScan(true);
+    });
+    $('#trend-loadmore-btn')?.addEventListener('click', () => runLoadMore());
+
+    // Collapsible toolbar sections (persisted in localStorage, default collapsed for clean view)
+    const bindSectionToggle = (btnId, secId, storageKey) => {
+      const btn = $(btnId);
+      const sec = $(secId);
+      if (!btn || !sec) return;
+      const applyState = (open) => {
+        sec.hidden = !open;
+        btn.setAttribute('aria-expanded', String(open));
+      };
+      try {
+        applyState(localStorage.getItem(storageKey) === '1');
+      } catch {
+        applyState(false);
+      }
+      btn.addEventListener('click', () => {
+        const next = sec.hidden;
+        applyState(next);
+        try { localStorage.setItem(storageKey, next ? '1' : '0'); } catch {}
+      });
+    };
+    bindSectionToggle('#trend-toggle-filters-btn', '#trend-sec-filters', 'ts_trend_sec_filters');
+    bindSectionToggle('#trend-toggle-tools-btn', '#trend-sec-tools', 'ts_trend_sec_tools');
+
+    // Content Mode Switch (Video-First vs Short vs Long vs +Text)
+    document.querySelectorAll('#trend-content-mode button[data-content-kind]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.contentKind || 'video';
+        st.filter.contentKind = kind;
+        st.filter.page = 1;
+        if (kind === 'short_video') {
+          st.selectedPlatforms.add('youtube');
+          st.selectedPlatforms.add('tiktok');
+        } else if (kind === 'long_video') {
+          st.selectedPlatforms.add('youtube_long');
+          st.selectedPlatforms.add('bilibili');
+        }
+        syncContentModeUi();
+        renderPlatformChips();
+        refreshCachedList();
+      });
+    });
+
+    // Region dropdown -> auto-rescan upstream immediately!
+    $('#trend-region')?.addEventListener('change', (e) => {
+      st.filter.region = e.target.value;
+      st.filter.page = 1;
+      runScan(true);
     });
 
     const bindSel = (selId, key, transform = (v) => v) => {
@@ -2366,7 +2957,6 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
         refreshCachedList();
       });
     };
-    bindSel('#trend-region', 'region');
     bindSel('#trend-time', 'timeRange');
     bindSel('#trend-duration', 'durationBucket');
     bindSel('#trend-studio-filter', 'studioReady');
@@ -2374,6 +2964,412 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     bindSel('#trend-min-outlier', 'minOutlier', Number);
     bindSel('#trend-sort', 'sortBy');
     bindSel('#trend-pagesize', 'pageSize', Number);
+
+    // Save Custom Niche Dialog
+    const openSaveNicheDialog = (prefillKw = '') => {
+      const dlg = $('#save-niche-dialog');
+      if (!dlg) return;
+      const kw = (prefillKw || $('#trend-q')?.value || '').trim();
+      if ($('#niche-save-name')) $('#niche-save-name').value = kw;
+      if ($('#niche-save-keywords')) $('#niche-save-keywords').value = kw;
+      if ($('#niche-save-icon')) $('#niche-save-icon').value = '⭐';
+      if ($('#niche-save-region')) $('#niche-save-region').value = '';
+      dlg.showModal();
+      $('#niche-save-name')?.focus();
+    };
+    $('#trend-save-niche-btn')?.addEventListener('click', () => openSaveNicheDialog());
+    $('#niche-save-cancel-btn')?.addEventListener('click', () => $('#save-niche-dialog')?.close());
+    $('#niche-save-confirm-btn')?.addEventListener('click', () => {
+      const name = ($('#niche-save-name')?.value || '').trim();
+      const keywords = ($('#niche-save-keywords')?.value || '').trim();
+      const icon = ($('#niche-save-icon')?.value || '⭐').trim();
+      const preferredRegion = ($('#niche-save-region')?.value || '').trim();
+      if (!name) {
+        toast('Hãy nhập tên ngách trước khi lưu.', 'error');
+        return;
+      }
+      withButtonLoading($('#niche-save-confirm-btn'), 'Đang lưu…', async () => {
+        const res = await postJson('/api/trends/niches', { name, icon, keywords: keywords || name, preferredRegion });
+        if (!res.ok) {
+          toast(res.error || 'Không lưu được ngách.', 'error');
+          return;
+        }
+        st.niches = res.niches ?? st.niches;
+        st.filter.nicheId = res.niche?.id || '';
+        $('#save-niche-dialog')?.close();
+        renderNicheChips();
+        toast(`⭐ Đã lưu ngách "${name}"!`);
+        if (st.filter.nicheId) runScan(true);
+      });
+    });
+
+    // 0-Token Niche Explorer Panel
+    const explorerPanel = $('#niche-explorer-panel');
+    const renderScorecard = (sc) => {
+      const box = $('#niche-scorecard-box');
+      if (!box) return;
+      const en = getUiLang() === 'en';
+      box.replaceChildren();
+      box.hidden = false;
+
+      const head = document.createElement('div');
+      head.className = 'niche-score-metrics';
+      const scoreBadge = document.createElement('span');
+      scoreBadge.className = `badge ${sc.opportunityScore >= 70 ? 'ok' : sc.opportunityScore < 40 ? 'bad' : ''}`;
+      scoreBadge.textContent = `Điểm cơ hội: ${sc.opportunityScore}/100`;
+      const verdict = document.createElement('strong');
+      verdict.textContent = `${sc.keyword} (${sc.region}) — ${en ? sc.verdictLabelEn : sc.verdictLabel}`;
+      const stats = document.createElement('span');
+      stats.className = 'hint';
+      stats.style.margin = '0';
+      stats.textContent = `Mẫu ${sc.sampleCount} clip · TB ${fmtCompact(sc.avgViews)} views · ${fmtCompact(sc.avgVph)}/h · Tỉ lệ kênh nhỏ bứt phá (Outlier): ${sc.breakoutRatioPct}% (${sc.breakoutCount}/${sc.sampleCount})`;
+      const scanNowBtn = document.createElement('button');
+      scanNowBtn.type = 'button';
+      scanNowBtn.className = 'btn btn-sm primary';
+      scanNowBtn.textContent = '🔎 Quét video ngách này';
+      scanNowBtn.addEventListener('click', () => {
+        st.filter.query = sc.keyword;
+        st.filter.nicheId = '';
+        if ($('#trend-q')) $('#trend-q').value = sc.keyword;
+        renderNicheChips();
+        runScan(true);
+      });
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'btn btn-sm';
+      saveBtn.textContent = '⭐ Lưu ngách';
+      saveBtn.addEventListener('click', () => openSaveNicheDialog(sc.keyword));
+
+      head.append(scoreBadge, verdict, stats, scanNowBtn, saveBtn);
+      box.append(head);
+
+      if (Array.isArray(sc.topExamples) && sc.topExamples.length > 0) {
+        const list = document.createElement('div');
+        list.className = 'niche-score-examples';
+        for (const ex of sc.topExamples) {
+          const row = document.createElement('div');
+          const a = document.createElement('a');
+          a.href = ex.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = ex.title;
+          row.append(
+            document.createTextNode(`• [${ex.outlierX}x · ${fmtCompact(ex.views)} views · ${fmtDurShort(ex.durationSec)}] `),
+            a,
+            document.createTextNode(` — ${ex.author}`)
+          );
+          list.append(row);
+        }
+        box.append(list);
+      }
+    };
+
+    const scoreNicheKeyword = async (kw, triggerBtn) => {
+      if (!kw) return;
+      const run = async () => {
+        const res = await postJson('/api/trends/niches/score', { keyword: kw, region: st.filter.region });
+        if (!res.ok || !res.scorecard) {
+          toast(res.error || 'Chấm điểm ngách thất bại', 'error');
+          return;
+        }
+        renderScorecard(res.scorecard);
+      };
+      if (triggerBtn) await withButtonLoading(triggerBtn, 'Đang chấm…', run);
+      else await run();
+    };
+
+    const runNicheDiscover = async () => {
+      const btn = $('#niche-discover-btn');
+      const resBox = $('#niche-explorer-results');
+      if (!resBox) return;
+      const seed = ($('#niche-seed-input')?.value || '').trim();
+      await withButtonLoading(btn, 'Đang đào ngách…', async () => {
+        const out = await postJson('/api/trends/niches/discover', { seed, region: st.filter.region });
+        if (!out.ok) {
+          toast(out.error || 'Không tìm được gợi ý ngách.', 'error');
+          return;
+        }
+        resBox.replaceChildren();
+        const renderGroup = (title, list) => {
+          if (!list || list.length === 0) return;
+          const wrap = document.createElement('div');
+          const h = document.createElement('p');
+          h.className = 'niche-idea-group-title';
+          h.textContent = title;
+          const grid = document.createElement('div');
+          grid.className = 'niche-idea-grid';
+          for (const item of list) {
+            const card = document.createElement('div');
+            card.className = 'niche-idea-card';
+            const txt = document.createElement('span');
+            txt.textContent = item.keyword;
+            txt.title = item.hint || '';
+            const scanB = document.createElement('button');
+            scanB.type = 'button';
+            scanB.className = 'mini-act';
+            scanB.textContent = '🔎';
+            scanB.title = 'Quét video cho ngách này ngay';
+            scanB.addEventListener('click', () => {
+              st.filter.query = item.keyword;
+              st.filter.nicheId = '';
+              if ($('#trend-q')) $('#trend-q').value = item.keyword;
+              renderNicheChips();
+              runScan(true);
+            });
+            const scoreB = document.createElement('button');
+            scoreB.type = 'button';
+            scoreB.className = 'mini-act';
+            scoreB.textContent = '📊';
+            scoreB.title = 'Chấm điểm độ ngon & tỉ lệ kênh nhỏ bùng nổ (Icon Method)';
+            scoreB.addEventListener('click', () => scoreNicheKeyword(item.keyword, scoreB));
+            const saveB = document.createElement('button');
+            saveB.type = 'button';
+            saveB.className = 'mini-act';
+            saveB.textContent = '⭐';
+            saveB.title = 'Lưu thành ngách yêu thích';
+            saveB.addEventListener('click', () => openSaveNicheDialog(item.keyword));
+            card.append(txt, scanB, scoreB, saveB);
+            grid.append(card);
+          }
+          wrap.append(h, grid);
+          resBox.append(wrap);
+        };
+
+        renderGroup(
+          `🎯 Ngách con từ YouTube Autocomplete (${REGION_FLAGS[out.region] || '🌐'} ${out.region} · ${out.ideas.length} gợi ý)`,
+          out.ideas
+        );
+        renderGroup(
+          `🔥 Chủ đề đang tăng đột biến (${REGION_FLAGS[out.region] || '🌐'} ${out.region})`,
+          out.risingTopics
+        );
+        if (!out.ideas.length && !out.risingTopics.length) {
+          resBox.textContent = 'Không tìm thấy gợi ý nào cho từ khóa này — thử từ khóa rộng hơn (VD: psychology, AI, finance, lịch sử).';
+        }
+      });
+    };
+
+    $('#trend-niche-explorer-btn')?.addEventListener('click', () => {
+      if (!explorerPanel) return;
+      explorerPanel.hidden = !explorerPanel.hidden;
+      if (!explorerPanel.hidden) {
+        const seedInput = $('#niche-seed-input');
+        if (seedInput && !seedInput.value && $('#trend-q')?.value) {
+          seedInput.value = $('#trend-q').value.trim();
+        }
+        seedInput?.focus();
+        if (!$('#niche-explorer-results')?.children.length) runNicheDiscover();
+      }
+    });
+    $('#niche-explorer-close')?.addEventListener('click', () => {
+      if (explorerPanel) explorerPanel.hidden = true;
+    });
+    $('#niche-discover-btn')?.addEventListener('click', () => runNicheDiscover());
+    $('#niche-seed-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runNicheDiscover();
+      }
+    });
+    $('#niche-score-seed-btn')?.addEventListener('click', () => {
+      const kw = ($('#niche-seed-input')?.value || $('#trend-q')?.value || '').trim();
+      if (!kw) {
+        toast('Hãy nhập 1 từ khóa ngách trước khi chấm điểm.', 'error');
+        return;
+      }
+      scoreNicheKeyword(kw, $('#niche-score-seed-btn'));
+    });
+
+    // Option B: Per-Platform Region Override Dialog
+    const regionablePlatforms = [
+      { id: 'youtube', label: 'YouTube Shorts' },
+      { id: 'youtube_long', label: 'YouTube Dài (>3p)' },
+      { id: 'tiktok', label: 'TikTok' },
+      { id: 'google_trends', label: 'Google Trends (Text)' },
+      { id: 'facebook', label: 'Facebook / Reels' },
+    ];
+    const openPlatformRegionsDialog = () => {
+      const dlg = $('#platform-regions-dialog');
+      const form = $('#plat-regions-form');
+      if (!dlg || !form) return;
+      form.replaceChildren();
+      const regionOpts = st.regions.length > 0
+        ? st.regions
+        : [
+            { code: 'ALL', flag: '🌍', name: 'Tất cả các nước' },
+            { code: 'TIER1', flag: '💰', name: 'Tier-1 (US·UK·CA·AU)' },
+            { code: 'US', flag: '🇺🇸', name: 'Hoa Kỳ (US)' },
+            { code: 'VN', flag: '🇻🇳', name: 'Việt Nam (VN)' },
+            { code: 'JP', flag: '🇯🇵', name: 'Nhật Bản (JP)' },
+            { code: 'KR', flag: '🇰🇷', name: 'Hàn Quốc (KR)' },
+            { code: 'GB', flag: '🇬🇧', name: 'Anh Quốc (UK)' },
+          ];
+      for (const p of regionablePlatforms) {
+        const lbl = document.createElement('label');
+        lbl.textContent = p.label;
+        const sel = document.createElement('select');
+        sel.dataset.platRegionId = p.id;
+        const inh = document.createElement('option');
+        inh.value = 'INHERIT';
+        inh.textContent = '— Theo vùng chung —';
+        sel.append(inh);
+        for (const r of regionOpts) {
+          const opt = document.createElement('option');
+          opt.value = r.code;
+          opt.textContent = `${r.flag} ${r.name}`;
+          sel.append(opt);
+        }
+        sel.value = st.platformRegions?.[p.id] || 'INHERIT';
+        lbl.append(sel);
+        form.append(lbl);
+      }
+      dlg.showModal();
+    };
+    $('#trend-platform-regions-btn')?.addEventListener('click', () => openPlatformRegionsDialog());
+    $('#plat-regions-cancel-btn')?.addEventListener('click', () => $('#platform-regions-dialog')?.close());
+    $('#plat-regions-reset-btn')?.addEventListener('click', () => {
+      document.querySelectorAll('#plat-regions-form select[data-plat-region-id]').forEach((s) => {
+        s.value = 'INHERIT';
+      });
+    });
+    $('#plat-regions-save-btn')?.addEventListener('click', () => {
+      withButtonLoading($('#plat-regions-save-btn'), 'Đang lưu…', async () => {
+        const nextMap = {};
+        document.querySelectorAll('#plat-regions-form select[data-plat-region-id]').forEach((s) => {
+          const pid = s.dataset.platRegionId;
+          if (pid && s.value && s.value !== 'INHERIT') nextMap[pid] = s.value;
+        });
+        const res = await postJson('/api/trends/settings', { platformRegions: nextMap });
+        if (res.ok) {
+          st.platformRegions = res.settings?.platformRegions || nextMap;
+          $('#platform-regions-dialog')?.close();
+          renderPlatformChips();
+          toast('✅ Đã lưu vùng riêng từng nguồn — đang quét lại!');
+          runScan(true);
+        }
+      });
+    });
+
+    // Cache Manager Dialog
+    const renderCacheManagerBody = () => {
+      const body = $('#cache-mgr-body');
+      const cs = st.cacheStats;
+      if (!body || !cs) return;
+      body.replaceChildren();
+      const en = getUiLang() === 'en';
+
+      const banner = document.createElement('div');
+      banner.className = 'cache-health-banner';
+      banner.dataset.health = cs.health;
+      const healthTitle =
+        cs.health === 'heavy'
+          ? '🔴 Cache đang NẶNG — Khuyên nên dọn'
+          : cs.health === 'recommend_clean'
+            ? '🟡 Cache TRUNG BÌNH — Có thể dọn bớt'
+            : '🟢 Cache NHẸ — Hoạt động tối ưu';
+      banner.innerHTML = `<strong>${healthTitle} · Tổng dung lượng: ${fmtBytes(cs.totalBytes)}</strong><div style="margin-top:4px;">${en ? cs.recommendationEn : cs.recommendation}</div>`;
+      body.append(banner);
+
+      const guide = document.createElement('p');
+      guide.className = 'hint';
+      guide.style.margin = '0';
+      guide.textContent =
+        'Mẹo: Nên xóa "Danh sách quét hiện tại" khi muốn săn ngách/vùng mới sạch hoàn toàn hoặc > 300 clip. Nên dọn "Video đã tải bóc tách" khi vượt 300–500 MB. Nên GIỮ lại "Cache Vision" và "Cache DNA" để không tốn lại token phân tích.';
+      body.append(guide);
+
+      const list = document.createElement('div');
+      list.className = 'cache-bucket-list';
+
+      const addBucket = (title, desc, scope, btnLabel, danger = false) => {
+        const row = document.createElement('div');
+        row.className = 'cache-bucket-row';
+        const left = document.createElement('div');
+        const stEl = document.createElement('strong');
+        stEl.textContent = title;
+        const sm = document.createElement('small');
+        sm.textContent = desc;
+        left.append(stEl, sm);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `btn btn-sm${danger ? ' danger' : ''}`;
+        btn.textContent = btnLabel;
+        btn.addEventListener('click', () => {
+          withButtonLoading(btn, 'Đang xóa…', async () => {
+            const out = await postJson('/api/trends/cache/clear', { scope });
+            if (out.ok && out.stats) {
+              st.cacheStats = out.stats;
+              if (scope === 'scan' || scope === 'all_light' || scope === 'all') {
+                st.sessionId = null;
+                st.hasMore = false;
+                st.loadMorePlatforms = [];
+              }
+              renderCachePill();
+              renderCacheManagerBody();
+              await refreshCachedList();
+              toast(`✅ Đã dọn cache (${scope})!`);
+            }
+          });
+        });
+        row.append(left, btn);
+        list.append(row);
+      };
+
+      const ageStr = cs.scanAgeMinutes != null ? ` · quét cách đây ${cs.scanAgeMinutes} phút` : '';
+      addBucket(
+        `📋 Danh sách quét hiện tại (${cs.scanItemCount} mục: ${cs.scanVideoCount} video, ${cs.scanTextCount} text)`,
+        `${fmtBytes(cs.scanBytes)}${ageStr} · Phiên Load More đang mở: ${cs.activeSessions}`,
+        'scan',
+        '🧹 Xóa danh sách quét'
+      );
+      addBucket(
+        `🎬 Video & ảnh lưới đã tải bóc tách (${cs.inspectedCount} thư mục)`,
+        `${fmtBytes(cs.inspectedBytes)} trong workspace/trends/inspected/ (tốn ổ cứng nhất khi bóc tách nhiều clip)`,
+        'inspected',
+        '🗑️ Dọn video bóc tách'
+      );
+      addBucket(
+        `👁️ Cache nhận diện ảnh Vision (${cs.visionCount} clip · ${cs.visionGridCount} ảnh lưới 4×4)`,
+        `${fmtBytes(cs.visionBytes + cs.visionGridBytes)} · Giữ lại giúp không chạy lại CLIP/Flash Vision`,
+        'vision',
+        '🗑️ Xóa cache Vision'
+      );
+      addBucket(
+        `🌐 Cache dịch & tóm tắt chủ đề (${cs.summaryCount} mục)`,
+        `${fmtBytes(cs.summaryBytes)}`,
+        'summary',
+        '🗑️ Xóa tóm tắt'
+      );
+      addBucket(
+        `🧬 Cache giải mã DNA (${cs.dnaCount} file)`,
+        `${fmtBytes(cs.dnaBytes)} · Nên giữ để không tốn lại token giải mã DNA`,
+        'dna',
+        '⚠️ Xóa cache DNA',
+        true
+      );
+      addBucket(
+        `♻️ Dọn nhanh Cache nhẹ (An toàn)`,
+        'Xóa danh sách quét + ảnh lưới tạm + tóm tắt cũ — GIỮ NGUYÊN Vision & DNA cache',
+        'all_light',
+        '♻️ Dọn nhanh an toàn'
+      );
+
+      body.append(list);
+    };
+
+    const openCacheManagerDialog = async () => {
+      const dlg = $('#cache-manager-dialog');
+      if (!dlg) return;
+      const res = await fetch('/api/trends/cache/stats').then((r) => r.json()).catch(() => null);
+      if (res?.ok && res.stats) {
+        st.cacheStats = res.stats;
+        renderCachePill();
+      }
+      renderCacheManagerBody();
+      dlg.showModal();
+    };
+    $('#trend-cache-btn')?.addEventListener('click', () => openCacheManagerDialog());
+    $('#cache-mgr-close-btn')?.addEventListener('click', () => $('#cache-manager-dialog')?.close());
+    $('#cache-mgr-refresh-btn')?.addEventListener('click', () => openCacheManagerDialog());
 
     // Modern sortable-table command invoker + fallback for browsers without Invoker Commands
     const table = $('#trend-table');
@@ -2410,6 +3406,46 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       if (modelCustom) modelCustom.hidden = modelSel.value !== '__custom__';
     });
 
+    const refreshGwStatusBadge = (stObj) => {
+      const badge = $('#set-gw-status');
+      if (!badge || !stObj) return;
+      badge.textContent = stObj.loggedIn ? '🟢 Đã đăng nhập' : '⚪ Chưa đăng nhập';
+      badge.className = `badge ${stObj.loggedIn ? 'ok' : ''}`;
+    };
+
+    $('#btn-gw-login')?.addEventListener('click', () => {
+      withButtonLoading($('#btn-gw-login'), 'Đang mở Chrome…', async () => {
+        const res = await postJson('/api/llm/gemini-web/login', {});
+        if (res.status) refreshGwStatusBadge(res.status);
+        toast(res.ok
+          ? 'Đã mở Chrome vào gemini.google.com — hãy đăng nhập rồi bấm "✓ Kiểm tra đăng nhập".'
+          : (res.error || 'Không mở được Chrome.'), res.ok ? 'ok' : 'error');
+        window.dispatchEvent(new CustomEvent('studio:llm-config-changed'));
+      });
+    });
+
+    $('#btn-gw-verify')?.addEventListener('click', () => {
+      withButtonLoading($('#btn-gw-verify'), 'Đang kiểm tra…', async () => {
+        const res = await postJson('/api/llm/gemini-web/verify', {});
+        if (res.status) refreshGwStatusBadge(res.status);
+        toast(res.status?.loggedIn
+          ? '🟢 Đã xác nhận đăng nhập Gemini Web thành công!'
+          : 'Chưa thấy phiên đăng nhập Gemini Web — hãy đăng nhập trên cửa sổ Chrome trước.', res.status?.loggedIn ? 'ok' : 'error');
+        window.dispatchEvent(new CustomEvent('studio:llm-config-changed'));
+      });
+    });
+
+    $('#btn-gw-test')?.addEventListener('click', () => {
+      withButtonLoading($('#btn-gw-test'), 'Đang gửi ping…', async () => {
+        const res = await postJson('/api/llm/gemini-web/test', {});
+        if (res.status) refreshGwStatusBadge(res.status);
+        toast(res.ok
+          ? `✅ Gemini Web hoạt động tốt (${((res.elapsedMs || 0) / 1000).toFixed(1)}s)!`
+          : `❌ Test thất bại: ${res.error || 'Không rõ lỗi'}`, res.ok ? 'ok' : 'error');
+        window.dispatchEvent(new CustomEvent('studio:llm-config-changed'));
+      });
+    });
+
     $('#settings-save-btn')?.addEventListener('click', () => {
       withButtonLoading($('#settings-save-btn'), 'Đang lưu…', async () => {
         const pickedModel =
@@ -2417,6 +3453,9 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
             ? (modelCustom?.value.trim() || 'gemini-3.5-flash-lite')
             : (modelSel?.value || 'gemini-3.5-flash-lite');
         await postJson('/api/trends/settings', {
+          aiExecutionMode: $('#set-llm-mode')?.value || 'antigravity',
+          geminiWebAutoPipeline: Boolean($('#set-gw-autopipe')?.checked),
+          geminiWebEnhanced: Boolean($('#set-gw-enhanced')?.checked),
           geminiApiKey: $('#set-gemini-key').value.trim(),
           geminiVisionModel: pickedModel,
           youtubeApiKey: $('#set-yt-key').value.trim(),
@@ -2427,8 +3466,9 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
           defaultRegion: $('#set-region').value,
           autoScanMinutes: Number($('#set-autoscan').value) || 0,
         });
+        window.dispatchEvent(new CustomEvent('studio:llm-config-changed'));
         settingsDlg.close();
-        toast('Đã lưu cài đặt nguồn & Gemini Vision API.');
+        toast('Đã lưu cài đặt AI & nguồn Trend.');
       });
     });
     $('#fmt-cancel-btn')?.addEventListener('click', () => $('#format-save-dialog').close());
@@ -2438,7 +3478,20 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     const settingsDlg = $('#trend-settings-dialog');
     if (!settingsDlg) return;
     try {
-      const res = await fetch('/api/trends/providers').then((r) => r.json());
+      const [res, llmRes] = await Promise.all([
+        fetch('/api/trends/providers').then((r) => r.json()),
+        fetch('/api/llm/config').then((r) => r.json()).catch(() => null),
+      ]);
+      if (llmRes?.ok) {
+        if ($('#set-llm-mode')) $('#set-llm-mode').value = llmRes.aiExecutionMode || 'antigravity';
+        if ($('#set-gw-autopipe')) $('#set-gw-autopipe').checked = llmRes.geminiWebAutoPipeline !== false;
+        if ($('#set-gw-enhanced')) $('#set-gw-enhanced').checked = llmRes.geminiWebEnhanced !== false;
+        const badge = $('#set-gw-status');
+        if (badge && llmRes.geminiWebStatus) {
+          badge.textContent = llmRes.geminiWebStatus.loggedIn ? '🟢 Đã đăng nhập' : '⚪ Chưa đăng nhập';
+          badge.className = `badge ${llmRes.geminiWebStatus.loggedIn ? 'ok' : ''}`;
+        }
+      }
       if (res.ok && res.settings) {
         $('#set-gemini-key').value = res.settings.geminiApiKey || '';
         const savedModel = res.settings.geminiVisionModel || 'gemini-3.5-flash-lite';
@@ -2471,7 +3524,22 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     const provRes = await fetch('/api/trends/providers').then((r) => r.json());
     if (provRes.ok) {
       st.providers = provRes.providers ?? [];
+      st.regions = provRes.regions ?? [];
+      st.niches = provRes.niches ?? [];
+      st.platformRegions = provRes.settings?.platformRegions ?? {};
+      st.cacheStats = provRes.cacheStats ?? null;
+      const savedDefReg = provRes.settings?.defaultRegion;
+      if (savedDefReg && $('#trend-region')) {
+        const regOpt = [...$('#trend-region').options].some((o) => o.value === savedDefReg);
+        if (regOpt) {
+          st.filter.region = savedDefReg;
+          $('#trend-region').value = savedDefReg;
+        }
+      }
+      syncContentModeUi();
       renderPlatformChips();
+      renderNicheChips();
+      renderCachePill();
     }
     await refreshCachedList();
   }
@@ -2483,7 +3551,7 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
     renderTable();
     renderPagination();
     renderInspector();
-    const pickedItem = (st.scanResult?.items ?? []).find((x) => x.id === itemId);
+    const pickedItem = (st.scanResult?.items ?? []).find((x) => x.id === st.selectedItemId);
     if (pickedItem) {
       ensureItemTranslation(pickedItem);
       const lang = getUiLang() === 'en' ? 'en' : 'vi';

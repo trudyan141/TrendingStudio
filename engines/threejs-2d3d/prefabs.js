@@ -1,7 +1,5 @@
-import * as THREE from '/three/three.module.js';
+import * as THREE from 'three';
 import { addCyl, addOutlinedBox, makeBrickTexture } from '/props.js';
-
-const inkMat = new THREE.LineBasicMaterial({ color: '#0f172a' });
 
 /**
  * Clean high-DPI rounded architectural plaque / minimal numeric badge.
@@ -40,6 +38,7 @@ export function createCrispBadge(width, height, bg, border, lines = [], customDr
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   return new THREE.Mesh(
     new THREE.PlaneGeometry(width, height),
     new THREE.MeshBasicMaterial({ map: tex, transparent: true })
@@ -70,11 +69,11 @@ export function createStyledCar(color = '#ef4444', isTaxi = false) {
   // Front windshield glass slope
   const hoodSlope = new THREE.Mesh(
     new THREE.BoxGeometry(0.28, 0.26, 0.64),
-    new THREE.MeshBasicMaterial({ color: '#e0f2fe' })
+    new THREE.MeshPhysicalMaterial({ color: '#bae6fd', roughness: 0.08, metalness: 0.1, clearcoat: 1.0 })
   );
   hoodSlope.position.set(0.28, 0.46, 0);
   hoodSlope.rotation.z = -0.58;
-  hoodSlope.add(new THREE.LineSegments(new THREE.EdgesGeometry(hoodSlope.geometry), inkMat));
+  hoodSlope.castShadow = true;
   g.add(hoodSlope);
 
   // Side mirrors + Taxi roof sign
@@ -130,10 +129,11 @@ export function createDetailedBuilding({
   roofShape.lineTo(0, 1.35);
   roofShape.lineTo(w / 2 + 0.25, 0);
   roofShape.closePath();
-  const roofGeo = new THREE.ExtrudeGeometry(roofShape, { depth: d + 0.4, bevelEnabled: false });
+  const roofGeo = new THREE.ExtrudeGeometry(roofShape, { depth: d + 0.4, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 2 });
   roofGeo.translate(0, h, -(d + 0.4) / 2);
-  const roofMesh = new THREE.Mesh(roofGeo, new THREE.MeshLambertMaterial({ color: roofColor }));
-  roofMesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(roofGeo), inkMat));
+  const roofMesh = new THREE.Mesh(roofGeo, new THREE.MeshStandardMaterial({ color: roofColor, roughness: 0.72, metalness: 0.06 }));
+  roofMesh.castShadow = true;
+  roofMesh.receiveShadow = true;
   g.add(roofMesh);
 
   // Chimney
@@ -170,36 +170,49 @@ export function createDetailedBuilding({
 export function createLushTree(scale = 1) {
   const g = new THREE.Group();
   g.userData.qaKind = 'tree';
-  addCyl(g, 0.14, 0.22, 1.45, 8, '#78350f', 0, 0.725, 0);
+  addCyl(g, 0.14, 0.24, 1.48, 12, '#6b3e26', 0, 0.74, 0, { roughness: 0.9, metalness: 0.0 });
   const clusters = [
-    [0, 1.95, 0, 0.78, '#16a34a'],
-    [-0.45, 1.72, 0.2, 0.56, '#15803d'],
-    [0.45, 1.76, -0.15, 0.58, '#22c55e'],
-    [0.05, 2.38, 0.1, 0.54, '#4ade80'],
+    [0, 1.98, 0, 0.8, '#2d7a47'],
+    [-0.46, 1.74, 0.22, 0.58, '#1e5f36'],
+    [0.46, 1.78, -0.16, 0.6, '#369155'],
+    [0.06, 2.42, 0.1, 0.55, '#4eb068'],
+    [-0.22, 2.15, -0.34, 0.48, '#256c3d'],
   ];
   for (const [cx, cy, cz, r, col] of clusters) {
     const sph = new THREE.Mesh(
-      new THREE.SphereGeometry(r, 12, 10),
-      new THREE.MeshLambertMaterial({ color: col })
+      new THREE.IcosahedronGeometry(r, 2),
+      new THREE.MeshStandardMaterial({ color: col, roughness: 0.82, metalness: 0.02 })
     );
     sph.position.set(cx, cy, cz);
+    sph.scale.set(1.04, 0.92, 1.0);
+    sph.castShadow = true;
+    sph.receiveShadow = true;
     g.add(sph);
   }
   g.scale.setScalar(scale);
   return g;
 }
 
-/** Curved classic streetlamp with glowing warm lantern bulb */
+/** Curved classic streetlamp with HDR glowing warm lantern bulb */
 export function createStreetLamp() {
   const g = new THREE.Group();
   g.userData.qaKind = 'pole';
-  addCyl(g, 0.06, 0.09, 3.2, 8, '#1e293b', 0, 1.6, 0);
-  addOutlinedBox(g, 0.62, 0.08, 0.08, '#1e293b', 0.28, 3.16, 0);
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.38, metalness: 0.78 });
+  addCyl(g, 0.11, 0.15, 0.35, 12, ironMat, 0, 0.175, 0);
+  addCyl(g, 0.055, 0.085, 3.2, 12, ironMat, 0, 1.6, 0);
+  addOutlinedBox(g, 0.62, 0.075, 0.075, ironMat, 0.28, 3.16, 0);
+  addCyl(g, 0.16, 0.22, 0.12, 12, ironMat, 0.55, 3.18, 0);
   const bulb = new THREE.Mesh(
-    new THREE.SphereGeometry(0.16, 10, 10),
-    new THREE.MeshBasicMaterial({ color: '#fef08a' })
+    new THREE.SphereGeometry(0.145, 16, 14),
+    new THREE.MeshStandardMaterial({
+      color: '#fff7d6',
+      emissive: '#fbbf24',
+      emissiveIntensity: 2.2,
+      roughness: 0.2,
+      toneMapped: false,
+    })
   );
-  bulb.position.set(0.55, 3.02, 0);
+  bulb.position.set(0.55, 3.0, 0);
   g.add(bulb);
   return g;
 }

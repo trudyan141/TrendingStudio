@@ -1,14 +1,22 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { listAllFormats } from '../formats/registry.js';
-import { PROVIDER_CATALOG, runProviderScan } from './providers/registry.js';
+import {
+  PROVIDER_CATALOG,
+  runProviderLoadMore,
+  runProviderScan,
+  summarizeCursors,
+  type ProviderCursorBundle,
+} from './providers/registry.js';
 import { matchesQueryFilter, scoreRawItem, sortTrendItems } from './scorer.js';
 import type {
   PlatformId,
+  ProviderCursorInfo,
   ProviderStatus,
   RawTrendItem,
+  TrendCacheStats,
   TrendScanFilter,
   TrendScanResult,
   TrendSettings,
@@ -48,6 +56,54 @@ interface CachedScanFile {
   scannedAt: string;
   rawItems: RawTrendItem[];
   providerStatuses: ProviderStatus[];
+  activeRegion?: string;
+  activeNicheId?: string;
+  upstreamQuery?: string;
+}
+
+interface ScanSessionEntry {
+  id: string;
+  createdAt: number;
+  cursors: ProviderCursorBundle;
+  activeRegion: string;
+  activeNicheId?: string;
+  upstreamQuery?: string;
+}
+
+const SESSION_TTL_MS = 45 * 60 * 1000;
+const activeScanSessions = new Map<string, ScanSessionEntry>();
+let latestSessionId: string | undefined;
+
+function pruneExpiredSessions(): void {
+  const now = Date.now();
+  for (const [id, entry] of activeScanSessions.entries()) {
+    if (now - entry.createdAt > SESSION_TTL_MS) {
+      activeScanSessions.delete(id);
+    }
+  }
+  while (activeScanSessions.size > 6) {
+    const oldestKey = activeScanSessions.keys().next().value;
+    if (!oldestKey) break;
+    activeScanSessions.delete(oldestKey);
+  }
+}
+
+function getActiveSessionInfo(sessionId?: string): {
+  sessionId?: string;
+  hasMore: boolean;
+  loadMorePlatforms: ProviderCursorInfo[];
+} {
+  pruneExpiredSessions();
+  const targetId = sessionId || latestSessionId;
+  if (!targetId) return { hasMore: false, loadMorePlatforms: [] };
+  const entry = activeScanSessions.get(targetId);
+  if (!entry) return { hasMore: false, loadMorePlatforms: [] };
+  const info = summarizeCursors(entry.cursors);
+  return {
+    sessionId: entry.id,
+    hasMore: info.some((c) => c.hasMore),
+    loadMorePlatforms: info,
+  };
 }
 
 function ensureTrendDirs(): void {
@@ -143,7 +199,14 @@ function scoreAndFormatScan(
   statuses: ProviderStatus[],
   scannedAt: string,
   fromCache: boolean,
-  filter: TrendScanFilter
+  filter: TrendScanFilter,
+  meta?: {
+    sessionId?: string;
+    activeRegion?: string;
+    activeNicheId?: string;
+    skipLocalQueryFilter?: boolean;
+    addedCount?: number;
+  }
 ): TrendScanResult {
   // Always re-read all formats + persistent vision_cache.json so cached CLIP/Flash labels apply immediately!
   const allFormats = listAllFormats();
@@ -165,22 +228,35 @@ function scoreAndFormatScan(
   });
 
   const platformCounts: Record<string, number> = {};
+  let videoCount = 0;
+  let textCount = 0;
   for (const it of scored) {
     platformCounts[it.platform] = (platformCounts[it.platform] ?? 0) + 1;
+    if (it.isTopicRadarOnly) textCount += 1;
+    else videoCount += 1;
   }
 
-  const filtered = scored.filter((it) => matchesQueryFilter(it, filter));
-  const sorted = sortTrendItems(filtered, filter.sortBy ?? 'hotScore', filter.sortDir ?? 'desc');
-  const pageSize = Math.min(100, Math.max(5, Number(filter.pageSize ?? 20) || 20));
+  const effectiveFilter: TrendScanFilter = meta?.skipLocalQueryFilter ? { ...filter, query: undefined } : filter;
+  const filtered = scored.filter((it) => matchesQueryFilter(it, effectiveFilter));
+  const sorted = sortTrendItems(
+    filtered,
+    effectiveFilter.sortBy ?? 'hotScore',
+    effectiveFilter.sortDir ?? 'desc',
+    effectiveFilter.contentKind !== 'text'
+  );
+  const pageSize = Math.min(200, Math.max(5, Number(filter.pageSize ?? 30) || 30));
   const total = sorted.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.min(totalPages, Math.max(1, Number(filter.page ?? 1) || 1));
   const startIdx = (page - 1) * pageSize;
+  const sess = getActiveSessionInfo(meta?.sessionId);
 
   return {
     ok: true,
     items: sorted.slice(startIdx, startIdx + pageSize),
     total,
+    videoCount,
+    textCount,
     page,
     pageSize,
     totalPages,
@@ -188,6 +264,12 @@ function scoreAndFormatScan(
     providerStatuses: statuses,
     scannedAt,
     fromCache,
+    sessionId: sess.sessionId,
+    hasMore: sess.hasMore,
+    loadMorePlatforms: sess.loadMorePlatforms,
+    activeRegion: meta?.activeRegion,
+    activeNicheId: meta?.activeNicheId,
+    addedCount: meta?.addedCount,
   };
 }
 
@@ -680,6 +762,405 @@ export async function summarizeTopicViaGemini(params: {
   return { ok: true, cached: false, entry };
 }
 
+function readEpisodeMemorySummary(): string {
+  const memPath = resolve(process.cwd(), 'workspace/STUDIO_MEMORY.md');
+  if (!existsSync(memPath)) return '';
+  try {
+    const raw = readFileSync(memPath, 'utf8');
+    const start = raw.indexOf('## 1. Episode Registry');
+    const end = raw.indexOf('## 2.');
+    const slice = start !== -1 ? raw.slice(start, end > start ? end : start + 1800) : raw.slice(0, 1500);
+    return slice.trim().slice(0, 1600);
+  } catch {
+    return '';
+  }
+}
+
+function buildCompactInspectionPayload(inspection: Record<string, unknown>): Record<string, unknown> {
+  let transcript = String(inspection.transcript ?? inspection.fullText ?? '').trim();
+  if (!transcript && Array.isArray(inspection.segments)) {
+    transcript = (inspection.segments as Array<{ text?: string }>)
+      .map((s) => String(s?.text ?? '').trim())
+      .filter(Boolean)
+      .join(' ');
+  }
+  const shotTimestamps = Array.isArray(inspection.shotTimestamps)
+    ? inspection.shotTimestamps.slice(0, 28)
+    : undefined;
+  return {
+    title: String(inspection.title ?? '').slice(0, 220),
+    description: String(inspection.description ?? '').slice(0, 420),
+    durationSec: Number(inspection.durationSec ?? 0) || undefined,
+    analyzedDurationSec: Number(inspection.analyzedDurationSec ?? 0) || undefined,
+    width: Number(inspection.width ?? 0) || undefined,
+    height: Number(inspection.height ?? 0) || undefined,
+    totalShots: Number(inspection.totalShots ?? 0) || undefined,
+    avgShotSec: Number(inspection.avgShotSec ?? 0) || undefined,
+    shotTimestamps,
+    language: inspection.language ? String(inspection.language) : undefined,
+    wordCount: Number(inspection.wordCount ?? 0) || undefined,
+    viewCount: Number(inspection.viewCount ?? 0) || undefined,
+    likeCount: Number(inspection.likeCount ?? 0) || undefined,
+    commentCount: Number(inspection.commentCount ?? 0) || undefined,
+    transcript: transcript.slice(0, 2600),
+  };
+}
+
+function normalizeViralDnaSpec(
+  raw: Record<string, unknown>,
+  meta: { itemId: string; url: string; platform: PlatformId; title: string; inspection: Record<string, unknown> }
+): ViralDnaSpec {
+  const cf = (raw.coreFormula && typeof raw.coreFormula === 'object' ? raw.coreFormula : {}) as Record<string, unknown>;
+  const cp = (raw.cameraAndPacing && typeof raw.cameraAndPacing === 'object' ? raw.cameraAndPacing : {}) as Record<string, unknown>;
+  const cs = (raw.castAndStaging && typeof raw.castAndStaging === 'object' ? raw.castAndStaging : {}) as Record<string, unknown>;
+  const am = (raw.aiAndMonetizationAudit && typeof raw.aiAndMonetizationAudit === 'object' ? raw.aiAndMonetizationAudit : {}) as Record<string, unknown>;
+  const ms = (raw.matchSignals && typeof raw.matchSignals === 'object' ? raw.matchSignals : {}) as Record<string, unknown>;
+
+  const validEngines = new Set(['threejs-2d3d', 'hyperframes-remotion', 'ai-video']);
+  const rawEngine = String(am.recommendedEngine ?? 'threejs-2d3d');
+  const recommendedEngine = (validEngines.has(rawEngine) ? rawEngine : 'threejs-2d3d') as ViralDnaSpec['aiAndMonetizationAudit']['recommendedEngine'];
+
+  const validVerdicts = new Set(['safe', 'caution', 'risky']);
+  const rawVerdict = String(am.monetizationVerdict ?? 'caution');
+  const monetizationVerdict = (validVerdicts.has(rawVerdict) ? rawVerdict : 'caution') as ViralDnaSpec['aiAndMonetizationAudit']['monetizationVerdict'];
+
+  const toStrArr = (v: unknown, max = 12): string[] =>
+    Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, max) : [];
+
+  const durRaw = Array.isArray(ms.durationRange) ? ms.durationRange : [];
+  const dMin = Math.max(5, Number(durRaw[0] ?? 20) || 20);
+  const dMax = Math.max(dMin + 5, Number(durRaw[1] ?? 65) || 65);
+
+  const rawIdeas = Array.isArray(raw.newTopicIdeas) ? raw.newTopicIdeas : [];
+  const newTopicIdeas = rawIdeas
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+    .slice(0, 3)
+    .map((idea) => {
+      const te = String(idea.targetEngine ?? recommendedEngine);
+      return {
+        title: String(idea.title ?? 'Chủ đề mới').trim(),
+        hook: String(idea.hook ?? '').trim(),
+        angle: String(idea.angle ?? '').trim(),
+        targetEngine: (validEngines.has(te) ? te : recommendedEngine) as ViralDnaSpec['aiAndMonetizationAudit']['recommendedEngine'],
+        targetDurationSec: Math.min(180, Math.max(15, Math.round(Number(idea.targetDurationSec ?? 50) || 50))),
+      };
+    });
+
+  return {
+    id: meta.itemId,
+    sourceUrl: String(raw.sourceUrl || meta.url),
+    sourcePlatform: meta.platform,
+    sourceTitle: String(raw.sourceTitle || meta.title),
+    analyzedAt: new Date().toISOString(),
+    coreFormula: {
+      hookPattern: String(cf.hookPattern ?? '').trim() || 'Mở đầu trực diện gây tò mò trong 3 giây đầu',
+      hookDurationSec: Math.min(15, Math.max(1, Number(cf.hookDurationSec ?? 3) || 3)),
+      emotionalArc: String(cf.emotionalArc ?? 'Setup -> Tension -> Reversal -> Takeaway').trim(),
+      retentionBeats: toStrArr(cf.retentionBeats, 8),
+      twistOrPayoff: String(cf.twistOrPayoff ?? '').trim(),
+    },
+    cameraAndPacing: {
+      estimatedShots: Math.max(1, Math.round(Number(cp.estimatedShots ?? meta.inspection.totalShots ?? 8) || 8)),
+      avgShotSec: Number((Number(cp.avgShotSec ?? meta.inspection.avgShotSec ?? 4.0) || 4.0).toFixed(1)),
+      cameraStyle: String(cp.cameraStyle ?? '').trim(),
+      visualLanguage: String(cp.visualLanguage ?? '').trim(),
+    },
+    castAndStaging: {
+      characterCount: Math.max(0, Math.round(Number(cs.characterCount ?? 1) || 0)),
+      roles: toStrArr(cs.roles, 8),
+      dialogueStyle: String(cs.dialogueStyle ?? '').trim(),
+      keyProps: toStrArr(cs.keyProps, 10),
+    },
+    aiAndMonetizationAudit: {
+      aiFeasibilityPct: Math.min(100, Math.max(0, Math.round(Number(am.aiFeasibilityPct ?? 70) || 70))),
+      recommendedEngine,
+      studioReady: Boolean(am.studioReady ?? true),
+      proposedNewFormatName: am.proposedNewFormatName ? String(am.proposedNewFormatName).trim() : undefined,
+      monetizationVerdict,
+      monetizationNotes: String(am.monetizationNotes ?? '').trim(),
+      aiDisclosureRequired: Boolean(am.aiDisclosureRequired ?? (recommendedEngine === 'ai-video')),
+    },
+    matchSignals: {
+      keywords: toStrArr(ms.keywords, 12).map((s) => s.toLowerCase()),
+      hashtags: toStrArr(ms.hashtags, 8).map((s) => s.replace(/^#/, '').toLowerCase()),
+      visualStyleTags: toStrArr(ms.visualStyleTags, 8).map((s) => s.toLowerCase()),
+      narrativeArchetypes: toStrArr(ms.narrativeArchetypes, 6).map((s) => s.toLowerCase()),
+      durationRange: [dMin, dMax],
+      platforms: (Array.isArray(ms.platforms) && ms.platforms.length > 0
+        ? ms.platforms.map((p) => String(p))
+        : [meta.platform]) as PlatformId[],
+    },
+    newTopicIdeas,
+  };
+}
+
+export async function analyzeDnaViaGemini(params: {
+  itemId: string;
+  title: string;
+  url: string;
+  platform: PlatformId;
+  metricsSummary: string;
+  targetLang?: 'vi' | 'en';
+  forceRefresh?: boolean;
+  onProgress?: (pct: number, message: string) => void;
+}): Promise<{
+  ok: boolean;
+  cached?: boolean;
+  needsApiKey?: boolean;
+  dna?: ViralDnaSpec;
+  dnaCachePath?: string;
+  model?: string;
+  usage?: { promptTokenCount: number; candidatesTokenCount: number; totalTokenCount: number };
+  error?: string;
+}> {
+  const safeId = sanitizeItemId(params.itemId);
+  const dnaCacheRel = `workspace/trends/dna_cache/${safeId}.json`;
+  const data = readInspectedData(safeId);
+
+  if (data.dna && !params.forceRefresh) {
+    params.onProgress?.(100, 'Đã nạp DNA từ cache (0 token).');
+    return { ok: true, cached: true, dna: data.dna, dnaCachePath: dnaCacheRel };
+  }
+  if (!data.inspection) {
+    return {
+      ok: false,
+      error: 'Chưa tải & bóc tách thô video (Bước 1). Hãy chạy Bước 1 trước để tiết kiệm token.',
+    };
+  }
+
+  const settings = readTrendSettings();
+  const apiKey = (settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      needsApiKey: true,
+      error: 'Chưa điền Gemini API Key — hãy dán key miễn phí từ Google AI Studio vào Cài đặt nguồn để phân tích DNA không tốn token Antigravity.',
+    };
+  }
+
+  const primaryModel = (settings.geminiVisionModel || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
+  const fallbackCandidates = Array.from(
+    new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.6-flash'])
+  );
+
+  const lang = params.targetLang === 'en' ? 'en' : 'vi';
+  const outLangDesc = lang === 'en' ? 'English' : 'Vietnamese (Tiếng Việt tự nhiên, súc tích, dễ hiểu)';
+
+  params.onProgress?.(10, 'Đang đóng gói lưới khung hình & transcript siêu gọn…');
+
+  const compactInsp = buildCompactInspectionPayload(data.inspection);
+  const memorySummary = readEpisodeMemorySummary();
+  const gridPath = resolve(INSPECTED_DIR, safeId, 'frames_4x4.jpg');
+  const hasGrid = existsSync(gridPath);
+  const gridB64 = hasGrid ? readFileSync(gridPath).toString('base64') : null;
+
+  const promptText = [
+    `You are an expert viral short-form video analyst. Decode the viral DNA of this video and output ONLY valid JSON matching the exact ViralDnaSpec schema below.`,
+    `Write all descriptive text values (hookPattern, emotionalArc, retentionBeats, twistOrPayoff, cameraStyle, visualLanguage, dialogueStyle, monetizationNotes, and newTopicIdeas) in ${outLangDesc}. Keep enum values and JSON keys in exact English.`,
+    ``,
+    `Video metadata:`,
+    `- id: ${safeId}`,
+    `- platform: ${params.platform}`,
+    `- title: ${params.title}`,
+    `- url: ${params.url}`,
+    `- metrics: ${params.metricsSummary}`,
+    `- inspection (0-token extracted): ${JSON.stringify(compactInsp)}`,
+    memorySummary ? `\nPrevious episodes already produced (DO NOT repeat these topics, hooks, or palettes in newTopicIdeas):\n${memorySummary}` : '',
+    ``,
+    `Scoring & Monetization Rules:`,
+    `- Evaluate aiFeasibilityPct (0-100) honestly from the 4x4 contact sheet: real human talking-head/vlog = low (15-38), copyrighted anime/game IP = low-med (30-55), 2D animation / motion graphics / 3D CGI / faceless documentary = high (75-96).`,
+    `- recommendedEngine MUST be one of: "threejs-2d3d" (2D characters in 3D world, 0 API cost), "hyperframes-remotion" (motion graphics, charts, finance/explainer, 0 API cost), or "ai-video" (cinematic nature/sci-fi/AI 3D film, set aiDisclosureRequired: true).`,
+    `- newTopicIdeas MUST contain EXACTLY 3 brand-new, 100% original topics completely unrelated to the source video's specific facts/plot, borrowing ONLY the viral hook/pacing/retention structure.`,
+    ``,
+    `Required JSON schema:`,
+    `{`,
+    `  "id": "${safeId}",`,
+    `  "sourceUrl": "${params.url}",`,
+    `  "sourcePlatform": "${params.platform}",`,
+    `  "sourceTitle": ${JSON.stringify(params.title)},`,
+    `  "coreFormula": { "hookPattern": "string", "hookDurationSec": 3, "emotionalArc": "string", "retentionBeats": ["0-3s ...", "3-15s ...", "15-40s ..."], "twistOrPayoff": "string" },`,
+    `  "cameraAndPacing": { "estimatedShots": 8, "avgShotSec": 4.2, "cameraStyle": "string", "visualLanguage": "string" },`,
+    `  "castAndStaging": { "characterCount": 2, "roles": ["..."], "dialogueStyle": "string", "keyProps": ["..."] },`,
+    `  "aiAndMonetizationAudit": { "aiFeasibilityPct": 85, "recommendedEngine": "threejs-2d3d", "studioReady": true, "proposedNewFormatName": "", "monetizationVerdict": "safe", "monetizationNotes": "string", "aiDisclosureRequired": false },`,
+    `  "matchSignals": { "keywords": ["8-12 lowercase keywords"], "hashtags": ["5-8 lowercase tags"], "visualStyleTags": ["..."], "narrativeArchetypes": ["..."], "durationRange": [25, 65], "platforms": ["${params.platform}"] },`,
+    `  "newTopicIdeas": [ { "title": "string", "hook": "string", "angle": "string", "targetEngine": "threejs-2d3d", "targetDurationSec": 50 } ]`,
+    `}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const parts: Array<Record<string, unknown>> = [];
+  if (gridB64) {
+    parts.push({ inline_data: { mime_type: 'image/jpeg', data: gridB64 } });
+  }
+  parts.push({ text: promptText });
+
+  const reqPayload = JSON.stringify({
+    contents: [{ parts }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.25,
+      maxOutputTokens: 2048,
+    },
+  });
+
+  let lastError = 'Gemini API không phản hồi.';
+  for (let i = 0; i < fallbackCandidates.length; i++) {
+    const model = fallbackCandidates[i];
+    params.onProgress?.(
+      18 + i * 4,
+      i === 0
+        ? `Đang streaming phân tích DNA với ${model}…`
+        : `Đang tự chuyển sang model dự phòng ${model}…`
+    );
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+
+    let resp: Response;
+    try {
+      resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: reqPayload,
+        signal: AbortSignal.timeout(55_000),
+      });
+    } catch (err) {
+      lastError = `Gemini API (${model}): ${(err as Error).message}`;
+      if (i + 1 < fallbackCandidates.length) continue;
+      return { ok: false, model, error: lastError };
+    }
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      let msg = `Gemini API HTTP ${resp.status}`;
+      try {
+        const ej = JSON.parse(errText) as { error?: { message?: string } };
+        if (ej.error?.message) msg = `Gemini API (${model}): ${ej.error.message}`;
+      } catch {
+        // keep status msg
+      }
+      lastError = msg;
+      const retryable = resp.status === 429 || resp.status === 503 || resp.status === 404;
+      if (retryable && i + 1 < fallbackCandidates.length) {
+        const nextModel = fallbackCandidates[i + 1];
+        params.onProgress?.(
+          20 + i * 4,
+          resp.status === 429
+            ? `${model} tạm chạm quota (429) — đang tự chuyển sang ${nextModel}…`
+            : `${model} không khả dụng (${resp.status}) — đang chuyển sang ${nextModel}…`
+        );
+        if (resp.status === 429 || resp.status === 503) {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+        continue;
+      }
+      return { ok: false, model, error: lastError };
+    }
+
+    // Stream SSE chunks incrementally to update progress bar smoothly
+    let accumulated = '';
+    let usage = { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 };
+    let lastStagePct = 24;
+
+    const reportStreamStage = (buf: string) => {
+      const stages: Array<[string, number, string]> = [
+        ['"newTopicIdeas"', 92, 'Đang sinh 3 chủ đề MỚI 100% không trùng lặp…'],
+        ['"matchSignals"', 84, 'Đang trích từ khoá nhận diện dạng video…'],
+        ['"aiAndMonetizationAudit"', 74, 'Đang kiểm định AI Fit & an toàn bật kiếm tiền…'],
+        ['"castAndStaging"', 62, 'Đang phân tích nhân vật & bối cảnh…'],
+        ['"cameraAndPacing"', 48, 'Đang phân tích góc máy & nhịp cắt cảnh…'],
+        ['"coreFormula"', 34, 'Đang giải mã Hook 3s & mạch giữ chân…'],
+      ];
+      for (const [key, pct, label] of stages) {
+        if (buf.includes(key) && pct > lastStagePct) {
+          lastStagePct = pct;
+          params.onProgress?.(pct, `${label} (${model})`);
+          break;
+        }
+      }
+    };
+
+    try {
+      const reader = resp.body?.getReader();
+      if (!reader) {
+        accumulated = await resp.text();
+      } else {
+        const decoder = new TextDecoder('utf-8');
+        let lineBuf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          lineBuf += decoder.decode(value, { stream: true });
+          const lines = lineBuf.split(/\r?\n/);
+          lineBuf = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr || jsonStr === '[DONE]') continue;
+            try {
+              const chunk = JSON.parse(jsonStr) as {
+                candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+                usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
+              };
+              const piece = chunk.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+              if (piece) {
+                accumulated += piece;
+                reportStreamStage(accumulated);
+              }
+              if (chunk.usageMetadata) {
+                usage = {
+                  promptTokenCount: Number(chunk.usageMetadata.promptTokenCount ?? usage.promptTokenCount),
+                  candidatesTokenCount: Number(chunk.usageMetadata.candidatesTokenCount ?? usage.candidatesTokenCount),
+                  totalTokenCount: Number(chunk.usageMetadata.totalTokenCount ?? usage.totalTokenCount),
+                };
+              }
+            } catch {
+              // ignore partial SSE comment/keepalive
+            }
+          }
+        }
+      }
+    } catch (err) {
+      lastError = `Lỗi đọc stream Gemini (${model}): ${(err as Error).message}`;
+      if (i + 1 < fallbackCandidates.length) continue;
+      return { ok: false, model, error: lastError };
+    }
+
+    const cleaned = accumulated.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    const jsonMatch = /\{[\s\S]*\}/.exec(cleaned);
+    let parsedRaw: Record<string, unknown> | null = null;
+    try {
+      parsedRaw = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned) as Record<string, unknown>;
+    } catch {
+      lastError = `Gemini (${model}) trả về JSON chưa hoàn chỉnh.`;
+      if (i + 1 < fallbackCandidates.length) continue;
+      return { ok: false, model, error: lastError };
+    }
+
+    const dna = normalizeViralDnaSpec(parsedRaw, {
+      itemId: safeId,
+      url: params.url,
+      platform: params.platform,
+      title: params.title,
+      inspection: data.inspection,
+    });
+    saveCachedDna(safeId, dna);
+    params.onProgress?.(100, `Đã giải mã DNA xong bằng ${model}!`);
+
+    return {
+      ok: true,
+      cached: false,
+      dna,
+      dnaCachePath: dnaCacheRel,
+      model,
+      usage,
+    };
+  }
+
+  return { ok: false, error: lastError };
+}
+
 export async function scanTrends(opts: {
   forceRefresh?: boolean;
   filter?: TrendScanFilter;
@@ -693,7 +1174,11 @@ export async function scanTrends(opts: {
 
   if (!opts.forceRefresh && cached && cached.rawItems.length > 0 && cacheAgeMs < CACHE_TTL_MS) {
     opts.onProgress?.(100, 'Đang nạp nhanh từ cache…');
-    return scoreAndFormatScan(cached.rawItems, cached.providerStatuses, cached.scannedAt, true, filter);
+    return scoreAndFormatScan(cached.rawItems, cached.providerStatuses, cached.scannedAt, true, filter, {
+      activeRegion: cached.activeRegion,
+      activeNicheId: cached.activeNicheId,
+      skipLocalQueryFilter: Boolean(cached.upstreamQuery && filter.query && cached.upstreamQuery.toLowerCase() === filter.query.trim().toLowerCase()),
+    });
   }
 
   const settings = readTrendSettings();
@@ -702,15 +1187,21 @@ export async function scanTrends(opts: {
       ? filter.platforms
       : PROVIDER_CATALOG.filter((p) => p.enabledByDefault && p.kind !== 'inspector_only').map((p) => p.id);
 
-  const { rawItems, statuses } = await runProviderScan(platforms, {
-    query: filter.query,
-    region: filter.region ?? settings.defaultRegion ?? 'VN',
-    limitPerPlatform: opts.limitPerPlatform ?? 14,
+  const activeRegion = (filter.region && filter.region !== 'all' ? filter.region : settings.defaultRegion || 'ALL').toUpperCase();
+  const upstreamQuery = (filter.query ?? '').trim();
+
+  const { rawItems, statuses, cursors } = await runProviderScan(platforms, {
+    query: upstreamQuery || undefined,
+    nicheId: filter.nicheId,
+    region: activeRegion,
+    platformRegions: filter.platformRegions ?? settings.platformRegions,
+    contentKind: filter.contentKind ?? 'video',
+    limitPerPlatform: opts.limitPerPlatform ?? 24,
     settings,
     onProgress: opts.onProgress,
   });
 
-  opts.onProgress?.(96, 'Đang nhận diện hình thumbnail (Người thật vs Faceless/AI, 0-token)…');
+  opts.onProgress?.(95, 'Đang nhận diện hình thumbnail (Người thật vs Faceless/AI, 0-token)…');
   const visualMap = await classifyThumbnailsBatch(rawItems);
   for (const item of rawItems) {
     if (visualMap[item.id]) {
@@ -718,15 +1209,21 @@ export async function scanTrends(opts: {
     }
   }
 
-  opts.onProgress?.(98, 'Đang chấm điểm độ hot & đánh giá AI…');
+  opts.onProgress?.(98, 'Đang chấm điểm độ hot & lưu phiên Load More…');
 
-  // Replace items for every platform that was just scanned; only keep cached items
-  // from platforms that were NOT part of this targeted refresh (or failed with 0 items).
+  // Fresh region / niche / keyword scan replaces old scan cache cleanly so different markets/niches don't pollute each other.
+  // Only preserve non-scanned platforms when doing a same-region/same-niche targeted refresh.
+  const sameContext =
+    cached &&
+    (cached.activeRegion || 'ALL') === activeRegion &&
+    (cached.activeNicheId || '') === (filter.nicheId || '') &&
+    (cached.upstreamQuery || '') === upstreamQuery;
+
   const refreshedPlatforms = new Set(
     statuses.filter((s) => s.ok && s.count > 0).map((s) => s.platform)
   );
   const byId = new Map<string, RawTrendItem>();
-  if (cached && opts.filter?.platforms?.length) {
+  if (sameContext && cached && opts.filter?.platforms?.length) {
     for (const old of cached.rawItems) {
       if (!refreshedPlatforms.has(old.platform)) {
         byId.set(old.id, old);
@@ -739,10 +1236,288 @@ export async function scanTrends(opts: {
 
   writeFileSync(
     LATEST_SCAN_PATH,
-    JSON.stringify({ scannedAt, rawItems: merged, providerStatuses: statuses }, null, 2)
+    JSON.stringify(
+      {
+        scannedAt,
+        rawItems: merged,
+        providerStatuses: statuses,
+        activeRegion,
+        activeNicheId: filter.nicheId || undefined,
+        upstreamQuery: upstreamQuery || undefined,
+      },
+      null,
+      2
+    )
   );
 
-  return scoreAndFormatScan(merged, statuses, scannedAt, false, filter);
+  pruneExpiredSessions();
+  const sessionId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  activeScanSessions.set(sessionId, {
+    id: sessionId,
+    createdAt: Date.now(),
+    cursors,
+    activeRegion,
+    activeNicheId: filter.nicheId,
+    upstreamQuery: upstreamQuery || undefined,
+  });
+  latestSessionId = sessionId;
+
+  return scoreAndFormatScan(merged, statuses, scannedAt, false, filter, {
+    sessionId,
+    activeRegion,
+    activeNicheId: filter.nicheId,
+    skipLocalQueryFilter: Boolean(upstreamQuery),
+    addedCount: rawItems.length,
+  });
+}
+
+export async function loadMoreTrends(opts: {
+  sessionId?: string;
+  platforms?: PlatformId[];
+  filter?: TrendScanFilter;
+  countPerPlatform?: number;
+  onProgress?: (pct: number, message: string) => void;
+}): Promise<TrendScanResult & { error?: string }> {
+  ensureTrendDirs();
+  pruneExpiredSessions();
+  const filter = opts.filter ?? {};
+  const targetId = opts.sessionId || latestSessionId;
+  const session = targetId ? activeScanSessions.get(targetId) : undefined;
+  const cached = readCachedScan();
+
+  if (!session || !cached) {
+    // Session expired (e.g. server restarted) — transparently trigger a fresh scan with deeper limit!
+    return scanTrends({
+      forceRefresh: true,
+      filter,
+      limitPerPlatform: Math.min(45, (opts.countPerPlatform ?? 20) + 18),
+      onProgress: opts.onProgress,
+    });
+  }
+
+  const { rawItems, statuses } = await runProviderLoadMore(session.cursors, {
+    platforms: opts.platforms && opts.platforms.length > 0 ? opts.platforms : filter.platforms,
+    countPerPlatform: opts.countPerPlatform ?? 20,
+    onProgress: opts.onProgress,
+  });
+
+  if (rawItems.length > 0) {
+    opts.onProgress?.(93, `Đang nhận diện thumbnail cho ${rawItems.length} clip mới (0-token)…`);
+    const visualMap = await classifyThumbnailsBatch(rawItems);
+    for (const item of rawItems) {
+      if (visualMap[item.id]) item.visualSignals = visualMap[item.id];
+    }
+  }
+
+  const byId = new Map<string, RawTrendItem>();
+  for (const old of cached.rawItems) byId.set(old.id, old);
+  let addedCount = 0;
+  for (const fresh of rawItems) {
+    if (!byId.has(fresh.id)) addedCount += 1;
+    byId.set(fresh.id, fresh);
+  }
+  const merged = [...byId.values()];
+
+  // Merge provider status counts cumulatively
+  const statusByPlat = new Map<PlatformId, ProviderStatus>();
+  for (const prev of cached.providerStatuses) statusByPlat.set(prev.platform, { ...prev });
+  for (const st of statuses) {
+    const prev = statusByPlat.get(st.platform);
+    statusByPlat.set(st.platform, {
+      platform: st.platform,
+      ok: st.ok || Boolean(prev?.ok),
+      count: (prev?.count ?? 0) + st.count,
+      source: st.source || prev?.source || '',
+      error: st.error,
+      durationMs: st.durationMs,
+    });
+  }
+  const mergedStatuses = [...statusByPlat.values()];
+  const scannedAt = new Date().toISOString();
+
+  writeFileSync(
+    LATEST_SCAN_PATH,
+    JSON.stringify(
+      {
+        scannedAt,
+        rawItems: merged,
+        providerStatuses: mergedStatuses,
+        activeRegion: session.activeRegion,
+        activeNicheId: session.activeNicheId,
+        upstreamQuery: session.upstreamQuery,
+      },
+      null,
+      2
+    )
+  );
+
+  session.createdAt = Date.now();
+  opts.onProgress?.(100, `Đã tải thêm ${addedCount} clip mới!`);
+
+  return scoreAndFormatScan(merged, mergedStatuses, scannedAt, false, filter, {
+    sessionId: session.id,
+    activeRegion: session.activeRegion,
+    activeNicheId: session.activeNicheId,
+    skipLocalQueryFilter: Boolean(session.upstreamQuery && filter.query && session.upstreamQuery.toLowerCase() === filter.query.trim().toLowerCase()),
+    addedCount,
+  });
+}
+
+function getFileSizeSafe(p: string): number {
+  if (!existsSync(p)) return 0;
+  try {
+    return statSync(p).size;
+  } catch {
+    return 0;
+  }
+}
+
+function getDirStatsSafe(dirPath: string): { bytes: number; entries: number } {
+  if (!existsSync(dirPath)) return { bytes: 0, entries: 0 };
+  let bytes = 0;
+  let entries = 0;
+  try {
+    const items = readdirSync(dirPath, { withFileTypes: true });
+    entries = items.length;
+    const walk = (cur: string) => {
+      for (const ent of readdirSync(cur, { withFileTypes: true })) {
+        const full = resolve(cur, ent.name);
+        if (ent.isDirectory()) walk(full);
+        else if (ent.isFile()) bytes += getFileSizeSafe(full);
+      }
+    };
+    walk(dirPath);
+  } catch {
+    // ignore read errors
+  }
+  return { bytes, entries };
+}
+
+export function getTrendCacheStats(): TrendCacheStats {
+  pruneExpiredSessions();
+  const cached = readCachedScan();
+  const scanItems = cached?.rawItems ?? [];
+  let scanVideoCount = 0;
+  let scanTextCount = 0;
+  for (const it of scanItems) {
+    if (it.isTopicRadarOnly) scanTextCount += 1;
+    else scanVideoCount += 1;
+  }
+  const scanBytes = getFileSizeSafe(LATEST_SCAN_PATH);
+  const scanAgeMinutes = cached?.scannedAt
+    ? Math.max(0, Math.round((Date.now() - Date.parse(cached.scannedAt)) / 60_000))
+    : null;
+
+  const visionMap = readVisionCache();
+  const visionCount = Object.keys(visionMap).length;
+  const visionBytes = getFileSizeSafe(VISION_CACHE_PATH);
+  const visionGrids = getDirStatsSafe(VISION_GRIDS_DIR);
+
+  let summaryCount = 0;
+  const summaryBytes = getFileSizeSafe(TOPIC_SUMMARY_CACHE_PATH);
+  if (summaryBytes > 0) {
+    try {
+      summaryCount = Object.keys(JSON.parse(readFileSync(TOPIC_SUMMARY_CACHE_PATH, 'utf8'))).length;
+    } catch {
+      summaryCount = 0;
+    }
+  }
+
+  const inspected = getDirStatsSafe(INSPECTED_DIR);
+  const dna = getDirStatsSafe(DNA_CACHE_DIR);
+
+  const totalBytes = scanBytes + visionBytes + visionGrids.bytes + summaryBytes + inspected.bytes + dna.bytes;
+  const totalMb = totalBytes / (1024 * 1024);
+
+  let health: TrendCacheStats['health'] = 'light';
+  let recommendation = 'Cache đang nhẹ — chưa cần xóa (giữ lại giúp tiết kiệm token Vision & DNA).';
+  let recommendationEn = 'Cache is lightweight — no cleanup needed yet (keeps Vision & DNA token savings).';
+
+  if (totalMb >= 500 || scanItems.length >= 600) {
+    health = 'heavy';
+    recommendation =
+      totalMb >= 500
+        ? `Ổ đĩa cache đang nặng (${totalMb.toFixed(0)} MB, chủ yếu từ video đã tải bóc tách). Nên dọn "Video bóc tách cũ" hoặc "Reset danh sách quét".`
+        : `Danh sách quét đã tích lũy ${scanItems.length} mục — nên xóa "Danh sách quét hiện tại" để giao diện mượt và bắt trend mới nhất.`;
+    recommendationEn =
+      totalMb >= 500
+        ? `Cache is heavy (${totalMb.toFixed(0)} MB, mostly downloaded inspected videos). Clean old inspected videos or reset scan cache.`
+        : `Scan list has ${scanItems.length} items — clear scan cache to keep UI snappy and trends fresh.`;
+  } else if (totalMb >= 200 || scanItems.length >= 300 || (scanAgeMinutes !== null && scanAgeMinutes >= 120 && scanItems.length > 0)) {
+    health = 'recommend_clean';
+    recommendation =
+      scanAgeMinutes !== null && scanAgeMinutes >= 120
+        ? `Dữ liệu quét đã cũ (${Math.round(scanAgeMinutes / 60)} giờ trước) — nên bấm Quét lại hoặc xóa danh sách quét cũ.`
+        : `Cache đang ở mức trung bình (${scanItems.length} clip · ${totalMb.toFixed(1)} MB) — có thể dọn bớt khi muốn bắt đầu đợt săn ngách mới.`;
+    recommendationEn =
+      scanAgeMinutes !== null && scanAgeMinutes >= 120
+        ? `Cached scan is ${Math.round(scanAgeMinutes / 60)}h old — consider rescanning or clearing old scan list.`
+        : `Moderate cache (${scanItems.length} items · ${totalMb.toFixed(1)} MB) — clean anytime before starting a new niche hunt.`;
+  }
+
+  return {
+    totalBytes,
+    scanItemCount: scanItems.length,
+    scanVideoCount,
+    scanTextCount,
+    scanBytes,
+    scanAgeMinutes,
+    visionCount,
+    visionBytes,
+    visionGridCount: visionGrids.entries,
+    visionGridBytes: visionGrids.bytes,
+    summaryCount,
+    summaryBytes,
+    inspectedCount: inspected.entries,
+    inspectedBytes: inspected.bytes,
+    dnaCount: dna.entries,
+    dnaBytes: dna.bytes,
+    activeSessions: activeScanSessions.size,
+    health,
+    recommendation,
+    recommendationEn,
+  };
+}
+
+export function clearTrendCache(
+  scope: 'scan' | 'vision' | 'summary' | 'inspected' | 'dna' | 'all_light' | 'all'
+): { ok: true; cleared: string[]; stats: TrendCacheStats } {
+  const cleared: string[] = [];
+  const removePath = (p: string, recreateDir = false) => {
+    if (existsSync(p)) {
+      rmSync(p, { recursive: true, force: true });
+    }
+    if (recreateDir) mkdirSync(p, { recursive: true });
+  };
+
+  if (scope === 'scan' || scope === 'all_light' || scope === 'all') {
+    removePath(LATEST_SCAN_PATH);
+    activeScanSessions.clear();
+    latestSessionId = undefined;
+    cleared.push('scan');
+  }
+  if (scope === 'vision' || scope === 'all') {
+    removePath(VISION_CACHE_PATH);
+    removePath(VISION_GRIDS_DIR, true);
+    cleared.push('vision');
+  } else if (scope === 'all_light') {
+    removePath(VISION_GRIDS_DIR, true);
+    cleared.push('vision_grids');
+  }
+  if (scope === 'summary' || scope === 'all_light' || scope === 'all') {
+    removePath(TOPIC_SUMMARY_CACHE_PATH);
+    cleared.push('summary');
+  }
+  if (scope === 'inspected' || scope === 'all') {
+    removePath(INSPECTED_DIR, true);
+    cleared.push('inspected');
+  }
+  if (scope === 'dna' || scope === 'all') {
+    removePath(DNA_CACHE_DIR, true);
+    cleared.push('dna');
+  }
+
+  return { ok: true, cleared, stats: getTrendCacheStats() };
 }
 
 export function listTrendsFromCache(filter: TrendScanFilter): TrendScanResult {
@@ -752,16 +1527,28 @@ export function listTrendsFromCache(filter: TrendScanFilter): TrendScanResult {
       ok: true,
       items: [],
       total: 0,
+      videoCount: 0,
+      textCount: 0,
       page: 1,
-      pageSize: filter.pageSize ?? 20,
+      pageSize: filter.pageSize ?? 30,
       totalPages: 1,
       platformCounts: {},
       providerStatuses: [],
       scannedAt: '',
       fromCache: true,
+      hasMore: false,
+      loadMorePlatforms: [],
     };
   }
-  return scoreAndFormatScan(cached.rawItems, cached.providerStatuses, cached.scannedAt, true, filter);
+  return scoreAndFormatScan(cached.rawItems, cached.providerStatuses, cached.scannedAt, true, filter, {
+    activeRegion: cached.activeRegion,
+    activeNicheId: cached.activeNicheId,
+    skipLocalQueryFilter: Boolean(
+      cached.upstreamQuery &&
+        filter.query &&
+        cached.upstreamQuery.toLowerCase() === filter.query.trim().toLowerCase()
+    ),
+  });
 }
 
 export function inferPlatformFromUrl(url: string): PlatformId {

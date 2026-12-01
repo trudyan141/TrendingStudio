@@ -160,11 +160,60 @@ export interface ProviderStatus {
   durationMs: number;
 }
 
+export type ContentKindFilter = 'video' | 'short_video' | 'long_video' | 'text' | 'all';
+
+export interface NicheSpec {
+  id: string;
+  name: string;
+  nameEn: string;
+  icon: string;
+  builtIn: boolean;
+  queries: Partial<Record<'en' | 'vi' | 'ja' | 'ko' | 'zh', string[]>>;
+  bilibiliRid?: number;
+  tiktokIndustryId?: string;
+  preferredRegion?: string;
+  createdAt?: string;
+}
+
+export interface ProviderCursorInfo {
+  platform: PlatformId;
+  hasMore: boolean;
+  pageIndex: number;
+  fetchedTotal: number;
+  note?: string;
+}
+
+export interface TrendCacheStats {
+  totalBytes: number;
+  scanItemCount: number;
+  scanVideoCount: number;
+  scanTextCount: number;
+  scanBytes: number;
+  scanAgeMinutes: number | null;
+  visionCount: number;
+  visionBytes: number;
+  visionGridCount: number;
+  visionGridBytes: number;
+  summaryCount: number;
+  summaryBytes: number;
+  inspectedCount: number;
+  inspectedBytes: number;
+  dnaCount: number;
+  dnaBytes: number;
+  activeSessions: number;
+  health: 'light' | 'recommend_clean' | 'heavy';
+  recommendation: string;
+  recommendationEn: string;
+}
+
 export interface TrendScanFilter {
   platforms?: PlatformId[];
   query?: string;
+  nicheId?: string;
   category?: string;
   region?: string;
+  platformRegions?: Partial<Record<PlatformId, string>>;
+  contentKind?: ContentKindFilter;
   timeRange?: '24h' | '7d' | '30d' | 'all';
   durationBucket?: 'short' | 'medium' | 'long' | 'all';
   minHotScore?: number;
@@ -182,6 +231,8 @@ export interface TrendScanResult {
   ok: true;
   items: TrendVideoItem[];
   total: number;
+  videoCount: number;
+  textCount: number;
   page: number;
   pageSize: number;
   totalPages: number;
@@ -189,6 +240,12 @@ export interface TrendScanResult {
   providerStatuses: ProviderStatus[];
   scannedAt: string;
   fromCache: boolean;
+  sessionId?: string;
+  hasMore?: boolean;
+  loadMorePlatforms?: ProviderCursorInfo[];
+  activeRegion?: string;
+  activeNicheId?: string;
+  addedCount?: number;
 }
 
 export interface FormatMatchSignals {
@@ -246,7 +303,13 @@ export interface ViralDnaSpec {
   newTopicIdeas: ViralDnaTopicIdea[];
 }
 
+export type AiExecutionMode = 'antigravity' | 'hybrid' | 'gemini_web';
+
 export interface TrendSettings {
+  aiExecutionMode?: AiExecutionMode;
+  geminiWebAutoPipeline?: boolean;
+  geminiWebEnhanced?: boolean;
+  geminiWebKeepOpen?: boolean;
   geminiApiKey?: string;
   geminiVisionModel?: string;
   youtubeApiKey?: string;
@@ -256,4 +319,5 @@ export interface TrendSettings {
   apifyToken?: string;
   autoScanMinutes?: number;
   defaultRegion?: string;
+  platformRegions?: Partial<Record<PlatformId, string>>;
 }
