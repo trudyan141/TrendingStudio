@@ -187,14 +187,112 @@ def build_initial_prompt(lang: str, title: str) -> str | None:
     return f"Accurate transcript with proper nouns and terms. Video title: {clean_title}" if clean_title else None
 
 
-def split_whisper_segment(seg) -> list[tuple[float, float, str]]:
+def analyze_music_beats(audio: np.ndarray, sr: int = SR) -> dict:
+    """Zero-dependency pure-numpy beat/onset & RMS energy analyzer (<0.4s for 3-min song).
+
+    Returns:
+      {
+        "bpm": float,
+        "energyStepSec": 0.5,
+        "energyCurve": list[float],   # 0..1 normalized loudness per 0.5s (chorus >= 0.68)
+        "beats": list[float],         # detected beat/onset timestamps in seconds
+      }
+    """
+    n = len(audio)
+    if n < sr // 2:
+        return {"bpm": 100.0, "energyStepSec": 0.5, "energyCurve": [], "beats": []}
+
+    # 1. RMS energy curve every 0.5s (for verse vs chorus / glow intensity)
+    step_sec = 0.5
+    step_samples = max(1, int(step_sec * sr))
+    n_steps = max(1, n // step_samples)
+    rms_vals: list[float] = []
+    for i in range(n_steps):
+        seg = audio[i * step_samples : (i + 1) * step_samples]
+        rms_vals.append(float(np.sqrt(np.mean(seg * seg) + 1e-12)))
+    rms_arr = np.array(rms_vals, dtype=np.float32)
+    p95 = float(np.percentile(rms_arr, 95)) or 1e-6
+    p10 = float(np.percentile(rms_arr, 10))
+    span = max(1e-6, p95 - p10)
+    energy_curve = [round(float(np.clip((v - p10) / span, 0.0, 1.0)), 3) for v in rms_arr]
+
+    # 2. Spectral flux onset envelope (weighted toward kick/bass/snare 40Hz..3500Hz)
+    win_size = 1024
+    hop = 512  # 32ms at 16kHz
+    n_frames = max(0, (n - win_size) // hop)
+    if n_frames < 12:
+        return {"bpm": 100.0, "energyStepSec": step_sec, "energyCurve": energy_curve, "beats": []}
+
+    hann = np.hanning(win_size).astype(np.float32)
+    # Vectorized framing via stride_tricks
+    shape = (n_frames, win_size)
+    strides = (audio.strides[0] * hop, audio.strides[0])
+    frames = np.lib.stride_tricks.as_strided(audio, shape=shape, strides=strides) * hann
+    spec = np.abs(np.fft.rfft(frames, axis=1))
+    freqs = np.fft.rfftfreq(win_size, d=1.0 / sr)
+    # Emphasize bass/kick (40-250Hz: 2.2x) + snare/percussion (250-3200Hz: 1.0x)
+    weights = np.where((freqs >= 40) & (freqs <= 250), 2.2, np.where((freqs > 250) & (freqs <= 3200), 1.0, 0.25)).astype(np.float32)
+    log_spec = np.log1p(spec * 8.0) * weights
+    diff = np.maximum(0.0, np.diff(log_spec, axis=0))
+    flux = np.mean(diff, axis=1)
+
+    # Adaptive local threshold (moving average over ~1.0s)
+    k = max(5, int(round(1.0 / (hop / sr))))
+    kernel = np.ones(k, dtype=np.float32) / k
+    local_mean = np.convolve(flux, kernel, mode="same")
+    local_std = np.sqrt(np.maximum(0.0, np.convolve((flux - local_mean) ** 2, kernel, mode="same")))
+    thresh = local_mean + 0.85 * local_std + 0.015
+
+    # Peak picking with minimum spacing 0.28s (~214 BPM max)
+    min_gap = max(1, int(round(0.28 / (hop / sr))))
+    beats: list[float] = []
+    last_idx = -min_gap
+    for i in range(1, len(flux) - 1):
+        if i - last_idx < min_gap:
+            continue
+        if flux[i] > thresh[i] and flux[i] >= flux[i - 1] and flux[i] >= flux[i + 1]:
+            beats.append(round((i + 1) * hop / sr, 3))
+            last_idx = i
+
+    # Estimate BPM from median inter-beat interval (folded into 70..165 BPM)
+    bpm = 100.0
+    if len(beats) >= 4:
+        ibis = np.diff(np.array(beats))
+        valid_ibis = ibis[(ibis >= 0.28) & (ibis <= 1.5)]
+        if len(valid_ibis) >= 3:
+            med_ibi = float(np.median(valid_ibis))
+            est = 60.0 / max(0.25, med_ibi)
+            while est < 70:
+                est *= 2.0
+            while est > 165:
+                est /= 2.0
+            bpm = round(est, 1)
+
+    return {
+        "bpm": bpm,
+        "energyStepSec": step_sec,
+        "energyCurve": energy_curve,
+        "beats": beats[:2400],
+    }
+
+
+def split_whisper_segment(seg) -> list[tuple[float, float, str, list[dict]]]:
     """Refine timestamps using word_timestamps and split overly long segments cleanly."""
     txt = (seg.text or "").strip()
     if not txt or PUNCT_ONLY_RE.match(txt):
         return []
     words = getattr(seg, "words", None) or []
     if not words:
-        return [(float(seg.start), float(seg.end), txt)]
+        return [(float(seg.start), float(seg.end), txt, [])]
+
+    def pack_words(wlist: list) -> list[dict]:
+        out: list[dict] = []
+        for x in wlist:
+            wt = (getattr(x, "word", "") or "").strip()
+            if not wt:
+                continue
+            out.append({"start": round(float(x.start), 3), "end": round(float(x.end), 3), "word": wt})
+        return out
 
     start = float(words[0].start)
     end = float(words[-1].end)
@@ -204,9 +302,9 @@ def split_whisper_segment(seg) -> list[tuple[float, float, str]]:
     is_cjk = len(CJK_RE.findall(txt)) >= max(2, len(txt) // 3)
     too_long = (end - start > 5.2) or (is_cjk and len(txt) > 26) or (not is_cjk and len(txt.split()) > 18)
     if not too_long or len(words) < 3:
-        return [(start, end, txt)]
+        return [(start, end, txt, pack_words(words))]
 
-    chunks: list[tuple[float, float, str]] = []
+    chunks: list[tuple[float, float, str, list[dict]]] = []
     cur_words: list = []
     for idx, w in enumerate(words):
         cur_words.append(w)
@@ -226,9 +324,9 @@ def split_whisper_segment(seg) -> list[tuple[float, float, str]]:
             or cur_dur >= 4.8
         )
         if should_cut and cur_text and not PUNCT_ONLY_RE.match(cur_text):
-            chunks.append((float(cur_words[0].start), float(cur_words[-1].end), cur_text))
+            chunks.append((float(cur_words[0].start), float(cur_words[-1].end), cur_text, pack_words(cur_words)))
             cur_words = []
-    return chunks or [(start, end, txt)]
+    return chunks or [(start, end, txt, pack_words(words))]
 
 
 def ensure_macos_ocr() -> Path | None:
@@ -466,10 +564,21 @@ def main() -> None:
     ap.add_argument("--title", default="")
     ap.add_argument("--separate", action="store_true")
     ap.add_argument("--no-ocr", action="store_true")
+    ap.add_argument("--beats-only", action="store_true")
     a = ap.parse_args()
 
     video, out = Path(a.video), Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+
+    if a.beats_only:
+        bgm_wav = out / "bgm_only.wav"
+        beat_src = bgm_wav if bgm_wav.exists() else video
+        beat_audio = decode_audio(a.ffmpeg, beat_src)
+        music_analysis = analyze_music_beats(beat_audio, SR)
+        (out / "music_beats.json").write_text(json.dumps(music_analysis, indent=2), encoding="utf-8")
+        print(json.dumps({"ok": True, "bpm": music_analysis["bpm"], "beats": len(music_analysis["beats"])}))
+        return
+
     w, h = probe_video_dims(a.ffmpeg, video)
 
     # Step 1: Demucs vocal/BGM split FIRST so Whisper & F0 run on clean vocals!
@@ -516,11 +625,11 @@ def main() -> None:
             initial_prompt=init_prompt,
         )
 
-        raw: list[tuple[float, float, str]] = []
+        raw: list[tuple[float, float, str, list[dict]]] = []
         last_txt = ""
         repeat_count = 0
         for s in seg_iter:
-            for st, en, txt in split_whisper_segment(s):
+            for st, en, txt, seg_words in split_whisper_segment(s):
                 if txt == last_txt and len(txt) <= 8:
                     repeat_count += 1
                     if repeat_count >= 2:
@@ -528,21 +637,21 @@ def main() -> None:
                 else:
                     last_txt = txt
                     repeat_count = 0
-                raw.append((st, en, txt))
+                raw.append((st, en, txt, seg_words))
             progress(34 + min(36, int(36 * s.end / max(duration, 1))), "Đang nhận diện lời thoại…")
 
         # Step 2: Native macOS Vision OCR on burned-in subtitles (0 tokens!)
         ocr_info: dict = {"available": False, "reason": "Đã tắt OCR"}
         if not a.no_ocr:
             progress(74, "Đang đọc phụ đề gốc trên video (Apple Vision OCR — 0 token)…")
-            ocr_info = run_burned_sub_ocr(video, raw, duration, info.language)
+            ocr_info = run_burned_sub_ocr(video, [(s, e, t) for s, e, t, _ in raw], duration, info.language)
 
         # Merge ASR + OCR + Rescued Gap Segments
         merged: list[dict] = []
         seg_ocr_map = ocr_info.get("segOcr") or {}
         is_cjk_lang = (info.language or "").lower() in ("zh", "ja", "ko")
 
-        for idx, (s, e, asr_txt) in enumerate(raw):
+        for idx, (s, e, asr_txt, seg_words) in enumerate(raw):
             entry: dict = {
                 "start": round(s, 2),
                 "end": round(e, 2),
@@ -550,6 +659,8 @@ def main() -> None:
                 "asrText": asr_txt,
                 "source": "asr",
             }
+            if seg_words:
+                entry["words"] = seg_words
             if idx in seg_ocr_map:
                 ocr_txt_raw, ocr_conf = seg_ocr_map[idx]
                 ocr_txt = re.sub(r"[、,，。）)\]]+$", "", ocr_txt_raw).strip() or ocr_txt_raw
@@ -630,7 +741,18 @@ def main() -> None:
             if m.get("ocrText"):
                 seg_obj["ocrText"] = m["ocrText"]
                 seg_obj["ocrMatch"] = m.get("ocrMatch")
+            if m.get("words"):
+                seg_obj["words"] = m["words"]
             segments.append(seg_obj)
+
+        # Step 3: Analyze music beats & RMS energy envelope (0 tokens, pure numpy)
+        progress(94, "Đang phân tích nhịp nhạc (beat & cao trào)…")
+        bgm_wav = out / "bgm_only.wav"
+        beat_audio = decode_audio(a.ffmpeg, bgm_wav) if bgm_wav.exists() else (
+            decode_audio(a.ffmpeg, video) if vocals_path and vocals_path.exists() else audio
+        )
+        music_analysis = analyze_music_beats(beat_audio, SR)
+        (out / "music_beats.json").write_text(json.dumps(music_analysis, indent=2), encoding="utf-8")
 
         default_band = ocr_info.get("detectedBand") or ({"yPct": 0.70, "hPct": 0.12} if h > w else {"yPct": 0.84, "hPct": 0.13})
 
@@ -655,6 +777,7 @@ def main() -> None:
                 "detectedBand": ocr_info.get("detectedBand"),
                 "reason": ocr_info.get("reason"),
             },
+            "musicAnalysis": music_analysis,
             "segments": segments,
             "separation": separation,
         }

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { extname, join, resolve } from 'node:path';
+import { resolveRenderOutputFile } from '../../core/media/video_versions.js';
 
 const require = createRequire(import.meta.url);
 const ffmpegPath = require('ffmpeg-static') as string;
@@ -251,11 +252,14 @@ function main() {
   const bgmFlag = getFlag('--bgm');
   const sfxFlag = (getFlag('--sfx') ?? 'auto').toLowerCase();
   const bgmLufs = Number(getFlag('--bgm-lufs') ?? '-30');
+  const newVersion = hasFlag('--new-version');
+  const outFileFlag = getFlag('--out-file');
 
   const rawVideo = resolve(dir, 'video_raw.mp4');
   const voiceMp3 = resolve(dir, 'voiceover.mp3');
   const timelinePath = resolve(dir, 'timeline.json');
-  const finalMp4 = resolve(dir, 'final.mp4');
+  const resolvedOut = resolveRenderOutputFile(dir, { newVersion, outFile: outFileFlag });
+  const finalMp4 = resolvedOut.fullPath;
   const audioMasteredMp3 = resolve(dir, 'audio_mastered.mp3');
   const qaGrid = resolve(dir, 'qa_grid.jpg');
   const tempMixWav = resolve(dir, `_master_mix_${Date.now()}.wav`);
@@ -366,6 +370,7 @@ function main() {
         ok: true,
         mode: 'video+audio',
         finalMp4,
+        outputFile: resolvedOut.filename,
         qaGrid,
         voicePreppedLufs: mixInfo.voicePreppedLufs,
         bgmUsed: mixInfo.bgmUsed,

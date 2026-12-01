@@ -542,3 +542,168 @@ export function extractJsCodeFromText(raw: string): string {
   if (raw.includes('export function createWorld')) return raw.trim();
   throw new Error('Không tìm thấy code block `export function createWorld` trong phản hồi Gemini Web.');
 }
+
+/**
+ * Generates or remasters an image via the logged-in Gemini Web session (Nano Banana 2, $0 / 0 AGY tokens).
+ * Uploads an optional reference image, submits the prompt, waits for the new generated <img> in model-response,
+ * and saves it directly to `outputPath`.
+ */
+export async function generateImageViaGeminiWeb(opts: {
+  prompt: string;
+  referenceImagePath?: string;
+  outputPath: string;
+  timeoutMs?: number;
+  bringToFront?: boolean;
+  onProgress?: (pct: number, msg: string) => void;
+}): Promise<{ outputPath: string; durationMs: number }> {
+  return withQueue(async () => {
+    const startedAt = Date.now();
+    const timeoutMs = opts.timeoutMs ?? 150_000;
+    opts.onProgress?.(8, 'Đang kết nối phiên Chrome Gemini Web (Nano Banana 2 · $0)…');
+
+    const page = await ensureGeminiPage(Boolean(opts.bringToFront));
+    await page.goto(GEMINI_WEB_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    await page.waitForTimeout(1500);
+
+    const auth = await detectAuthOrCaptcha(page);
+    if (auth === 'captcha') {
+      await page.bringToFront().catch(() => {});
+      throw new Error('Gemini Web đang yêu cầu xác minh (CAPTCHA). Hãy hoàn thành trên cửa sổ Chrome rồi thử lại.');
+    }
+    if (auth === 'login') {
+      writeMeta({ loggedIn: false, lastVerifiedAt: new Date().toISOString() });
+      await page.bringToFront().catch(() => {});
+      throw new Error('Chưa đăng nhập Gemini Web. Hãy mở Cài đặt → Kết nối Gemini Web rồi thử lại.');
+    }
+    writeMeta({ loggedIn: true, lastVerifiedAt: new Date().toISOString() });
+
+    const beforeTurns = await page.locator('model-response').count();
+
+    if (opts.referenceImagePath && existsSync(opts.referenceImagePath)) {
+      opts.onProgress?.(20, 'Đang tải khung hình gốc làm ảnh tham chiếu…');
+      await attachFilesToGemini(page, [opts.referenceImagePath]);
+    }
+
+    const input = await findFirstVisible(page, PROMPT_INPUT_SELECTORS, 10_000);
+    if (!input) {
+      throw new Error('Không tìm thấy ô nhập prompt trên Gemini Web.');
+    }
+    opts.onProgress?.(32, 'Đang gửi lệnh Remaster tới Nano Banana 2 trên Gemini Web…');
+    await input.click();
+    await page.evaluate(
+      ({ text, selectors }) => {
+        let el: HTMLElement | null = null;
+        for (const sel of selectors) {
+          const found = document.querySelector(sel) as HTMLElement | null;
+          if (found) {
+            el = found;
+            break;
+          }
+        }
+        if (!el) return;
+        el.focus();
+        if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+          el.value = text;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          return;
+        }
+        el.replaceChildren();
+        document.execCommand('insertText', false, text);
+      },
+      { text: opts.prompt, selectors: PROMPT_INPUT_SELECTORS },
+    );
+    await page.waitForTimeout(450);
+
+    const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS, 3000);
+    if (sendBtn) {
+      await sendBtn.click();
+    } else {
+      await page.keyboard.press('Enter');
+    }
+
+    opts.onProgress?.(45, 'Nano Banana 2 đang dựng ảnh trên Gemini Web…');
+
+    let extractedBase64: string | null = null;
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(1600);
+      const elapsed = Date.now() - startedAt;
+      const pct = Math.min(90, 45 + Math.round((elapsed / Math.max(25_000, timeoutMs * 0.6)) * 45));
+      opts.onProgress?.(pct, `Nano Banana 2 đang tạo ảnh… (${Math.round(elapsed / 1000)}s)`);
+
+      const imgData = await page.evaluate(async (prevCount) => {
+        const turns = Array.from(document.querySelectorAll('model-response'));
+        if (turns.length <= prevCount) return null;
+        const last = turns[turns.length - 1];
+        const imgs = Array.from(last.querySelectorAll('img')) as HTMLImageElement[];
+        // Filter for real generated images (skip small UI icons / avatars)
+        const big = imgs.filter(
+          (im) =>
+            im.complete &&
+            im.naturalWidth >= 420 &&
+            im.naturalHeight >= 300 &&
+            !/googleusercontent\.com\/a\//i.test(im.src),
+        );
+        if (!big.length) return null;
+        // Pick largest image
+        big.sort((a, b) => b.naturalWidth * b.naturalHeight - a.naturalWidth * a.naturalHeight);
+        const target = big[0];
+        try {
+          const resp = await fetch(target.src, { credentials: 'include' });
+          if (resp.ok) {
+            const blob = await resp.blob();
+            const dataUrl: string = await new Promise((resolve, reject) => {
+              const r = new FileReader();
+              r.onload = () => resolve(String(r.result || ''));
+              r.onerror = () => reject(new Error('FileReader failed'));
+              r.readAsDataURL(blob);
+            });
+            if (dataUrl.startsWith('data:image/')) return dataUrl;
+          }
+        } catch {
+          // fallback to canvas drawImage
+        }
+        try {
+          const c = document.createElement('canvas');
+          c.width = target.naturalWidth;
+          c.height = target.naturalHeight;
+          const ctx = c.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(target, 0, 0);
+            return c.toDataURL('image/jpeg', 0.94);
+          }
+        } catch {
+          // ignore tainted canvas
+        }
+        return null;
+      }, beforeTurns);
+
+      if (imgData && imgData.startsWith('data:image/')) {
+        extractedBase64 = imgData;
+        break;
+      }
+
+      // If generation stopped with text-only response (refusal / quota), exit early
+      const generating = await isStillGenerating(page);
+      const snap = await readResponseSnapshot(page);
+      if (!generating && snap.count > beforeTurns && snap.hasActions && snap.lastText.length > 20) {
+        await page.waitForTimeout(1200);
+        break;
+      }
+    }
+
+    if (!extractedBase64) {
+      throw new Error(
+        'Gemini Web không trả về ảnh (có thể đã hết lượt tạo ảnh hôm nay hoặc cần chọn công cụ Tạo hình ảnh trên giao diện Gemini Web).',
+      );
+    }
+
+    const commaIdx = extractedBase64.indexOf(',');
+    const rawBuf = Buffer.from(extractedBase64.slice(commaIdx + 1), 'base64');
+    mkdirSync(resolve(opts.outputPath, '..'), { recursive: true });
+    writeFileSync(opts.outputPath, rawBuf);
+    opts.onProgress?.(100, 'Đã nhận ảnh Nano Banana 2 từ Gemini Web!');
+    return { outputPath: opts.outputPath, durationMs: Date.now() - startedAt };
+  });
+}

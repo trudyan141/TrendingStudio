@@ -20,7 +20,10 @@ import {
   uploadWithProgress,
   withButtonLoading,
 } from '/progress.js';
+import { mountDubPanel } from '/dub.js';
+import { mountEpisodeEditor } from '/episode_editor.js';
 import { getRecapStyleLabel, mountRecapPanel } from '/recap.js';
+import { openThumbnailStudio } from '/thumbnail.js';
 import { attachVoicePlayButton, wrapVoiceSelectWithPlay } from '/voice_preview.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -82,7 +85,11 @@ function announce(msg) {
   else $('#sr-live').textContent = msg;
 }
 
-function toast(msg, kind = 'ok') {
+function openAiConnectionSettings() {
+  window.dispatchEvent(new CustomEvent('studio:open-settings'));
+}
+
+function toast(msg, kind = 'ok', opts = {}) {
   const region = $('#toast-region');
   const el = document.createElement('div');
   el.className = 'toast';
@@ -91,13 +98,25 @@ function toast(msg, kind = 'ok') {
   el.id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const p = document.createElement('p');
   p.textContent = msg;
+  el.append(p);
+  if (opts?.actionLabel && typeof opts.onAction === 'function') {
+    const act = document.createElement('button');
+    act.type = 'button';
+    act.className = 'toast-action';
+    act.textContent = opts.actionLabel;
+    act.addEventListener('click', () => {
+      try { el.hidePopover(); } catch { el.remove(); }
+      opts.onAction();
+    });
+    el.append(act);
+  }
   const close = document.createElement('button');
   close.type = 'button';
   close.setAttribute('aria-label', 'Đóng thông báo');
   close.textContent = 'Đóng';
   close.setAttribute('popovertarget', el.id);
   close.setAttribute('popovertargetaction', 'hide');
-  el.append(p, close);
+  el.append(close);
   region.append(el);
   const reflow = () => [...region.children].filter((c) => c.matches(':popover-open')).forEach((c, i) => c.style.setProperty('--i', String(i)));
   el.addEventListener('toggle', (e) => {
@@ -111,6 +130,7 @@ function toast(msg, kind = 'ok') {
 
 /* ---------- Persistent UI State (localStorage + Backend file for Web & Tauri App) ---------- */
 const UI_STATE_STORAGE_KEY = 'trendingstudio_ui_state_v1';
+const isMonitorPopout = location.pathname === '/monitor' || location.pathname === '/monitor.html';
 let isRestoringUiState = false;
 let saveUiStateTimer = null;
 
@@ -144,7 +164,7 @@ function collectUiStateSnapshot() {
 }
 
 function scheduleSaveUiState(immediateLocal = true) {
-  if (isRestoringUiState) return;
+  if (isRestoringUiState || isMonitorPopout) return;
   const snap = collectUiStateSnapshot();
   if (immediateLocal) {
     try { localStorage.setItem(UI_STATE_STORAGE_KEY, JSON.stringify(snap)); } catch { /* ignore */ }
@@ -253,7 +273,7 @@ function applySavedUiState(saved) {
     }
     updateFormDurationEstimate();
     updatePrompt();
-    if (saved.activeTabId) {
+    if (!isMonitorPopout && saved.activeTabId) {
       const targetTab = $(`#${saved.activeTabId}`);
       if (targetTab) selectTab(targetTab);
     }
@@ -263,6 +283,7 @@ function applySavedUiState(saved) {
 }
 
 window.addEventListener('beforeunload', () => {
+  if (isMonitorPopout) return;
   try { localStorage.setItem(UI_STATE_STORAGE_KEY, JSON.stringify(collectUiStateSnapshot())); } catch { /* ignore */ }
 });
 
@@ -272,6 +293,7 @@ const panels = tabs.map((tEl) => document.querySelector(`[role="tabpanel"][aria-
 
 function selectTab(tab, focus = false) {
   if (!tab) return;
+  if (isMonitorPopout && tab.id !== 'tab-monitor') return;
   tabs.forEach((tEl, i) => {
     const on = tEl === tab;
     tEl.ariaSelected = String(on);
@@ -280,7 +302,10 @@ function selectTab(tab, focus = false) {
     else { panels[i].hidden = 'until-found'; panels[i].removeAttribute('tabindex'); }
   });
   if (focus) tab.focus();
-  if (tab.id === 'tab-manage') renderEpisodes();
+  if (tab.id === 'tab-manage') {
+    renderEpisodes();
+    loadOverview().then(() => renderEpisodes()).catch(() => {});
+  }
   if (tab.id === 'tab-create' && state.engine === 'hyperframes-remotion') refreshFrame();
   scheduleSaveUiState();
 }
@@ -435,7 +460,7 @@ function renderAiPreview() {
   if (state.engine !== 'ai-video') return;
   const sampleEp = state.overview.episodes.find((e) => e.engine === 'ai-video' && e.hasFinalMp4);
   if (sampleEp) {
-    monitorVideo.src = `/media/output/${sampleEp.id}/final.mp4?t=${sampleEp.mtimeMs}`;
+    monitorVideo.src = `/media/output/${sampleEp.id}/${encodeURIComponent(sampleEp.latestVideoFile || 'final.mp4')}?t=${sampleEp.mtimeMs}`;
     showMonitor('video', `${isUiEn ? 'AI Cinema Sample' : 'Mẫu Video AI'}: ${sampleEp.title}`);
     return;
   }
@@ -543,7 +568,7 @@ function setEngine(engine) {
   } else if (engine === 'threejs-2d3d') {
     const firstSample = state.overview?.episodes?.find((e) => e.engine === 'threejs-2d3d' && e.hasFinalMp4);
     if (firstSample) {
-      monitorVideo.src = `/media/output/${firstSample.id}/final.mp4?t=${firstSample.mtimeMs}`;
+      monitorVideo.src = `/media/output/${firstSample.id}/${encodeURIComponent(firstSample.latestVideoFile || 'final.mp4')}?t=${firstSample.mtimeMs}`;
       showMonitor('video', firstSample.title);
     } else {
       showMonitor('video', isUiLangEn() ? 'Pick a sample episode to preview' : 'Chọn một tập mẫu để xem lại');
@@ -663,7 +688,7 @@ function renderPickers() {
     b.lastChild.textContent = `${e.id} · ${String(e.language || 'vi').toUpperCase()} · ${e.shots} ${t('shotsUnit')}${e.totalDurationSec ? ` · ${e.totalDurationSec.toFixed(0)} ${t('secUnit')}` : ''}`;
     b.addEventListener('click', () => {
       list.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-      monitorVideo.src = `/media/output/${e.id}/final.mp4`;
+      monitorVideo.src = `/media/output/${e.id}/${encodeURIComponent(e.latestVideoFile || 'final.mp4')}`;
       showMonitor('video', e.title);
       monitorVideo.play().catch(() => {});
     });
@@ -1766,13 +1791,14 @@ function setupForm() {
   form.addEventListener('invalid', (e) => { announcedFields.add(e.target); syncFieldAria(e.target); }, true);
   $('#f-engine').addEventListener('change', () => { onEngineFieldChange(); suggestId(); updateFormDurationEstimate(); updatePrompt(); });
   $('#f-language').addEventListener('change', () => setLanguage($('#f-language').value));
-  $('#ep-search')?.addEventListener('input', (ev) => { epFilter.q = ev.target.value; renderEpisodes(); });
+  $('#ep-search')?.addEventListener('input', (ev) => { epFilter.q = ev.target.value; scheduleSaveUiState(); renderEpisodes(); });
   $('#ep-filter-engine')?.addEventListener('change', (ev) => {
     epFilter.engine = ev.target.value;
     if (epFilter.engine === 'localized-dub' && (epFilter.ypp === 'ypp_safe' || epFilter.ypp === 'ai_label')) {
       epFilter.ypp = 'all';
       if ($('#ep-filter-ypp')) $('#ep-filter-ypp').value = 'all';
     }
+    scheduleSaveUiState();
     renderEpisodes();
   });
   $('#ep-filter-kind')?.addEventListener('change', (ev) => {
@@ -1781,11 +1807,12 @@ function setupForm() {
       epFilter.ypp = 'all';
       if ($('#ep-filter-ypp')) $('#ep-filter-ypp').value = 'all';
     }
+    scheduleSaveUiState();
     renderEpisodes();
   });
-  $('#ep-filter-lang')?.addEventListener('change', (ev) => { epFilter.lang = ev.target.value; renderEpisodes(); });
-  $('#ep-filter-ypp')?.addEventListener('change', (ev) => { epFilter.ypp = ev.target.value; renderEpisodes(); });
-  $('#ep-filter-status')?.addEventListener('change', (ev) => { epFilter.status = ev.target.value; renderEpisodes(); });
+  $('#ep-filter-lang')?.addEventListener('change', (ev) => { epFilter.lang = ev.target.value; scheduleSaveUiState(); renderEpisodes(); });
+  $('#ep-filter-ypp')?.addEventListener('change', (ev) => { epFilter.ypp = ev.target.value; scheduleSaveUiState(); renderEpisodes(); });
+  $('#ep-filter-status')?.addEventListener('change', (ev) => { epFilter.status = ev.target.value; scheduleSaveUiState(); renderEpisodes(); });
   $('#ep-filter-reset')?.addEventListener('click', () => {
     epFilter.q = '';
     epFilter.engine = 'all';
@@ -1799,6 +1826,7 @@ function setupForm() {
     if ($('#ep-filter-lang')) $('#ep-filter-lang').value = 'all';
     if ($('#ep-filter-ypp')) $('#ep-filter-ypp').value = 'all';
     if ($('#ep-filter-status')) $('#ep-filter-status').value = 'all';
+    scheduleSaveUiState();
     renderEpisodes();
   });
   window.addEventListener('studio:episodes-changed', () => {
@@ -1930,10 +1958,13 @@ function setupForm() {
             title: isGw ? '⚠ Gemini Web chưa chạy được' : '⚠ Chưa gọi được cầu nối Antigravity',
             detail: `${r.reason ?? 'Đang chạy ngoài IDE.'}${ok ? ' (Đã tự sao chép lệnh vào clipboard)' : ''}`,
             nextStep: isGw
-              ? 'Mở "Cài đặt nguồn" ở Tab 1 → bấm "🔑 Mở Chrome đăng nhập Gemini Web" rồi thử lại.'
+              ? 'Bấm "⚙️ Cài đặt" trên header → bấm "🔑 Mở Chrome đăng nhập Gemini Web" rồi thử lại.'
               : (ok ? 'Mở chat Antigravity và dán (Cmd+V) lệnh vừa sao chép.' : 'Sao chép lệnh trong khung bên dưới.'),
           });
-          toast(`${r.reason ?? 'Chưa gửi được.'}${ok ? ' Lệnh đã được sao chép.' : ''}`, 'error');
+          toast(`${r.reason ?? 'Chưa gửi được.'}${ok ? ' Lệnh đã được sao chép.' : ''}`, 'error', {
+            actionLabel: '⚙️ Mở Cài đặt kết nối',
+            onAction: openAiConnectionSettings,
+          });
         }
       } finally {
         stopPoll?.();
@@ -2561,10 +2592,31 @@ function triggerEpisodeAction(ep, action, label) {
 }
 
 const epFilter = { q: '', engine: 'all', kind: 'all', lang: 'all', ypp: 'all', status: 'all' };
+const selectedVersionByEp = {};
 let openRecapEditorId = null;
+let openDubEditorId = null;
+let openScriptEditorId = null;
+
+function normSearch(str) {
+  return String(str ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+}
+
+function getEngineContractClient(code) {
+  return (state.overview?.engineContracts ?? []).find((c) => c.id === code) || null;
+}
 
 function engineFilterLabel(code) {
   const en = isUiLangEn();
+  const contract = getEngineContractClient(code);
+  if (contract) {
+    const icon = contract.icon || '🎞';
+    const label = en ? (contract.displayNameEn || contract.displayName) : contract.displayName;
+    return `${icon} ${label}`;
+  }
   if (code === 'threejs-2d3d') return en ? '🎨 2D/3D Animation' : '🎨 Hoạt hình 2D/3D';
   if (code === 'hyperframes-remotion') return en ? '📊 Motion / Data / Doc' : '📊 Đồ họa / Số liệu / Tài liệu';
   if (code === 'ai-video') return en ? '🎬 AI Video (Veo / Flow / Kling)' : '🎬 Video AI (Veo / Flow / Kling)';
@@ -2581,6 +2633,9 @@ function populateEpisodeFilterOptions() {
   if (engSel) {
     const prev = epFilter.engine;
     const engines = new Set(['threejs-2d3d', 'hyperframes-remotion', 'ai-video', 'localized-dub', 'movie-recap']);
+    for (const c of state.overview?.engineContracts ?? []) {
+      if (c?.id) engines.add(c.id);
+    }
     for (const f of state.overview?.formats ?? []) {
       if (f.baseEngine && f.baseEngine !== 'custom') engines.add(f.baseEngine);
       else if (f.id && !f.builtIn) engines.add(f.id);
@@ -2652,12 +2707,113 @@ function episodeMatchesFilter(e) {
     const hasWarn = (e.dubWarnings?.length ?? 0) > 0 || (e.qaIssueCount != null && e.qaIssueCount > 0);
     if (!hasWarn) return false;
   }
-  const q = epFilter.q.trim().toLowerCase();
+  const q = normSearch(epFilter.q.trim());
   if (q) {
-    const hay = `${e.id} ${e.title} ${e.language} ${e.sourceLang ?? ''} ${e.engine} ${getEngineLabel(e.engine)} ${engineFilterLabel(e.engine)}`.toLowerCase();
+    const verNames = Array.isArray(e.versions) ? e.versions.map((v) => v.filename).join(' ') : '';
+    const hay = normSearch(
+      `${e.id} ${e.title} ${e.sourceTitle ?? ''} ${e.translatedTitle ?? ''} ${e.sourceUrl ?? ''} ${e.language} ${e.sourceLang ?? ''} ${e.engine} ${getEngineLabel(e.engine)} ${engineFilterLabel(e.engine)} ${verNames}`,
+    );
     if (!q.split(/\s+/).every((tok) => hay.includes(tok))) return false;
   }
   return true;
+}
+
+function focusEpisode(epId, { openEditor = false } = {}) {
+  const ep = state.overview?.episodes?.find((x) => x.id === epId) || null;
+  let clearedFilter = false;
+  if (ep && !episodeMatchesFilter(ep)) {
+    if (epFilter.engine !== 'all' && ep.engine !== epFilter.engine) {
+      epFilter.engine = 'all';
+      if ($('#ep-filter-engine')) $('#ep-filter-engine').value = 'all';
+      clearedFilter = true;
+    }
+    if (epFilter.kind !== 'all' && ep.productionKind !== epFilter.kind) {
+      epFilter.kind = 'all';
+      if ($('#ep-filter-kind')) $('#ep-filter-kind').value = 'all';
+      clearedFilter = true;
+    }
+    if (epFilter.lang !== 'all' && String(ep.language || 'vi').toLowerCase() !== epFilter.lang) {
+      epFilter.lang = 'all';
+      if ($('#ep-filter-lang')) $('#ep-filter-lang').value = 'all';
+      clearedFilter = true;
+    }
+    if (epFilter.ypp !== 'all') {
+      epFilter.ypp = 'all';
+      if ($('#ep-filter-ypp')) $('#ep-filter-ypp').value = 'all';
+      clearedFilter = true;
+    }
+    if (epFilter.status !== 'all') {
+      epFilter.status = 'all';
+      if ($('#ep-filter-status')) $('#ep-filter-status').value = 'all';
+      clearedFilter = true;
+    }
+    if (epFilter.q.trim() && !episodeMatchesFilter(ep)) {
+      epFilter.q = '';
+      if ($('#ep-search')) $('#ep-search').value = '';
+      clearedFilter = true;
+    }
+    if (clearedFilter) {
+      toast(
+        isUiLangEn()
+          ? `Filter auto-switched to "All" so "${epId}" stays visible in the list.`
+          : `Đã tự chuyển bộ lọc về "Tất cả" để hiển thị tập "${epId}" trong danh sách.`,
+      );
+    }
+  }
+  state.selectedEpisode = epId;
+  if (openEditor && ep) {
+    if (ep.productionKind === 'movie_recap') openRecapEditorId = epId;
+    else if (ep.productionKind === 'localized_dub') openDubEditorId = epId;
+    else openScriptEditorId = epId;
+  }
+  scheduleSaveUiState();
+  renderEpisodes();
+  requestAnimationFrame(() => {
+    $('#episode-list button[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function makeParentJumpBtn(parentId, en0) {
+  if (!parentId) return null;
+  const parentEp = state.overview?.episodes?.find((x) => x.id === parentId);
+  if (!parentEp) return null;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn btn-sm';
+  btn.textContent = en0
+    ? `⬅️ Open Original (${parentEp.id})`
+    : `⬅️ Xem lại bản cũ (${parentEp.id})`;
+  btn.title = en0
+    ? `Switch back to original episode ${parentEp.id}${parentEp.hasFinalMp4 ? ' (has rendered video)' : ''}`
+    : `Mở lại tập cũ ${parentEp.id}${parentEp.hasFinalMp4 ? ' (vẫn còn nguyên video)' : ''}`;
+  btn.addEventListener('click', () => focusEpisode(parentEp.id, { openEditor: false }));
+  return btn;
+}
+
+function makeChildJumpBtns(epId, en0) {
+  const children = (state.overview?.episodes ?? []).filter((x) => {
+    const pId = x.parentId || x.recapInfo?.parentId || x.dubInfo?.parentId;
+    return pId === epId;
+  });
+  return children.map((child) => {
+    const suffix = child.id.startsWith(`${epId}_`) ? child.id.slice(epId.length + 1) : child.id;
+    const statusTag = child.hasFinalMp4
+      ? (en0 ? 'Rendered' : 'Đã render')
+      : child.shots > 0
+        ? (en0 ? `${child.shots} beats` : `${child.shots} đoạn`)
+        : (en0 ? 'Draft · Step 2' : 'Chưa render · Bước 2');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm';
+    btn.textContent = en0
+      ? `➡️ Open ${suffix} (${statusTag})`
+      : `➡️ Mở bản mới ${suffix} (${statusTag})`;
+    btn.title = en0
+      ? `Jump to forked version ${child.id} and open its editor`
+      : `Chuyển sang tập mới ${child.id} (tách từ tập này) để chỉnh sửa / viết kịch bản / render`;
+    btn.addEventListener('click', () => focusEpisode(child.id, { openEditor: !child.hasFinalMp4 }));
+    return btn;
+  });
 }
 
 function renderEpisodes() {
@@ -2680,6 +2836,22 @@ function renderEpisodes() {
     );
     resetBtn.hidden = !hasActive;
   }
+  if (shown.length === 0 && all.length > 0) {
+    const emptyLi = document.createElement('li');
+    emptyLi.className = 'ep-empty-filter';
+    const msg = document.createElement('p');
+    msg.className = 'hint';
+    msg.textContent = isUiLangEn()
+      ? `No episodes match current filter (${all.length} total).`
+      : `Không có tập nào khớp bộ lọc hiện tại (đang có tổng ${all.length} tập).`;
+    const clr = document.createElement('button');
+    clr.type = 'button';
+    clr.className = 'btn btn-sm';
+    clr.textContent = isUiLangEn() ? '↺ Clear all filters' : '↺ Xoá toàn bộ lọc';
+    clr.addEventListener('click', () => $('#ep-filter-reset')?.click());
+    emptyLi.append(msg, clr);
+    ul.append(emptyLi);
+  }
   shown.forEach((e) => {
     const li = document.createElement('li');
     li.className = 'ep-item';
@@ -2687,7 +2859,10 @@ function renderEpisodes() {
     b.type = 'button';
     b.setAttribute('aria-pressed', String(state.selectedEpisode === e.id));
     const qa = e.qaIssueCount == null ? '' : e.qaIssueCount === 0 ? `<span class="badge ok">${t('qaClean')}</span>` : `<span class="badge bad">${e.qaIssueCount} ${t('qaErrors')}</span>`;
-    const fin = e.hasFinalMp4 ? `<span class="badge ok">${t('hasFinal')}</span>` : `<span class="badge">${t('notRendered')}</span>`;
+    const verCount = Array.isArray(e.versions) ? e.versions.length : 0;
+    const fin = e.hasFinalMp4
+      ? `<span class="badge ok">${verCount > 1 ? (isUiLangEn() ? `${verCount} versions` : `${verCount} bản`) : t('hasFinal')}</span>`
+      : `<span class="badge">${t('notRendered')}</span>`;
     const langTag = `<span class="badge">${e.productionKind === 'localized_dub' ? `${String(e.sourceLang || '?').toUpperCase()}→` : ''}${String(e.language || 'vi').toUpperCase()}</span>`;
     b.innerHTML = `<strong></strong><span class="ep-meta"><span class="badge"></span>${langTag}<span></span>${qa}${fin}${yppBadgeHtml(e)}</span>`;
     b.firstChild.textContent = `${e.id} · ${e.title}`;
@@ -2713,9 +2888,15 @@ function renderStage() {
   const revealBtn = $('#ep-reveal-btn');
   const deleteBtn = $('#ep-delete-btn');
 
+  const mediaEmpty = $('#ep-media-empty');
+
   thumbs.replaceChildren();
   stepperList.replaceChildren();
   advBox.replaceChildren();
+  if (mediaEmpty) {
+    mediaEmpty.hidden = true;
+    mediaEmpty.replaceChildren();
+  }
 
   if (!e) {
     $('#h-stage').textContent = t('hStageDefault');
@@ -2723,8 +2904,10 @@ function renderStage() {
     $('#ai-workbench').hidden = true;
     if ($('#ep-dub-banner')) $('#ep-dub-banner').hidden = true;
     if ($('#ep-recap-banner')) $('#ep-recap-banner').hidden = true;
+    if ($('#ep-script-banner')) $('#ep-script-banner').hidden = true;
     if ($('#blind-qa-panel')) $('#blind-qa-panel').hidden = true;
     if ($('#ep-compliance-banner')) $('#ep-compliance-banner').hidden = true;
+    if ($('#ep-version-bar')) $('#ep-version-bar').hidden = true;
     revealBtn.hidden = true;
     if (deleteBtn) deleteBtn.hidden = true;
     video.hidden = true; audio.hidden = true;
@@ -2748,35 +2931,178 @@ function renderStage() {
     dubBanner.replaceChildren();
     if (isDubEp) {
       const en0 = isUiLangEn();
+      const dInfo = e.dubInfo || {};
+      const dubItemId = dInfo.itemId || e.id.replace(/^dub_/, '');
+      const canQuickRenderDub = (e.shots || 0) > 0 && (dInfo.untranslatedCount ?? 0) === 0;
+
+      const headRow = document.createElement('div');
+      headRow.className = 'dub-stage-head';
+      const titleBox = document.createElement('div');
       const strong = document.createElement('strong');
       strong.textContent = en0
-        ? '⚠️ Translated / re-dubbed video from an external source (content & visuals not transformed)'
-        : '⚠️ Video dịch thuật / lồng tiếng lại từ nguồn ngoài (chưa biến tấu nội dung & hình ảnh)';
+        ? '🌐 Subtitle & Dubbing Pro v3 (No YPP — Reused Content Risk)'
+        : '🌐 Dịch Sub & Lồng tiếng Pro v3 (⚠️ Không khuyến nghị bật YPP)';
       const p = document.createElement('p');
+      p.className = 'hint';
+      p.style.margin = '2px 0 0';
+      const parentNote = dInfo.parentId ? ` · ↳ ${en0 ? 'From' : 'Tách từ'} ${dInfo.parentId}` : '';
       p.textContent = en0
-        ? 'Only for translation tests, traffic or non-monetized farm channels. Enabling YouTube YPP / TikTok monetization is NOT recommended (Reused Content risk).'
-        : 'Chỉ dùng để test dịch thuật, kéo traffic hoặc kênh farm. KHÔNG khuyến nghị bật kiếm tiền YouTube YPP / TikTok để tránh lỗi Reused Content.';
-      dubBanner.append(strong, p);
+        ? `External source (${(e.sourceLang || '?').toUpperCase()} → ${(e.language || 'vi').toUpperCase()})${parentNote}. Use for translation tests or non-monetized channels.`
+        : `Nguồn ngoài (${(e.sourceLang || '?').toUpperCase()} → ${(e.language || 'vi').toUpperCase()})${parentNote} — giữ nguyên bản cũ khi tạo bản mới để thử tối ưu v3 không ảnh hưởng bản đã xuất.`;
+      titleBox.append(strong, p);
+
+      const btnBar = document.createElement('div');
+      btnBar.className = 'stage-head-actions';
+
       if (e.sourceUrl) {
         const a = document.createElement('a');
+        a.className = 'btn btn-sm';
         a.href = e.sourceUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
         a.textContent = en0 ? 'Source video ↗' : 'Video gốc ↗';
-        dubBanner.append(a);
-      }
-      const warnings = e.dubWarnings ?? [];
-      warnings.slice(0, 8).forEach((w) => {
-        const li = document.createElement('p');
-        li.className = 'dub-banner-warn';
-        li.textContent = `• ${w}`;
-        dubBanner.append(li);
-      });
-      if (warnings.length > 8) {
-        const more = document.createElement('p');
-        more.className = 'dub-banner-warn';
-        more.textContent = en0 ? `… and ${warnings.length - 8} more lines.` : `… và ${warnings.length - 8} câu khác.`;
-        dubBanner.append(more);
+        btnBar.append(a);
       }
 
+      const editDubBtn = document.createElement('button');
+      editDubBtn.type = 'button';
+      editDubBtn.className = 'btn btn-sm primary';
+
+      const freshDubBtn = document.createElement('button');
+      freshDubBtn.type = 'button';
+      freshDubBtn.className = 'btn btn-sm';
+      freshDubBtn.textContent = en0 ? '🆕 New Version (Re-analyze v3)' : '🆕 Tạo bản mới (Phân tích lại)';
+      freshDubBtn.title = en0
+        ? 'Creates a completely separate _v2 episode with Whisper large-v3-turbo + OCR + Beats; keeps this old episode 100% untouched.'
+        : 'Tạo tập mới (_v2, _v3…) phân tích lại theo chuẩn v3 (large-v3-turbo + OCR + Beats), giữ nguyên 100% bản cũ không ảnh hưởng.';
+      freshDubBtn.addEventListener('click', () => withButtonLoading(freshDubBtn, en0 ? 'Creating…' : 'Đang tạo bản mới…', async () => {
+        const opId = `dubnv_tab3_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const task = startGlobalTask({
+          title: en0 ? `Creating fresh Dub v3 (${e.id})` : `Tạo bản mới & phân tích lại v3 (${e.id})`,
+          detail: en0 ? 'Keeping old episode untouched · 0 tokens' : 'Giữ nguyên bản cũ · Whisper turbo + OCR (0 token)',
+          pct: 3,
+        });
+        let stopPoll = pollServerProgress(opId, (pr) => {
+          task.update?.({ pct: pr.pct, detail: pr.message });
+          if (pr.status !== 'running') { stopPoll?.(); stopPoll = null; }
+        });
+        try {
+          const out = await post('/api/dub/new-version', {
+            itemId: dubItemId,
+            mode: 'fresh_extract',
+            asrModel: 'large-v3-turbo',
+            separate: true,
+            ocr: true,
+            sourceLang: e.sourceLang || 'auto',
+            targetLang: e.language || 'vi',
+            opId,
+          });
+          if (!out.ok) {
+            toast(out.error || 'Không tạo được bản mới.', 'error');
+            return;
+          }
+          toast(
+            en0
+              ? `Created ${out.newDubId} (old ${e.id} kept intact)! Now translate & render in the editor.`
+              : `Đã tạo tập mới ${out.newDubId} (video cũ ${e.id} vẫn giữ nguyên)! Hãy dịch & render ở trình chỉnh sửa.`,
+          );
+          await loadOverview();
+          focusEpisode(out.newDubId, { openEditor: true });
+        } finally {
+          stopPoll?.();
+          task.done();
+        }
+      }));
+
+      const runQuickDubRender = (btnEl, { newVersion = false } = {}) => withButtonLoading(btnEl, en0 ? 'Rendering…' : 'Đang render…', async () => {
+        const opId = `dub_tab3_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const task = startGlobalTask({
+          title: newVersion
+            ? (en0 ? `Rendering new Dub version (${e.id})` : `Render bản mới Dịch & Lồng tiếng (${e.id})`)
+            : (en0 ? `Re-rendering Dub (${e.id})` : `Render đè Dịch & Lồng tiếng (${e.id})`),
+          detail: e.title,
+          pct: 3,
+        });
+        let stopPoll = pollServerProgress(opId, (pr) => {
+          task.update?.({ pct: pr.pct, detail: pr.message });
+          if (pr.status !== 'running') { stopPoll?.(); stopPoll = null; }
+        });
+        try {
+          const activeFile = selectedVersionByEp[e.id] || e.latestVideoFile || undefined;
+          const out = await post('/api/dub/render', {
+            itemId: dubItemId,
+            opId,
+            newVersion,
+            ...(!newVersion && activeFile ? { outFile: activeFile } : {}),
+          });
+          if (!out.ok) {
+            toast(out.error || 'Lỗi khởi chạy render lồng tiếng.', 'error');
+            return;
+          }
+          await new Promise((resolveDone, rejectDone) => {
+            const iv = setInterval(async () => {
+              const p = await fetch(`/api/progress?id=${encodeURIComponent(opId)}`).then((r) => r.json()).catch(() => null);
+              const st = p?.progress?.status;
+              if (st === 'done') { clearInterval(iv); resolveDone(st); }
+              else if (st === 'error') { clearInterval(iv); rejectDone(new Error(p?.progress?.message || 'Render lỗi')); }
+            }, 1200);
+          });
+          if (newVersion) delete selectedVersionByEp[e.id];
+          toast(newVersion ? (en0 ? 'Rendered new Dub version!' : 'Đã render bản mới video lồng tiếng!') : (en0 ? 'Re-rendered Dub!' : 'Đã render lại video lồng tiếng!'));
+          await loadOverview();
+          renderEpisodes();
+        } catch (err) {
+          toast(err?.message || 'Lỗi render lồng tiếng.', 'error');
+        } finally {
+          stopPoll?.();
+          task.done();
+        }
+      });
+
+      const quickRenderDubBtn = document.createElement('button');
+      quickRenderDubBtn.type = 'button';
+      quickRenderDubBtn.className = 'btn btn-sm';
+      quickRenderDubBtn.textContent = en0 ? '🎬 Overwrite Video (0 tokens)' : '🎬 Render đè Video (0 token)';
+      quickRenderDubBtn.hidden = !canQuickRenderDub;
+      quickRenderDubBtn.addEventListener('click', () => runQuickDubRender(quickRenderDubBtn, { newVersion: false }));
+
+      btnBar.append(editDubBtn, freshDubBtn, quickRenderDubBtn);
+      const dubParentBtn = makeParentJumpBtn(dInfo.parentId, en0);
+      if (dubParentBtn) btnBar.append(dubParentBtn);
+      makeChildJumpBtns(e.id, en0).forEach((b) => btnBar.append(b));
+      if (e.hasFinalMp4 && canQuickRenderDub) {
+        const quickNewDubBtn = document.createElement('button');
+        quickNewDubBtn.type = 'button';
+        quickNewDubBtn.className = 'btn btn-sm';
+        quickNewDubBtn.textContent = en0 ? '➕ Render New Version' : '➕ Render bản mới';
+        quickNewDubBtn.addEventListener('click', () => runQuickDubRender(quickNewDubBtn, { newVersion: true }));
+        btnBar.append(quickNewDubBtn);
+      }
+      headRow.append(titleBox, btnBar);
+
+      const pillsRow = document.createElement('div');
+      pillsRow.className = 'recap-stats-bar';
+      const addDubPill = (txt, extraClass = '') => {
+        if (!txt) return;
+        const sp = document.createElement('span');
+        sp.className = `recap-pill${extraClass ? ` ${extraClass}` : ''}`;
+        sp.textContent = txt;
+        pillsRow.append(sp);
+      };
+      addDubPill(`💬 ${e.shots || 0} ${en0 ? 'lines' : 'câu'}${dInfo.untranslatedCount ? ` · ${dInfo.untranslatedCount} ${en0 ? 'untranslated' : 'chưa dịch'}` : ''}`);
+      if (dInfo.isLegacyExtract) {
+        addDubPill(`⚠️ ${en0 ? 'Legacy extract' : 'Bản bóc tách cũ'} (${dInfo.asrModel || 'small'})`, 'pill-warn');
+      } else {
+        addDubPill(`✓ Whisper ${dInfo.asrModel || 'large-v3-turbo'}${dInfo.ocrUsed ? ' + OCR' : ''}`);
+      }
+      if (dInfo.hasBeats) addDubPill('🎵 Beats ✓');
+      const cmLabels = { dialogue: '💬 Hội thoại', cinema: '🎬 Phim', knowledge: '📚 Kiến thức', song: '🎵 Bài hát / MV' };
+      addDubPill(cmLabels[dInfo.contentMode] || '💬 Hội thoại');
+      addDubPill(dInfo.renderEngine === 'html_canvas' ? '✨ HTML5 Canvas Pro' : '⚡ ASS / libass');
+      if (dInfo.fontFamily) addDubPill(`🔤 ${dInfo.fontFamily}`);
+      if (dInfo.lyricEffect && dInfo.lyricEffect !== 'none') addDubPill(`✨ FX: ${dInfo.lyricEffect}`);
+
+      dubBanner.append(headRow, pillsRow);
+
+      const warnings = e.dubWarnings ?? [];
       const warnIds = [...new Set(
         warnings
           .map((w) => {
@@ -2786,152 +3112,258 @@ function renderStage() {
           .filter((n) => Number.isFinite(n)),
       )];
 
-      if (warnIds.length > 0) {
-        const fixBar = document.createElement('div');
-        fixBar.className = 'dub-fix-bar';
+      if (warnings.length > 0) {
+        const warnDet = document.createElement('details');
+        warnDet.className = 'dub-collapsible dub-warn-details';
+        // Smart content-based default: open only when a small number of quick fixes exist (1-5); collapse if noisy (>5)
+        if (warnIds.length > 0 && warnIds.length <= 5) warnDet.open = true;
+        const warnSum = document.createElement('summary');
+        warnSum.textContent = en0
+          ? `⚠️ ${warnings.length} timing/length warning(s) — click for Quick Fix`
+          : `⚠️ Có ${warnings.length} cảnh báo câu quá dài / nhịp thoại — bấm để mở Sửa nhanh`;
+        warnDet.append(warnSum);
 
-        const autoBtn = document.createElement('button');
-        autoBtn.type = 'button';
-        autoBtn.className = 'btn btn-sm primary';
-        autoBtn.textContent = en0
-          ? `✂️ Shorten ${warnIds.length} lines via Gemini Web & Re-render (0 AGY tokens)`
-          : `✂️ Rút gọn ${warnIds.length} câu bằng Gemini Web & Render lại (0 token AGY)`;
+        warnings.slice(0, 8).forEach((w) => {
+          const li = document.createElement('p');
+          li.className = 'dub-banner-warn';
+          li.textContent = `• ${w}`;
+          warnDet.append(li);
+        });
+        if (warnings.length > 8) {
+          const more = document.createElement('p');
+          more.className = 'dub-banner-warn';
+          more.textContent = en0 ? `… and ${warnings.length - 8} more lines.` : `… và ${warnings.length - 8} câu khác.`;
+          warnDet.append(more);
+        }
 
-        const manualBtn = document.createElement('button');
-        manualBtn.type = 'button';
-        manualBtn.className = 'btn btn-sm';
-        manualBtn.textContent = en0
-          ? `✏️ Edit these ${warnIds.length} lines manually (0 tokens)`
-          : `✏️ Sửa tay ${warnIds.length} câu này (0 token)`;
+        if (warnIds.length > 0) {
+          const fixBar = document.createElement('div');
+          fixBar.className = 'dub-fix-bar';
 
-        const editorBox = document.createElement('div');
-        editorBox.className = 'dub-fix-editor';
-        editorBox.hidden = true;
-
-        autoBtn.addEventListener('click', () => withButtonLoading(autoBtn, en0 ? 'Shortening…' : 'Đang rút gọn & render…', async () => {
-          const opId = `dubfix_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-          const task = startGlobalTask({
-            title: en0 ? `Shortening ${warnIds.length} dub lines (${e.id})` : `Rút gọn ${warnIds.length} câu lồng tiếng (${e.id})`,
-            detail: 'Gemini Web → Render lại (0 token AGY)',
-          });
-          let stopPoll = pollServerProgress(opId, (pr) => {
-            task.update?.({ pct: pr.pct, detail: pr.message });
-            if (pr.status !== 'running') { stopPoll?.(); stopPoll = null; }
-          });
-          try {
-            const res = await post(`/api/episodes/${encodeURIComponent(e.id)}/dub-fix`, {
-              mode: 'gemini_web',
-              segmentIds: warnIds,
-              rerender: true,
-              opId,
-            });
-            if (res.ok) {
-              toast(en0 ? `Shortened ${res.updatedCount} lines & re-rendered!` : `Đã rút gọn ${res.updatedCount} câu & render lại thành công!`);
-              await loadOverview();
-              renderEpisodes();
-            } else {
-              toast(res.error || 'Không rút gọn được.', 'error');
-            }
-          } finally {
-            stopPoll?.();
-            task.done();
-          }
-        }));
-
-        manualBtn.addEventListener('click', () => withButtonLoading(manualBtn, '…', async () => {
-          if (!editorBox.hidden && editorBox.childElementCount > 0) {
-            editorBox.hidden = true;
-            return;
-          }
-          const res = await fetch(`/api/episodes/${encodeURIComponent(e.id)}/dub-segments?ids=${warnIds.join(',')}`).then((r) => r.json());
-          if (!res.ok || !Array.isArray(res.segments)) {
-            toast(res.error || 'Không tải được danh sách câu.', 'error');
-            return;
-          }
-          editorBox.replaceChildren();
-          const isTargetEn = String(res.targetLang || 'vi').toLowerCase().startsWith('en');
-          const wps = isTargetEn ? 2.4 : 3.0;
-          const inputs = [];
-          for (const seg of res.segments) {
-            const dur = Math.max(0.35, seg.end - seg.start);
-            const idealMax = dur <= 0.6 ? 2 : Math.max(2, Math.floor(dur * wps));
-            const row = document.createElement('div');
-            row.className = 'dub-fix-row';
-            const head = document.createElement('div');
-            head.className = 'dub-fix-row-head';
-            const meta = document.createElement('span');
-            meta.textContent = `#${seg.id} · ${seg.start.toFixed(1)}–${seg.end.toFixed(1)}s (${dur.toFixed(1)}s · nên ≤ ${idealMax} từ)`;
-            const wc = document.createElement('span');
-            head.append(meta, wc);
-            const src = document.createElement('p');
-            src.className = 'dub-src';
-            src.textContent = seg.text;
-            const ta = document.createElement('textarea');
-            ta.rows = 2;
-            ta.value = seg.translated || '';
-            const updateWc = () => {
-              const words = ta.value.trim().split(/\s+/).filter(Boolean).length;
-              wc.textContent = `${words} từ`;
-              wc.style.color = words > idealMax ? '#fcd34d' : '#4ade80';
-            };
-            ta.addEventListener('input', updateWc);
-            updateWc();
-            inputs.push({ id: seg.id, ta });
-            row.append(head, src, ta);
-            editorBox.append(row);
-          }
-
-          const saveBar = document.createElement('div');
-          saveBar.className = 'dub-fix-bar';
-          const saveRenderBtn = document.createElement('button');
-          saveRenderBtn.type = 'button';
-          saveRenderBtn.className = 'btn btn-sm primary';
-          saveRenderBtn.textContent = en0 ? '💾 Save & Re-render (0 tokens)' : '💾 Lưu & Render lại (0 token)';
-          const closeBtn = document.createElement('button');
-          closeBtn.type = 'button';
-          closeBtn.className = 'btn btn-sm';
-          closeBtn.textContent = en0 ? 'Close' : 'Đóng';
-          closeBtn.addEventListener('click', () => { editorBox.hidden = true; });
-
-          saveRenderBtn.addEventListener('click', () => withButtonLoading(saveRenderBtn, en0 ? 'Rendering…' : 'Đang lưu & render…', async () => {
-            const opId = `dubman_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const runAutoShorten = (btnEl, { newVersion = false } = {}) => withButtonLoading(btnEl, en0 ? 'Shortening…' : 'Đang rút gọn & render…', async () => {
+            const opId = `dubfix_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
             const task = startGlobalTask({
-              title: en0 ? `Re-rendering dub (${e.id})` : `Đang render lại lồng tiếng (${e.id})`,
-              detail: '0 token (local TTS + FFmpeg)',
+              title: en0 ? `Shortening ${warnIds.length} dub lines (${e.id})` : `Rút gọn ${warnIds.length} câu lồng tiếng (${e.id})`,
+              detail: newVersion ? 'Gemini Web → Render bản mới (0 token AGY)' : 'Gemini Web → Render đè (0 token AGY)',
             });
             let stopPoll = pollServerProgress(opId, (pr) => {
               task.update?.({ pct: pr.pct, detail: pr.message });
               if (pr.status !== 'running') { stopPoll?.(); stopPoll = null; }
             });
             try {
-              const edits = inputs.map((x) => ({ id: x.id, translated: x.ta.value.trim() }));
-              const out = await post(`/api/episodes/${encodeURIComponent(e.id)}/dub-fix`, {
-                mode: 'manual',
-                edits,
+              const activeFile = selectedVersionByEp[e.id] || e.latestVideoFile || undefined;
+              const res = await post(`/api/episodes/${encodeURIComponent(e.id)}/dub-fix`, {
+                mode: 'gemini_web',
+                segmentIds: warnIds,
                 rerender: true,
+                newVersion,
+                ...(!newVersion && activeFile ? { outFile: activeFile } : {}),
                 opId,
               });
-              if (out.ok) {
-                toast(en0 ? 'Saved & re-rendered!' : 'Đã lưu & render lại video lồng tiếng!');
+              if (res.ok) {
+                if (newVersion) delete selectedVersionByEp[e.id];
+                toast(newVersion
+                  ? (en0 ? `Shortened ${res.updatedCount} lines & rendered new version!` : `Đã rút gọn ${res.updatedCount} câu & xuất bản mới!`)
+                  : (en0 ? `Shortened ${res.updatedCount} lines & re-rendered!` : `Đã rút gọn ${res.updatedCount} câu & render lại thành công!`));
                 await loadOverview();
                 renderEpisodes();
               } else {
-                toast(out.error || 'Lỗi lưu/render lại.', 'error');
+                toast(res.error || 'Không rút gọn được.', 'error');
               }
             } finally {
               stopPoll?.();
               task.done();
             }
+          });
+
+          const autoBtn = document.createElement('button');
+          autoBtn.type = 'button';
+          autoBtn.className = 'btn btn-sm primary';
+          autoBtn.textContent = en0
+            ? `✂️ Shorten ${warnIds.length} lines & Overwrite (0 AGY tokens)`
+            : `✂️ Rút gọn ${warnIds.length} câu & Render đè (0 token)`;
+          autoBtn.addEventListener('click', () => runAutoShorten(autoBtn, { newVersion: false }));
+
+          const autoNewBtn = document.createElement('button');
+          autoNewBtn.type = 'button';
+          autoNewBtn.className = 'btn btn-sm';
+          autoNewBtn.textContent = en0 ? '➕ Shorten & New Version' : '➕ Rút gọn & Render bản mới';
+          autoNewBtn.addEventListener('click', () => runAutoShorten(autoNewBtn, { newVersion: true }));
+
+          const manualBtn = document.createElement('button');
+          manualBtn.type = 'button';
+          manualBtn.className = 'btn btn-sm';
+          manualBtn.textContent = en0
+            ? `✏️ Quick-edit ${warnIds.length} lines (0 tokens)`
+            : `✏️ Sửa nhanh ${warnIds.length} câu này`;
+
+          const editorBox = document.createElement('div');
+          editorBox.className = 'dub-fix-editor';
+          editorBox.hidden = true;
+
+          manualBtn.addEventListener('click', () => withButtonLoading(manualBtn, '…', async () => {
+            if (!editorBox.hidden && editorBox.childElementCount > 0) {
+              editorBox.hidden = true;
+              return;
+            }
+            const res = await fetch(`/api/episodes/${encodeURIComponent(e.id)}/dub-segments?ids=${warnIds.join(',')}`).then((r) => r.json());
+            if (!res.ok || !Array.isArray(res.segments)) {
+              toast(res.error || 'Không tải được danh sách câu.', 'error');
+              return;
+            }
+            editorBox.replaceChildren();
+            const isTargetEn = String(res.targetLang || 'vi').toLowerCase().startsWith('en');
+            const wps = isTargetEn ? 2.4 : 3.0;
+            const inputs = [];
+            for (const seg of res.segments) {
+              const dur = Math.max(0.35, seg.end - seg.start);
+              const idealMax = dur <= 0.6 ? 2 : Math.max(2, Math.floor(dur * wps));
+              const row = document.createElement('div');
+              row.className = 'dub-fix-row';
+              const head = document.createElement('div');
+              head.className = 'dub-fix-row-head';
+              const meta = document.createElement('span');
+              meta.textContent = `#${seg.id} · ${seg.start.toFixed(1)}–${seg.end.toFixed(1)}s (${dur.toFixed(1)}s · nên ≤ ${idealMax} từ)`;
+              const wc = document.createElement('span');
+              head.append(meta, wc);
+              const src = document.createElement('p');
+              src.className = 'dub-src';
+              src.textContent = seg.text;
+              const ta = document.createElement('textarea');
+              ta.rows = 2;
+              ta.value = seg.translated || '';
+              const updateWc = () => {
+                const words = ta.value.trim().split(/\s+/).filter(Boolean).length;
+                wc.textContent = `${words} từ`;
+                wc.style.color = words > idealMax ? '#fcd34d' : '#4ade80';
+              };
+              ta.addEventListener('input', updateWc);
+              updateWc();
+              inputs.push({ id: seg.id, ta });
+              row.append(head, src, ta);
+              editorBox.append(row);
+            }
+
+            const saveBar = document.createElement('div');
+            saveBar.className = 'dub-fix-bar';
+            const runDubFixRender = (btnEl, { newVersion = false } = {}) => withButtonLoading(btnEl, en0 ? 'Rendering…' : 'Đang lưu & render…', async () => {
+              const opId = `dubman_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+              const task = startGlobalTask({
+                title: newVersion
+                  ? (en0 ? `Rendering new dub version (${e.id})` : `Render bản mới lồng tiếng (${e.id})`)
+                  : (en0 ? `Re-rendering dub (${e.id})` : `Đang render lại lồng tiếng (${e.id})`),
+                detail: '0 token (local TTS + FFmpeg)',
+              });
+              let stopPoll = pollServerProgress(opId, (pr) => {
+                task.update?.({ pct: pr.pct, detail: pr.message });
+                if (pr.status !== 'running') { stopPoll?.(); stopPoll = null; }
+              });
+              try {
+                const edits = inputs.map((x) => ({ id: x.id, translated: x.ta.value.trim() }));
+                const activeFile = selectedVersionByEp[e.id] || e.latestVideoFile || undefined;
+                const out = await post(`/api/episodes/${encodeURIComponent(e.id)}/dub-fix`, {
+                  mode: 'manual',
+                  edits,
+                  rerender: true,
+                  newVersion,
+                  ...(!newVersion && activeFile ? { outFile: activeFile } : {}),
+                  opId,
+                });
+                if (out.ok) {
+                  if (newVersion) delete selectedVersionByEp[e.id];
+                  toast(newVersion ? (en0 ? 'Saved & rendered new version!' : 'Đã lưu & tạo version mới!') : (en0 ? 'Saved & re-rendered!' : 'Đã lưu & render lại video lồng tiếng!'));
+                  await loadOverview();
+                  renderEpisodes();
+                } else {
+                  toast(out.error || 'Lỗi lưu/render lại.', 'error');
+                }
+              } finally {
+                stopPoll?.();
+                task.done();
+              }
+            });
+
+            const saveRenderBtn = document.createElement('button');
+            saveRenderBtn.type = 'button';
+            saveRenderBtn.className = 'btn btn-sm primary';
+            saveRenderBtn.textContent = en0 ? '💾 Save & Overwrite (0 tokens)' : '💾 Lưu & Render đè (0 token)';
+            saveRenderBtn.addEventListener('click', () => runDubFixRender(saveRenderBtn, { newVersion: false }));
+
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'btn btn-sm';
+            closeBtn.textContent = en0 ? 'Close' : 'Đóng';
+            closeBtn.addEventListener('click', () => { editorBox.hidden = true; });
+
+            saveBar.append(saveRenderBtn);
+            if (e.hasFinalMp4) {
+              const saveNewBtn = document.createElement('button');
+              saveNewBtn.type = 'button';
+              saveNewBtn.className = 'btn btn-sm';
+              saveNewBtn.textContent = en0 ? '➕ Save & Render New Version' : '➕ Lưu & Render bản mới';
+              saveNewBtn.addEventListener('click', () => runDubFixRender(saveNewBtn, { newVersion: true }));
+              saveBar.append(saveNewBtn);
+            }
+            saveBar.append(closeBtn);
+            editorBox.append(saveBar);
+            editorBox.hidden = false;
           }));
 
-          saveBar.append(saveRenderBtn, closeBtn);
-          editorBox.append(saveBar);
-          editorBox.hidden = false;
-        }));
-
-        fixBar.append(autoBtn, manualBtn);
-        dubBanner.append(fixBar, editorBox);
+          fixBar.append(autoBtn, ...(e.hasFinalMp4 ? [autoNewBtn] : []), manualBtn);
+          warnDet.append(fixBar, editorBox);
+        }
+        dubBanner.append(warnDet);
       }
+
+      const editorWrap = document.createElement('div');
+      editorWrap.className = 'dub-stage-editor';
+      let isDubEditorOpen = openDubEditorId === e.id || (!e.hasFinalMp4 && openDubEditorId !== `__closed_${e.id}`);
+      let dubMounted = false;
+      const syncDubEditorUi = () => {
+        editorWrap.hidden = !isDubEditorOpen;
+        editDubBtn.textContent = isDubEditorOpen
+          ? (en0 ? '▲ Hide Dub v3 Editor' : '▲ Thu gọn trình chỉnh sửa')
+          : (en0 ? '✏️ Edit Dub & Subs v3' : '✏️ Chỉnh sửa Dịch & Phụ đề v3');
+        if (isDubEditorOpen && !dubMounted) {
+          dubMounted = true;
+          mountDubPanel(
+            editorWrap,
+            { id: dubItemId, url: e.sourceUrl || '', title: e.title },
+            {
+              mode: 'manage',
+              hideHeader: true,
+              toast,
+              getSelectedVersion: () => selectedVersionByEp[e.id] || e.latestVideoFile || null,
+              onSwitchTab: (tabSel) => {
+                const tabBtn = $(tabSel);
+                if (tabBtn) selectTab(tabBtn);
+              },
+              onSaved: async () => {
+                await loadOverview();
+                renderEpisodes();
+              },
+              onRendered: async ({ newVersion } = {}) => {
+                if (newVersion) delete selectedVersionByEp[e.id];
+                await loadOverview();
+                renderEpisodes();
+              },
+              onCreatedVersion: async (newDubId) => {
+                await loadOverview();
+                focusEpisode(newDubId, { openEditor: true });
+              },
+            },
+          );
+        }
+      };
+
+      editDubBtn.addEventListener('click', () => {
+        isDubEditorOpen = !isDubEditorOpen;
+        openDubEditorId = isDubEditorOpen ? e.id : `__closed_${e.id}`;
+        syncDubEditorUi();
+      });
+
+      dubBanner.append(editorWrap);
+      syncDubEditorUi();
     }
   }
   const isRecapEp = e.productionKind === 'movie_recap';
@@ -2954,7 +3386,8 @@ function renderStage() {
       sub.style.margin = '2px 0 0';
       const styleLbl = getRecapStyleLabel(info.style || 'review_critique', en0);
       const srcPlat = info.sourcePlatform ? `${info.sourcePlatform} · ` : '';
-      sub.textContent = `${srcPlat}${styleLbl} · ${info.commentaryRatio ?? 65}% ${en0 ? 'commentary' : 'bình luận'} · ${info.aspect || '16:9'}`;
+      const parentRecapNote = info.parentId ? ` · ↳ ${en0 ? 'From' : 'Tách từ'} ${info.parentId}` : '';
+      sub.textContent = `${srcPlat}${styleLbl} · ${info.commentaryRatio ?? 65}% ${en0 ? 'commentary' : 'bình luận'} · ${info.aspect || '16:9'}${parentRecapNote}`;
       titleBox.append(strong, sub);
 
       const btnBar = document.createElement('div');
@@ -2974,16 +3407,55 @@ function renderStage() {
       editRecapBtn.type = 'button';
       editRecapBtn.className = 'btn btn-sm primary';
 
-      const quickRenderBtn = document.createElement('button');
-      quickRenderBtn.type = 'button';
-      quickRenderBtn.className = 'btn btn-sm';
-      quickRenderBtn.textContent = en0 ? '🎬 Re-render Video (0 tokens)' : '🎬 Render lại Video (0 token)';
-      quickRenderBtn.hidden = !(e.shots > 0);
-      quickRenderBtn.addEventListener('click', () => {
+      const freshRecapBtn = document.createElement('button');
+      freshRecapBtn.type = 'button';
+      freshRecapBtn.className = 'btn btn-sm';
+      freshRecapBtn.textContent = en0 ? '🆕 New Version (Re-analyze v2)' : '🆕 Tạo bản mới (Phân tích lại)';
+      freshRecapBtn.title = en0
+        ? 'Creates a completely separate _v2 episode with fresh Demucs + Whisper turbo + Vision OCR + Digest; keeps this old episode 100% untouched.'
+        : 'Tạo tập mới (_v2, _v3…) phân tích lại theo chuẩn v2 (Demucs + large-v3-turbo + OCR + Digest), giữ nguyên 100% bản cũ không ảnh hưởng.';
+      freshRecapBtn.addEventListener('click', () => withButtonLoading(freshRecapBtn, en0 ? 'Creating…' : 'Đang tạo bản mới…', async () => {
+        const opId = `recapnv_tab3_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const task = startGlobalTask({
+          title: en0 ? `Creating fresh Recap v2 (${e.id})` : `Tạo bản mới & phân tích lại v2 (${e.id})`,
+          detail: en0 ? 'Keeping old episode untouched · 0 tokens' : 'Giữ nguyên bản cũ · Demucs + Whisper turbo + OCR (0 token)',
+          pct: 3,
+        });
+        let stopPoll = pollServerProgress(opId, (pr) => {
+          task.update?.({ pct: pr.pct, detail: pr.message });
+          if (pr.status !== 'running') { stopPoll?.(); stopPoll = null; }
+        });
+        try {
+          const out = await post('/api/recap/new-version', {
+            itemId: recapItemId,
+            mode: 'fresh_extract',
+            targetLang: e.language === 'en' ? 'en' : 'vi',
+            opId,
+          });
+          if (!out.ok) {
+            toast(out.error || 'Không tạo được bản mới.', 'error');
+            return;
+          }
+          toast(
+            en0
+              ? `Created ${out.newRecapId} (v2 extracted · old ${e.id} kept intact)! Run Step 2 (AI Script) → Step 3 (Render) below.`
+              : `Đã tạo tập mới ${out.newRecapId} (đã phân tích lại nguồn v2 · video cũ ${e.id} vẫn giữ nguyên)! Hãy bấm Bước 2 (AI Viết kịch bản) → Bước 3 (Render) ở trên.`,
+          );
+          await loadOverview();
+          focusEpisode(out.newRecapId, { openEditor: true });
+        } finally {
+          stopPoll?.();
+          task.done();
+        }
+      }));
+
+      const runQuickRecapRender = (btnEl, { newVersion = false } = {}) => {
         const opId = `recap_tab3_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        withButtonLoading(quickRenderBtn, en0 ? 'Rendering…' : 'Đang render…', async () => {
+        withButtonLoading(btnEl, en0 ? 'Rendering…' : 'Đang render…', async () => {
           const task = startGlobalTask({
-            title: en0 ? `Rendering Movie Recap (${e.id})` : `Render Review & Tóm tắt (${e.id})`,
+            title: newVersion
+              ? (en0 ? `Rendering new Recap version (${e.id})` : `Render bản mới Review & Tóm tắt (${e.id})`)
+              : (en0 ? `Rendering Movie Recap (${e.id})` : `Render Review & Tóm tắt (${e.id})`),
             detail: e.title,
             pct: 3,
           });
@@ -2992,7 +3464,13 @@ function renderStage() {
             if (pr.status !== 'running') { stopPoll?.(); stopPoll = null; }
           });
           try {
-            const out = await post('/api/recap/render', { itemId: recapItemId, opId });
+            const activeFile = selectedVersionByEp[e.id] || e.latestVideoFile || undefined;
+            const out = await post('/api/recap/render', {
+              itemId: recapItemId,
+              opId,
+              newVersion,
+              ...(!newVersion && activeFile ? { outFile: activeFile } : {}),
+            });
             if (!out.ok) {
               toast(out.error || 'Lỗi khởi chạy render recap.', 'error');
               return;
@@ -3005,7 +3483,8 @@ function renderStage() {
                 else if (st === 'error') { clearInterval(iv); rejectDone(new Error(p?.progress?.message || 'Render lỗi')); }
               }, 1200);
             });
-            toast(en0 ? 'Re-rendered Movie Recap!' : 'Đã render lại video Review & Tóm tắt thành công!');
+            if (newVersion) delete selectedVersionByEp[e.id];
+            toast(newVersion ? (en0 ? 'Rendered new Movie Recap version!' : 'Đã render bản mới video Review thành công!') : (en0 ? 'Re-rendered Movie Recap!' : 'Đã render lại video Review & Tóm tắt thành công!'));
             await loadOverview();
             renderEpisodes();
           } catch (err) {
@@ -3015,32 +3494,59 @@ function renderStage() {
             task.done();
           }
         });
-      });
+      };
 
-      btnBar.append(editRecapBtn, quickRenderBtn);
+      const quickRenderBtn = document.createElement('button');
+      quickRenderBtn.type = 'button';
+      quickRenderBtn.className = 'btn btn-sm';
+      quickRenderBtn.textContent = en0 ? '🎬 Re-render Video (0 tokens)' : '🎬 Render đè Video (0 token)';
+      quickRenderBtn.hidden = !(e.shots > 0);
+      quickRenderBtn.addEventListener('click', () => runQuickRecapRender(quickRenderBtn, { newVersion: false }));
+
+      btnBar.append(editRecapBtn, freshRecapBtn, quickRenderBtn);
+      const recapParentBtn = makeParentJumpBtn(info.parentId, en0);
+      if (recapParentBtn) btnBar.append(recapParentBtn);
+      makeChildJumpBtns(e.id, en0).forEach((b) => btnBar.append(b));
+      if (e.hasFinalMp4 && e.shots > 0) {
+        const quickNewBtn = document.createElement('button');
+        quickNewBtn.type = 'button';
+        quickNewBtn.className = 'btn btn-sm';
+        quickNewBtn.textContent = en0 ? '➕ Render New Version' : '➕ Render bản mới';
+        quickNewBtn.addEventListener('click', () => runQuickRecapRender(quickNewBtn, { newVersion: true }));
+        btnBar.append(quickNewBtn);
+      }
       headRow.append(titleBox, btnBar);
 
       const pillsRow = document.createElement('div');
       pillsRow.className = 'recap-stats-bar';
-      const addPill = (txt) => {
+      const addPill = (txt, extraClass = '') => {
         if (!txt) return;
         const sp = document.createElement('span');
-        sp.className = 'recap-pill';
+        sp.className = `recap-pill${extraClass ? ` ${extraClass}` : ''}`;
         sp.textContent = txt;
         pillsRow.append(sp);
       };
       addPill(`🎬 ${e.shots || 0} ${en0 ? 'beats' : 'đoạn'}`);
+      if (info.isLegacyExtract) {
+        addPill(en0 ? '⚠️ Legacy v1 Extract' : '⚠️ Phân tích v1 cũ', 'pill-warn');
+      } else if (info.asrModel) {
+        addPill(`✓ v2 (${info.asrModel}${info.ocrUsed ? ' + OCR' : ''})`);
+      }
       if (info.sourceDurationSec) addPill(`⏱ ${en0 ? 'Source' : 'Phim gốc'}: ${Math.round(info.sourceDurationSec)}s`);
       addPill(`🎙 ${info.voiceEngine || 'vieneu'} · ${info.voiceId || 'Minh Đức'}`);
       addPill(`🎵 ${info.bgmTrack || (en0 ? 'Auto CC0' : 'Tự chọn CC0')}`);
-      addPill(`💬 ${info.subMode || 'clean_pill'}`);
+      addPill(`💬 ${info.subMode || 'clean_pill'}${info.subFont ? ` · ${info.subFont}` : ''}`);
+      if (info.enableSfx !== false) addPill('🔊 SFX');
+      addPill(info.generationMode === 'fast' ? '⚡ Fast' : '✨ Pro 2-Call');
+      if (info.hasStoryBible) addPill('📖 Story Bible');
+      if (info.hasMultiClips) addPill('🎞️ Multi-Clip');
       if (info.aliasCount > 0) addPill(`🎭 ${info.aliasCount} ${en0 ? 'aliases' : 'nhân vật đổi tên'}`);
       if (info.ratingScore) addPill(`⭐ ${info.ratingScore}`);
       if (info.hookTitle) addPill(`🪝 ${info.hookTitle}`);
 
       const editorWrap = document.createElement('div');
       editorWrap.className = 'recap-stage-editor';
-      let isEditorOpen = openRecapEditorId === e.id || !e.hasFinalMp4;
+      let isEditorOpen = openRecapEditorId === e.id || (!e.hasFinalMp4 && openRecapEditorId !== `__closed_${e.id}`);
       let mounted = false;
       const syncEditorUi = () => {
         editorWrap.hidden = !isEditorOpen;
@@ -3057,13 +3563,19 @@ function renderStage() {
               hideHeader: true,
               toast,
               bgmCatalog: state.overview?.bgmCatalog,
+              getSelectedVersion: () => selectedVersionByEp[e.id] || e.latestVideoFile || null,
               onSaved: async () => {
                 await loadOverview();
                 renderEpisodes();
               },
-              onRendered: async () => {
+              onRendered: async ({ newVersion } = {}) => {
+                if (newVersion) delete selectedVersionByEp[e.id];
                 await loadOverview();
                 renderEpisodes();
+              },
+              onCreatedVersion: async (newRecapId) => {
+                await loadOverview();
+                focusEpisode(newRecapId, { openEditor: true });
               },
             },
           );
@@ -3072,11 +3584,150 @@ function renderStage() {
 
       editRecapBtn.addEventListener('click', () => {
         isEditorOpen = !isEditorOpen;
-        openRecapEditorId = isEditorOpen ? e.id : null;
+        openRecapEditorId = isEditorOpen ? e.id : `__closed_${e.id}`;
         syncEditorUi();
       });
 
       recapBanner.append(headRow, pillsRow, editorWrap);
+      syncEditorUi();
+    }
+  }
+
+  const isScriptEp = !isDubEp && !isRecapEp;
+  const scriptBanner = $('#ep-script-banner');
+  let openUniversalEditor = null;
+  if (scriptBanner) {
+    scriptBanner.hidden = !isScriptEp;
+    scriptBanner.replaceChildren();
+    if (isScriptEp) {
+      const en0 = isUiLangEn();
+      const contract = getEngineContractClient(e.engine);
+      const engIcon = contract?.icon || '🎞';
+      const engName = contract
+        ? (en0 ? (contract.displayNameEn || contract.displayName) : contract.displayName)
+        : getEngineLabel(e.engine);
+      const engVer = contract?.version ? ` v${contract.version}` : '';
+
+      const headRow = document.createElement('div');
+      headRow.className = 'recap-stage-head';
+      const titleBox = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = `${engIcon} ${engName}${engVer}`;
+      const subP = document.createElement('p');
+      subP.className = 'hint';
+      subP.style.margin = '2px 0 0';
+      const parentNote = e.parentId ? `↳ ${en0 ? 'Cloned from' : 'Nhân bản từ'} ${e.parentId} · ` : '';
+      subP.textContent = en0
+        ? `${parentNote}Full Create-to-Edit parity: edit format config, scenes, cast/anchors, AI upgrade, or clone to _v2 without touching this version.`
+        : `${parentNote}Đầy đủ tùy chỉnh như lúc tạo (cấu hình định dạng, từng cảnh, nhân vật/ảnh neo, nâng cấp AI) hoặc nhân bản sang tập _v2 giữ nguyên bản cũ.`;
+      titleBox.append(strong, subP);
+
+      const btnBar = document.createElement('div');
+      btnBar.className = 'stage-head-actions';
+
+      const editScriptBtn = document.createElement('button');
+      editScriptBtn.type = 'button';
+      editScriptBtn.className = 'btn btn-sm primary';
+
+      const cloneEpBtn = document.createElement('button');
+      cloneEpBtn.type = 'button';
+      cloneEpBtn.className = 'btn btn-sm';
+      cloneEpBtn.textContent = en0 ? '🆕 Clone New Version (_v2)' : '🆕 Nhân bản tập mới (_v2)';
+      cloneEpBtn.title = en0
+        ? 'Create an independent _v2 episode so this original episode stays 100% untouched.'
+        : 'Tạo tập độc lập _v2 (giữ nguyên 100% tập cũ để thử tối ưu mới không ảnh hưởng bản đã xuất).';
+      cloneEpBtn.addEventListener('click', () => withButtonLoading(cloneEpBtn, en0 ? 'Cloning…' : 'Đang nhân bản…', async () => {
+        const out = await post(`/api/episodes/${encodeURIComponent(e.id)}/clone`, { copyAnchors: true });
+        if (!out.ok || !out.newId) {
+          toast(out.error || 'Nhân bản thất bại', 'error');
+          return;
+        }
+        toast(
+          en0 ? `Created independent episode "${out.newId}"!` : `Đã tạo tập mới "${out.newId}" (bản gốc giữ nguyên)!`,
+          'ok',
+        );
+        await loadOverview();
+        focusEpisode(out.newId, { openEditor: true });
+      }));
+
+      btnBar.append(editScriptBtn, cloneEpBtn);
+      const scriptParentBtn = makeParentJumpBtn(e.parentId, en0);
+      if (scriptParentBtn) btnBar.append(scriptParentBtn);
+      makeChildJumpBtns(e.id, en0).forEach((b) => btnBar.append(b));
+      headRow.append(titleBox, btnBar);
+
+      const pillsRow = document.createElement('div');
+      pillsRow.className = 'recap-stage-pills';
+      const pillItems = [
+        `🌐 ${String(e.language || 'vi').toUpperCase()}`,
+        `🎬 ${e.shots || 0} ${en0 ? 'scenes' : 'cảnh'}`,
+        e.targetDurationSec ? `⏱ ${e.targetDurationSec}s` : null,
+        e.world ? `🗺 World: ${e.world}` : null,
+        e.theme ? `🎨 Theme: ${e.theme}` : null,
+        e.aiProvider ? `🤖 AI: ${e.aiProvider}` : null,
+        e.parentId ? `🧬 ${en0 ? 'From' : 'Từ'} ${e.parentId}` : null,
+      ].filter(Boolean);
+      pillItems.forEach((txt) => {
+        const span = document.createElement('span');
+        span.className = 'recap-pill';
+        span.textContent = txt;
+        pillsRow.append(span);
+      });
+
+      const editorWrap = document.createElement('div');
+      editorWrap.className = 'script-stage-editor';
+      let isEditorOpen = openScriptEditorId === e.id || (!e.hasFinalMp4 && e.hasScript && openScriptEditorId !== `__closed_${e.id}`);
+      let mounted = false;
+
+      const syncEditorUi = () => {
+        editorWrap.hidden = !isEditorOpen;
+        editScriptBtn.textContent = isEditorOpen
+          ? (en0 ? '▲ Collapse Editor' : '▲ Thu gọn Trình chỉnh sửa')
+          : (en0 ? '✏️ Edit Episode & Script' : '✏️ Chỉnh sửa Tập & Kịch bản');
+        if (isEditorOpen && !mounted) {
+          mounted = true;
+          mountEpisodeEditor(editorWrap, e, {
+            overview: state.overview,
+            isEn: en0,
+            post,
+            toast,
+            withButtonLoading,
+            onSaved: async () => {
+              await loadOverview();
+              renderEpisodes();
+            },
+            onSaveAndValidate: async () => {
+              await loadOverview();
+              renderEpisodes();
+              triggerEpisodeAction(e, 'validate', en0 ? 'Validate' : 'Kiểm tra kịch bản');
+            },
+            onCloned: async (newId) => {
+              await loadOverview();
+              focusEpisode(newId, { openEditor: true });
+            },
+            onClose: () => {
+              isEditorOpen = false;
+              openScriptEditorId = `__closed_${e.id}`;
+              syncEditorUi();
+            },
+          });
+        }
+      };
+
+      openUniversalEditor = () => {
+        isEditorOpen = true;
+        openScriptEditorId = e.id;
+        syncEditorUi();
+        scriptBanner.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+
+      editScriptBtn.addEventListener('click', () => {
+        isEditorOpen = !isEditorOpen;
+        openScriptEditorId = isEditorOpen ? e.id : `__closed_${e.id}`;
+        syncEditorUi();
+      });
+
+      scriptBanner.append(headRow, pillsRow, editorWrap);
       syncEditorUi();
     }
   }
@@ -3114,11 +3765,202 @@ function renderStage() {
 
   const bust = `?t=${e.mtimeMs}`;
   const base = `/media/output/${e.id}`;
-  const vSrc = e.hasFinalMp4 ? `${base}/final.mp4${bust}` : e.hasVideoRaw ? `${base}/video_raw.mp4${bust}` : '';
-  if (vSrc) { if (!video.src.endsWith(vSrc)) video.src = vSrc; video.hidden = false; } else { video.removeAttribute('src'); video.hidden = true; }
+  const versions = Array.isArray(e.versions) ? e.versions : [];
+  if (!selectedVersionByEp[e.id] || !versions.some((v) => v.filename === selectedVersionByEp[e.id])) {
+    selectedVersionByEp[e.id] = e.latestVideoFile || versions[0]?.filename || null;
+  }
+  const activeVideoFile = selectedVersionByEp[e.id];
+  const vSrc = activeVideoFile
+    ? `${base}/${encodeURIComponent(activeVideoFile)}${bust}`
+    : e.hasVideoRaw
+      ? `${base}/video_raw.mp4${bust}`
+      : '';
+  if (vSrc) {
+    if (!video.src.endsWith(vSrc)) video.src = vSrc;
+    video.hidden = false;
+  } else {
+    video.removeAttribute('src');
+    video.hidden = true;
+    if (mediaEmpty) {
+      const enEmpty = isUiLangEn();
+      mediaEmpty.hidden = false;
+      const ttl = document.createElement('strong');
+      const desc = document.createElement('p');
+      if (isRecapEp) {
+        if ((e.shots || 0) === 0) {
+          ttl.textContent = enEmpty
+            ? `🆕 "${e.id}" finished Step 1 (Source Extract) — 0 script beats & no video rendered yet`
+            : `🆕 Tập "${e.id}" mới phân tích xong Bước 1 (0 đoạn kịch bản · chưa render video)`;
+          desc.textContent = enEmpty
+            ? 'Next: Open the Recap Editor above → click "✨ 2. Generate Review Script & Storyboard" → click "🎬 3. Render Video".'
+            : 'Bước tiếp theo: mở trình chỉnh sửa phía trên → bấm "✨ 2. AI Viết kịch bản Review & Bảng Storyboard" → sau đó bấm "🎬 3. Render Video".';
+        } else {
+          ttl.textContent = enEmpty
+            ? `📝 Script ready (${e.shots} beats) — not rendered to MP4 yet`
+            : `📝 Đã có kịch bản (${e.shots} đoạn) — chưa render ra file video MP4`;
+          desc.textContent = enEmpty
+            ? 'Click "🎬 Re-render Video (0 tokens)" above or open the Recap Editor to export MP4.'
+            : 'Bấm "🎬 Render đè Video (0 token)" ở thanh công cụ phía trên hoặc mở trình chỉnh sửa để xuất MP4.';
+        }
+      } else if (isDubEp) {
+        ttl.textContent = enEmpty
+          ? `🌐 Dub project "${e.id}" has no rendered MP4 yet`
+          : `🌐 Tập lồng tiếng "${e.id}" chưa render ra file video MP4`;
+        desc.textContent = enEmpty
+          ? 'Open the Dub v3 Editor above to verify translations and click Render.'
+          : 'Mở trình chỉnh sửa Dịch & Phụ đề v3 phía trên để kiểm tra bản dịch và bấm Render.';
+      } else {
+        ttl.textContent = enEmpty
+          ? `🎞 Episode "${e.id}" has no rendered video yet`
+          : `🎞 Tập "${e.id}" chưa render file video MP4`;
+        desc.textContent = enEmpty
+          ? 'Run the production steps in the Stepper below to generate audio, visuals, and final.mp4.'
+          : 'Hãy chạy lần lượt các bước trong Quy trình thực hiện bên dưới để tạo audio, hình ảnh và xuất final.mp4.';
+      }
+      mediaEmpty.append(ttl, desc);
+
+      const parentId = e.parentId || e.recapInfo?.parentId || e.dubInfo?.parentId;
+      const parentEp = parentId ? state.overview?.episodes?.find((x) => x.id === parentId) : null;
+      if (parentEp) {
+        const parentNote = document.createElement('p');
+        parentNote.className = 'ep-parent-ok';
+        parentNote.textContent = enEmpty
+          ? `✅ Original episode "${parentEp.id}" is still 100% untouched${parentEp.hasFinalMp4 ? ' (rendered video intact)' : ''}.`
+          : `✅ Video bản cũ "${parentEp.id}" vẫn còn nguyên vẹn 100%${parentEp.hasFinalMp4 ? ' (đã có file video hoàn chỉnh)' : ''}.`;
+        mediaEmpty.append(parentNote);
+      }
+
+      const actRow = document.createElement('div');
+      actRow.className = 'ep-media-empty-actions';
+      if (isRecapEp || isDubEp || e.hasScript) {
+        const openEdBtn = document.createElement('button');
+        openEdBtn.type = 'button';
+        openEdBtn.className = 'btn btn-sm primary';
+        openEdBtn.textContent = isRecapEp
+          ? (enEmpty ? '✏️ Open Recap Editor (Steps 2 & 3)' : '✏️ Mở trình chỉnh sửa (Bước 2 & 3)')
+          : isDubEp
+            ? (enEmpty ? '✏️ Open Dub v3 Editor' : '✏️ Mở trình chỉnh sửa Dịch & Lồng tiếng')
+            : (enEmpty ? '✏️ Open Script Editor' : '✏️ Mở trình chỉnh sửa Kịch bản');
+        openEdBtn.addEventListener('click', () => {
+          if (isRecapEp) {
+            openRecapEditorId = e.id;
+            renderStage();
+            $('#ep-recap-banner')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else if (isDubEp) {
+            openDubEditorId = e.id;
+            renderStage();
+            $('#ep-dub-banner')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else {
+            openUniversalEditor?.();
+          }
+        });
+        actRow.append(openEdBtn);
+      }
+      if (parentEp) {
+        const backBtn = makeParentJumpBtn(parentEp.id, enEmpty);
+        if (backBtn) actRow.append(backBtn);
+      }
+      if (actRow.childElementCount > 0) mediaEmpty.append(actRow);
+    }
+  }
   if (e.hasAudioPreview) { audio.src = `${base}/audio_mastered.mp3${bust}`; audio.hidden = false; } else { audio.removeAttribute('src'); audio.hidden = true; }
 
   const isUiEn = isUiLangEn();
+  const verBar = $('#ep-version-bar');
+  if (verBar) {
+    verBar.replaceChildren();
+    if (versions.length > 0) {
+      verBar.hidden = false;
+      const lbl = document.createElement('strong');
+      lbl.className = 'ver-bar-label';
+      lbl.textContent = isUiEn
+        ? `🎞 Video (${versions.length > 1 ? `${versions.length} versions` : activeVideoFile})`
+        : `🎞 Phiên bản (${versions.length > 1 ? `${versions.length} bản` : activeVideoFile})`;
+      const pillsWrap = document.createElement('div');
+      pillsWrap.className = 'video-ver-pills';
+      versions.forEach((v) => {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = `ver-pill${v.filename === activeVideoFile ? ' is-active' : ''}`;
+        pill.textContent = v.filename;
+        pill.title = `${v.filename} · ${(v.sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+        pill.addEventListener('click', () => {
+          selectedVersionByEp[e.id] = v.filename;
+          renderStage();
+        });
+        pillsWrap.append(pill);
+      });
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'btn btn-sm ver-rename-btn';
+      renameBtn.textContent = isUiEn ? '✏️ Rename' : '✏️ Đổi tên';
+      renameBtn.addEventListener('click', async () => {
+        if (!activeVideoFile) return;
+        const curStem = activeVideoFile.replace(/\.mp4$/i, '');
+        const nextName = window.prompt(
+          isUiEn ? `Rename "${activeVideoFile}" (without .mp4):` : `Đổi tên bản "${activeVideoFile}" (không cần gõ .mp4):`,
+          curStem,
+        );
+        if (!nextName || nextName.trim() === curStem) return;
+        const out = await post(`/api/episodes/${encodeURIComponent(e.id)}/versions/rename`, {
+          from: activeVideoFile,
+          to: nextName.trim(),
+        });
+        if (!out.ok) {
+          toast(out.error || 'Đổi tên thất bại', 'error');
+          return;
+        }
+        selectedVersionByEp[e.id] = out.filename;
+        toast(isUiEn ? `Renamed to ${out.filename}` : `Đã đổi tên thành ${out.filename}`);
+        await loadOverview();
+        renderEpisodes();
+      });
+      const openThumbModal = () => {
+        openThumbnailStudio({
+          episodeId: e.id,
+          videoFile: activeVideoFile || 'final.mp4',
+          currentTimeSec: Number.isFinite(video?.currentTime) ? video.currentTime : 0,
+          toast,
+          onSaved: async (savedList) => {
+            e.thumbnails = savedList;
+            await loadOverview();
+            renderStage();
+          },
+        });
+      };
+      const thumbVerBtn = document.createElement('button');
+      thumbVerBtn.type = 'button';
+      thumbVerBtn.className = 'btn btn-sm primary';
+      thumbVerBtn.textContent = isUiEn ? '🎨 Create Thumbnail' : '🎨 Tạo Thumbnail';
+      thumbVerBtn.title = isUiEn
+        ? 'Open Viral Thumbnail Studio (multi-platform presets, AI hooks, cutout, Safe Zone)'
+        : 'Mở Viral Thumbnail Studio (chuẩn đa nền tảng, caption kích thích click, tách nền & Safe Zone)';
+      thumbVerBtn.addEventListener('click', openThumbModal);
+      verBar.append(lbl, pillsWrap, thumbVerBtn, renameBtn);
+    } else {
+      verBar.hidden = true;
+    }
+  }
+  if (versions.length > 0) {
+    const thumbBtn = document.createElement('button');
+    thumbBtn.type = 'button';
+    thumbBtn.className = 'btn primary';
+    thumbBtn.textContent = isUiEn ? '🎨 Create Viral Thumbnail' : '🎨 Tạo Thumbnail Viral';
+    thumbBtn.addEventListener('click', () => {
+      openThumbnailStudio({
+        episodeId: e.id,
+        videoFile: activeVideoFile || 'final.mp4',
+        currentTimeSec: Number.isFinite(video?.currentTime) ? video.currentTime : 0,
+        toast,
+        onSaved: async (savedList) => {
+          e.thumbnails = savedList;
+          await loadOverview();
+          renderStage();
+        },
+      });
+    });
+    thumbs.append(thumbBtn);
+  }
   [['hasStillsQa', 'stills_qa.jpg', isUiEn ? 'Stills QA' : 'Ảnh QA'], ['hasQaGrid', 'qa_grid.jpg', isUiEn ? 'QA Grid' : 'Lưới khung hình'], ['hasCharSheet', 'bang_nhan_vat.png', isUiEn ? 'Character Sheet' : 'Bảng nhân vật']].forEach(([flag, file, label]) => {
     if (!e[flag]) return;
     const b = document.createElement('button');
@@ -3128,6 +3970,20 @@ function renderStage() {
     b.addEventListener('click', () => openImage(`${base}/${file}${bust}`, `${e.id}: ${label}`));
     thumbs.append(b);
   });
+  if (Array.isArray(e.thumbnails) && e.thumbnails.length > 0) {
+    const tStrip = document.createElement('div');
+    tStrip.className = 'ep-saved-thumbs';
+    e.thumbnails.slice(0, 6).forEach((tItem) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'ep-thumb-chip';
+      card.title = `${tItem.filename} (${tItem.width}×${tItem.height}) — bấm xem lớn`;
+      card.innerHTML = `<img src="${tItem.url}" alt="${tItem.filename}"><span>${tItem.platformId}</span>`;
+      card.addEventListener('click', () => openImage(tItem.url, `${e.id} · ${tItem.filename} (${tItem.width}×${tItem.height})`));
+      tStrip.append(card);
+    });
+    thumbs.append(tStrip);
+  }
 
   // Render 5-Step Guided Stepper
   const steps = buildStepperSteps(e);
@@ -3180,18 +4036,31 @@ function renderStage() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `btn btn-sm${step.isNext ? ' primary' : ''}`;
-    btn.textContent = step.btnLabel;
+    btn.textContent = step.action === 'master' && e.hasFinalMp4 && activeVideoFile
+      ? (isUiEn ? `Overwrite (${activeVideoFile})` : `Xuất bản đè (${activeVideoFile})`)
+      : step.btnLabel;
     btn.dataset.action = step.action;
-    btn.addEventListener('click', () => triggerEpisodeAction(e, step.action, step.btnLabel));
+    btn.addEventListener('click', () => {
+      if (step.action === 'master' && e.hasFinalMp4 && activeVideoFile) {
+        runAction(e.id, 'master', btn.textContent, { outFile: activeVideoFile });
+      } else {
+        triggerEpisodeAction(e, step.action, step.btnLabel);
+      }
+    });
 
     let inlineEdBox = null;
-    if (!isDubEp && (step.action === 'validate' || step.action === 'audio:preview')) {
+    if (!isDubEp && !isRecapEp && step.action === 'validate' && typeof openUniversalEditor === 'function') {
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'btn btn-sm';
-      editBtn.textContent = step.action === 'validate'
-        ? (isUiEn ? '✏️ Edit Script' : '✏️ Sửa kịch bản')
-        : (isUiEn ? '✏️ Voice / BGM' : '✏️ Đổi giọng / BGM');
+      editBtn.textContent = isUiEn ? '✏️ Open Full Editor' : '✏️ Mở Trình chỉnh sửa đầy đủ';
+      editBtn.addEventListener('click', () => openUniversalEditor());
+      actions.append(editBtn);
+    } else if (!isDubEp && step.action === 'audio:preview') {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-sm';
+      editBtn.textContent = isUiEn ? '✏️ Voice / BGM' : '✏️ Đổi giọng / BGM';
       inlineEdBox = document.createElement('div');
       inlineEdBox.className = 'step-inline-editor';
       inlineEdBox.hidden = true;
@@ -3210,81 +4079,7 @@ function renderStage() {
         const rec = res?.recommendedVoice || null;
         inlineEdBox.replaceChildren();
 
-        if (step.action === 'validate') {
-          const topGrid = document.createElement('div');
-          topGrid.className = 'step-ed-grid';
-          const titleLbl = document.createElement('label');
-          titleLbl.innerHTML = `<span>${isUiEn ? 'Title' : 'Tiêu đề tập'}</span>`;
-          const titleInp = document.createElement('input');
-          titleInp.type = 'text';
-          titleInp.value = sc.title || '';
-          titleLbl.append(titleInp);
-
-          const durLbl = document.createElement('label');
-          durLbl.innerHTML = `<span>${isUiEn ? 'Target duration (sec)' : 'Thời lượng mục tiêu (giây)'}</span>`;
-          const durInp = document.createElement('input');
-          durInp.type = 'number';
-          durInp.min = '8';
-          durInp.max = '300';
-          durInp.step = '1';
-          durInp.value = String(sc.targetDurationSec ?? 30);
-          durLbl.append(durInp);
-          topGrid.append(titleLbl, durLbl);
-          inlineEdBox.append(topGrid);
-
-          const sceneEditors = [];
-          (sc.scenes || []).forEach((s) => {
-            const box = document.createElement('div');
-            box.className = 'step-ed-scene';
-            const hd = document.createElement('strong');
-            hd.textContent = isUiEn ? `Scene ${s.id} (${s.beat || 'shot'})` : `Cảnh ${s.id} (${s.beat || 'cảnh'})`;
-            const narTa = document.createElement('textarea');
-            narTa.value = s.narration || '';
-            narTa.placeholder = isUiEn ? 'Narration text…' : 'Lời thoại cảnh…';
-            box.append(hd, narTa);
-
-            let promptTa = null;
-            if (s.aiShot) {
-              const pLbl = document.createElement('span');
-              pLbl.className = 'hint';
-              pLbl.textContent = isUiEn ? 'AI Video Prompt (English):' : 'Prompt Video AI (tiếng Anh):';
-              promptTa = document.createElement('textarea');
-              promptTa.value = s.aiShot.prompt || '';
-              box.append(pLbl, promptTa);
-            }
-            sceneEditors.push({ id: s.id, narTa, promptTa });
-            inlineEdBox.append(box);
-          });
-
-          const rowAct = document.createElement('div');
-          rowAct.className = 'stage-head-actions';
-          const saveBtn = document.createElement('button');
-          saveBtn.type = 'button';
-          saveBtn.className = 'btn btn-sm primary';
-          saveBtn.textContent = isUiEn ? '💾 Save & Re-validate' : '💾 Lưu & Kiểm tra lại';
-          saveBtn.addEventListener('click', () => withButtonLoading(saveBtn, isUiEn ? 'Saving…' : 'Đang lưu…', async () => {
-            const out = await post(`/api/episodes/${encodeURIComponent(e.id)}/script`, {
-              title: titleInp.value,
-              targetDurationSec: Number(durInp.value),
-              scenes: sceneEditors.map((x) => ({
-                id: x.id,
-                narration: x.narTa.value,
-                aiPrompt: x.promptTa ? x.promptTa.value : undefined,
-              })),
-            });
-            if (!out.ok) { toast(out.error || 'Lưu thất bại', 'error'); return; }
-            inlineEdBox.hidden = true;
-            toast(isUiEn ? 'Saved script. Running validation…' : 'Đã lưu kịch bản. Đang kiểm tra lại…', 'ok');
-            triggerEpisodeAction(e, 'validate', step.btnLabel);
-          }));
-          const cancelBtn = document.createElement('button');
-          cancelBtn.type = 'button';
-          cancelBtn.className = 'btn btn-sm';
-          cancelBtn.textContent = isUiEn ? 'Close' : 'Đóng';
-          cancelBtn.addEventListener('click', () => { inlineEdBox.hidden = true; });
-          rowAct.append(saveBtn, cancelBtn);
-          inlineEdBox.append(rowAct);
-        } else {
+        {
           // Step 2: Multi-Genre Voice (VieNeu / Gemini 3.8 TTS + Quota + Formant/Voice FX) & BGM Manager (Filter + Preview + CC0 Finder + Upload) + Compliance Audit
           const epLang = String(sc.language || 'vi').toLowerCase().startsWith('en') ? 'en' : 'vi';
           const getLocalVoices = () => state.overview?.voiceCatalog?.[epLang] ?? [];
@@ -4049,6 +4844,18 @@ function renderStage() {
     }
 
     actions.append(btn);
+    if (step.action === 'master' && e.hasFinalMp4) {
+      const newVerBtn = document.createElement('button');
+      newVerBtn.type = 'button';
+      newVerBtn.className = 'btn btn-sm';
+      newVerBtn.textContent = isUiEn ? '➕ Master New Version' : '➕ Xuất bản mới';
+      newVerBtn.title = isUiEn ? 'Export a new version (v2, v3…) without overwriting existing videos' : 'Tạo bản video mới (v2, v3…) không ghi đè bản cũ';
+      newVerBtn.addEventListener('click', () => {
+        delete selectedVersionByEp[e.id];
+        runAction(e.id, 'master', newVerBtn.textContent, { newVersion: true });
+      });
+      actions.append(newVerBtn);
+    }
 
     li.append(info, actions);
     if (inlineEdBox) li.append(inlineEdBox);
@@ -4057,19 +4864,29 @@ function renderStage() {
 
   // Secondary / Advanced buttons tucked neatly inside <details>
   const advActions = [
-    ['remux:check', isUiEn ? 'Check Audio Drift' : 'Kiểm tra độ lệch audio'],
-    ['remux', isUiEn ? 'Fast Audio Remux (3s)' : 'Ghép lại audio nhanh (3s)'],
+    ['remux:check', isUiEn ? 'Check Audio Drift' : 'Kiểm tra độ lệch audio', null],
+    ['remux', isUiEn ? 'Fast Audio Remux (3s)' : 'Ghép lại audio nhanh (3s)', activeVideoFile ? { outFile: activeVideoFile } : null],
   ];
-  if (e.engine === 'ai-video') {
-    advActions.unshift(['dry-run', isUiEn ? 'Cost / Flow Pack' : 'Báo giá / Flow Pack']);
+  if (e.hasFinalMp4) {
+    advActions.push(['remux', isUiEn ? '➕ Remux New Version (3s)' : '➕ Ghép audio ra bản mới (3s)', { newVersion: true }]);
   }
-  advActions.forEach(([action, label]) => {
+  if (e.engine === 'ai-video') {
+    advActions.unshift(['dry-run', isUiEn ? 'Cost / Flow Pack' : 'Báo giá / Flow Pack', null]);
+  }
+  advActions.forEach(([action, label, extra]) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'btn btn-sm';
     b.textContent = label;
     b.dataset.action = action;
-    b.addEventListener('click', () => triggerEpisodeAction(e, action, label));
+    b.addEventListener('click', () => {
+      if (extra) {
+        if (extra.newVersion) delete selectedVersionByEp[e.id];
+        runAction(e.id, action, label, extra);
+      } else {
+        triggerEpisodeAction(e, action, label);
+      }
+    });
     advBox.append(b);
   });
 
@@ -4280,16 +5097,18 @@ function applyBridgeText() {
   if (mode === 'gemini_web') {
     el.dataset.online = String(Boolean(gwStatus.loggedIn));
     el.textContent = gwStatus.loggedIn
-      ? (isEn ? 'Gemini Web: Logged in (0 AGY tokens)' : 'Gemini Web: Đã đăng nhập sẵn (0 token AGY)')
-      : (isEn ? 'Gemini Web: Not signed in (open Settings)' : 'Gemini Web: Chưa đăng nhập (vào Cài đặt nguồn)');
+      ? (isEn ? '🌐 Gemini Web: Connected (0 AGY)' : '🌐 Gemini Web: Đã kết nối (0 token)')
+      : (isEn ? '🌐 Gemini Web: Not signed in (Click to connect)' : '🌐 Gemini Web: Chưa đăng nhập (Bấm để kết nối)');
   } else if (mode === 'hybrid') {
-    el.dataset.online = String(Boolean(gwStatus.loggedIn || on));
+    el.dataset.online = String(Boolean(gwStatus.loggedIn && on));
     el.textContent = isEn
-      ? `Hybrid: Gemini Web ${gwStatus.loggedIn ? 'ready' : 'not signed in'} · 3D → Antigravity`
-      : `Hybrid: Gemini Web ${gwStatus.loggedIn ? 'sẵn sàng' : 'chưa đăng nhập'} · 3D → Antigravity`;
+      ? `🔀 Hybrid: GW ${gwStatus.loggedIn ? 'OK' : 'Off'} · AGY ${on ? 'OK' : 'Off'}`
+      : `🔀 Hybrid: GW ${gwStatus.loggedIn ? 'OK' : 'Chưa ĐN'} · AGY ${on ? 'OK' : 'Chưa KN'}`;
   } else {
     el.dataset.online = String(on);
-    el.textContent = on ? t('bridgeOnline') : t('bridgeOffline');
+    el.textContent = on
+      ? (isEn ? '⚡ Antigravity: Connected' : '⚡ Antigravity: Đã kết nối')
+      : (isEn ? '⚡ Antigravity: Disconnected (Click to setup)' : '⚡ Antigravity: Chưa kết nối (Bấm để cài đặt)');
   }
 
   document.querySelectorAll('[data-dub-translate-btn]').forEach((b) => {
@@ -4301,10 +5120,16 @@ function applyBridgeText() {
   document.querySelectorAll('#llm-mode-switch button').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.llmMode === mode));
   });
-  const dot = $('#gemini-web-dot');
-  if (dot) {
-    dot.dataset.state = gwStatus.busy ? 'busy' : gwStatus.loggedIn ? 'on' : 'off';
-  }
+  const dotState = gwStatus.busy ? 'busy' : gwStatus.loggedIn ? 'on' : 'off';
+  ['#gemini-web-dot', '#gemini-web-dot-modal'].forEach((sel) => {
+    const dot = $(sel);
+    if (dot) dot.dataset.state = dotState;
+  });
+  const agDotState = on ? 'on' : 'off';
+  ['#ag-bridge-dot', '#ag-dot-modal'].forEach((sel) => {
+    const dot = $(sel);
+    if (dot) dot.dataset.state = agDotState;
+  });
   const hSend = $('#h-send');
   const sendBtn = $('#send-ag');
   if (isGwForThisEngine) {
@@ -4320,7 +5145,7 @@ function applyBridgeText() {
       ? (mode === 'hybrid'
           ? `Đang bật 🔀 Hybrid (${curEngine} → Gemini Web${enhTag}, 0 token AGY; riêng 3D sẽ tự gửi Antigravity).`
           : `Đang bật 🌐 Gemini Web${enhTag} (đã đăng nhập sẵn) — Studio sẽ gửi sang Chrome rồi tự chạy validate/audio/stills CLI.`)
-      : 'Đang định tuyến sang Gemini Web nhưng chưa đăng nhập — hãy vào "Cài đặt nguồn" (Tab 1) bấm "🔑 Mở Chrome đăng nhập Gemini Web".';
+      : 'Đang định tuyến sang Gemini Web nhưng chưa đăng nhập — hãy bấm "⚙️ Cài đặt" trên header và bấm "🔑 Mở Chrome đăng nhập Gemini Web".';
   } else {
     if (hSend) hSend.textContent = mode === 'hybrid' ? 'Gửi cho Hybrid → Antigravity (3D)' : t('hSend');
     if (sendBtn) {
@@ -4348,7 +5173,7 @@ document.querySelectorAll('#llm-mode-switch button').forEach((btn) => {
       };
       applyBridgeText();
       if ((mode === 'gemini_web' || mode === 'hybrid') && !res.geminiWebStatus?.loggedIn) {
-        toast(`Đã chuyển sang ${mode === 'hybrid' ? 'Hybrid' : 'Gemini Web'} — hãy mở "Cài đặt nguồn" ở Tab 1 để đăng nhập Chrome 1 lần.`, 'error');
+        toast(`Đã chuyển sang ${mode === 'hybrid' ? 'Hybrid' : 'Gemini Web'} — hãy bấm "🔑 Mở Chrome đăng nhập Gemini Web" bên dưới để đăng nhập Chrome 1 lần.`, 'error');
       } else if (mode === 'hybrid') {
         toast('🔀 Đã chuyển sang chế độ Hybrid (3D → Antigravity · Dịch/Trend/Motion/AI Video → Gemini Web).');
       } else if (mode === 'gemini_web') {
@@ -4363,6 +5188,7 @@ document.querySelectorAll('#llm-mode-switch button').forEach((btn) => {
 window.addEventListener('studio:llm-config-changed', () => {
   loadOverview().catch(() => {});
 });
+$('#bridge-state')?.addEventListener('click', () => openAiConnectionSettings());
 
 $('#btn-blind-qa-web')?.addEventListener('click', () => {
   const epId = state.selectedEpisode;

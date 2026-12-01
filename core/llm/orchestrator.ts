@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { ensureBgmForTopic } from '../audio/bgm_fetch.js';
 import { recommendVoiceForTopic } from '../tts/voice_catalog.js';
 import { checkDubProject, readDub, saveDubProject } from '../dub/dub_store.js';
@@ -82,7 +82,7 @@ async function runNpmCli(args: string[]): Promise<{ code: number; output: string
 }
 
 // ============================================================================
-// PHASE 1: Dubbing / Video Localization via Gemini Web (v2: Visual + OCR + 2-Pass QA)
+// PHASE 1: Dubbing / Video Localization via Gemini Web (v3: Context-First + Tín-Đạt-Nhã Reflection)
 // ============================================================================
 interface GeminiDubSegOut {
   id: number;
@@ -93,16 +93,34 @@ interface GeminiDubSegOut {
   qaNote?: string;
 }
 
-interface GeminiDubPass1Response {
+interface GeminiDubBlueprintResponse {
+  storyArc?: string;
+  translationSummary?: string;
+  genreTone?: string;
+  pronounMatrix?: string;
+  glossary?: Array<{ term: string; meaning: string; translation: string }>;
+  sentenceGroups?: number[][];
+}
+
+interface GeminiDubBatchResponse {
   translationSummary?: string;
   pronounGuide?: string;
   glossary?: Array<{ term: string; meaning: string; translation: string }>;
   segments?: GeminiDubSegOut[];
 }
 
+interface GeminiDubReflectPatch {
+  id: number;
+  translated: string;
+  reason?: string;
+}
+
 function findDubContextGrid(itemId: string): string | null {
+  const { project } = readDub(itemId);
   const safe = sanitizeItemId(itemId.replace(/^dub_/, ''));
   const candidates = [
+    ...(project?.sourceItemId ? [resolve(ROOT, 'workspace/trends/inspected', sanitizeItemId(project.sourceItemId), 'frames_4x4.jpg')] : []),
+    ...(project?.video ? [resolve(dirname(resolve(ROOT, project.video)), 'frames_4x4.jpg')] : []),
     resolve(ROOT, 'workspace/trends/inspected', safe, 'frames_4x4.jpg'),
     resolve(ROOT, 'workspace/trends/inspected', sanitizeItemId(itemId), 'frames_4x4.jpg'),
   ];
@@ -112,10 +130,61 @@ function findDubContextGrid(itemId: string): string | null {
   return null;
 }
 
+function buildGenrePromptBlock(
+  contentMode: string,
+  songStyle: string,
+  targetLangName: string,
+  isSubOnly: boolean,
+): { roleLine: string; styleRules: string[] } {
+  if (contentMode === 'song') {
+    const isRhyme = songStyle === 'singable_rhyme';
+    return {
+      roleLine: `You are an acclaimed ${targetLangName} lyricist and literary music translator specializing in East-Asian & international songs, anime OSTs, and poetic MVs.`,
+      styleRules: isRhyme
+        ? [
+            `SONG MODE — SINGABLE RHYMING ADAPTATION (PHÓNG TÁC VẦN ĐIỆU · HÁT ĐƯỢC): Translate stanza-by-stanza (2–4 lines together), NOT isolated fragments.`,
+            `Craft lyrical ${targetLangName} with natural cadence, balanced syllable count matching the musical phrasing, and gentle end-rhymes or internal rhymes across couplets (vần bằng/trắc êm tai) while preserving the true emotion & story of the song.`,
+            `NEVER use stiff spoken prose, slang, or mechanical word-by-word translations.`,
+          ]
+        : [
+            `SONG MODE — POETIC FAITHFUL LYRICS (MƯỢT GIÀU CHẤT THƠ · GIỮ SÁT Ý GỐC): Translate stanza-by-stanza (2–4 lines together), NOT isolated fragments.`,
+            `Preserve the song's exact imagery, metaphors, and emotional mood with graceful, literary ${targetLangName} phrasing (e.g. ancient Chinese "桃花挂在树梢瞧" -> "Đầu cành e ấp nụ đào nghiêng nhìn", NOT literal "Hoa đào nở rộ treo trên ngọn cây").`,
+            `Keep rhythmic, airy lyric lines that feel poetic on screen — zero robotic calques or dialogue fillers.`,
+          ],
+    };
+  }
+  if (contentMode === 'cinema') {
+    return {
+      roleLine: `You are a senior Netflix-grade film & drama subtitle director specializing in ${targetLangName} cinematic localization.`,
+      styleRules: [
+        `CINEMA / STORY MODE: Write natural, emotionally resonant ${targetLangName} dialogue with impeccable grammar and consistent character relationship hierarchy (strictly follow pronounMatrix).`,
+        `Avoid random internet slang unless the source explicitly uses slang.`,
+      ],
+    };
+  }
+  if (contentMode === 'knowledge') {
+    return {
+      roleLine: `You are an expert educational & tech documentary translator into crisp, authoritative ${targetLangName}.`,
+      styleRules: [
+        `KNOWLEDGE / REVIEW MODE: Keep terminology consistent, explanations crystal-clear, logical, and grammatically complete in ${targetLangName}.`,
+      ],
+    };
+  }
+  return {
+    roleLine: `You are a senior localization & dubbing director specializing in ${targetLangName} viral videos, comedy skits, anime dialogues, and vlogs.`,
+    styleRules: [
+      `DIALOGUE / COMEDY MODE: Use lively, natural spoken ${targetLangName} matching the characters' real gender/relationship (e.g. peers/roommates: "tớ/cậu", "tui/bà", "ông/bà" — never stiff textbook "tôi/bạn"), localize idioms/memes naturally, and NEVER chop punchlines.`,
+      ...(isSubOnly
+        ? []
+        : [`Keep dubbed lines concise within "maxWords" by trimming filler words ONLY — never leave a dangling half-sentence.`]),
+    ],
+  };
+}
+
 export async function translateDubViaGeminiWeb(
   itemId: string,
   onProgress?: (pct: number, msg: string) => void,
-  options?: { autoQa?: boolean },
+  options?: { autoQa?: boolean; reflect?: boolean },
 ): Promise<{
   ok: boolean;
   translatedCount: number;
@@ -125,6 +194,7 @@ export async function translateDubViaGeminiWeb(
   qaScore?: number;
   qaSummary?: string;
   glossaryCount?: number;
+  reflectedCount?: number;
   error?: string;
 }> {
   const { project, transcript } = readDub(itemId);
@@ -134,21 +204,26 @@ export async function translateDubViaGeminiWeb(
 
   const startedAt = Date.now();
   const isEn = project.targetLang.toLowerCase().startsWith('en');
-  const wps = isEn ? 2.6 : 3.4;
+  const isSubOnly = project.audioMode === 'keep_original';
+  const contentMode = project.contentMode ?? 'dialogue';
+  const songStyle = project.songStyle ?? 'poetic_faithful';
+  const wps = isSubOnly ? (isEn ? 4.4 : 5.6) : isEn ? 2.6 : 3.4;
   const targetLangName = isEn ? 'English' : 'Vietnamese';
   const gridPath = findDubContextGrid(itemId);
   const speakersSummary = (transcript?.speakers ?? [])
     .map((sp) => `${sp.id} (${sp.gender}, ${sp.segmentCount} lines)`)
     .join(', ');
+  const { roleLine, styleRules } = buildGenrePromptBlock(contentMode, songStyle, targetLangName, isSubOnly);
 
   const allCompact = project.segments.map((s) => {
     const dur = Math.max(0.4, Number((s.end - s.start).toFixed(2)));
-    const maxWords = Math.max(3, Math.round(dur * wps * 1.2));
+    const maxWords = Math.max(4, Math.round(dur * wps * 1.25));
     const row: Record<string, unknown> = {
       id: s.id,
       speaker: s.speaker,
-      durSec: dur,
-      maxWords,
+      start: Number(s.start.toFixed(2)),
+      end: Number(s.end.toFixed(2)),
+      ...(isSubOnly ? {} : { maxWords }),
       text: s.text,
     };
     if (s.ocrText && s.ocrText !== s.text) row.ocrText = s.ocrText;
@@ -156,14 +231,105 @@ export async function translateDubViaGeminiWeb(
     return row;
   });
 
-  // Smart balanced chunking: <= 80 lines in 1 single turn; longer videos split evenly into <= 65-line batches
-  // Batch 2+ uses followUp: true in the SAME Gemini Web chat (zero page reload / flicker, retains visual & glossary context!)
-  const MAX_SINGLE = 80;
+  // ==========================================================================
+  // STAGE 1: Whole-Story / Whole-Song Blueprint (Read 100% BEFORE translating!)
+  // ==========================================================================
+  let storyArc = project.storyArc ?? '';
+  let translationSummary = project.translationSummary ?? '';
+  let pronounMatrix = project.pronounMatrix ?? '';
+  let genreTone = '';
+  let glossary: Array<{ term: string; meaning: string; translation: string }> = project.glossary ?? [];
+  let sentenceGroups: number[][] = [];
+  let chatStarted = false;
+
+  const fullScriptDigest = project.segments
+    .map((s) => `#${s.id} [${s.speaker}]: ${s.ocrText && s.ocrText !== s.text ? `${s.text} (OCR: ${s.ocrText})` : s.text}`)
+    .join('\n');
+
+  onProgress?.(6, 'Bước 1/3: Đọc toàn bộ kịch bản & lập Bản đồ Ngữ cảnh (Story/Song Blueprint)…');
+  const blueprintPrompt = [
+    roleLine,
+    gridPath
+      ? `ATTACHED IMAGE: 4x4 visual contact sheet of this video. Study characters, gender, era (ancient/modern/anime), visual mood, and on-screen text BEFORE planning.`
+      : '',
+    ``,
+    `TASK — STAGE 1 WHOLE-VIDEO BLUEPRINT (DO NOT TRANSLATE ALL LINES YET):`,
+    `Read the ENTIRE ${project.sourceLang.toUpperCase()} transcript below from #1 to #${project.segments.length} so you know the complete plot/ending (or full song emotion & chorus) before translating a single line.`,
+    ``,
+    `VIDEO INFO:`,
+    `- Title: ${project.sourceTitle || project.title || itemId}`,
+    `- Content Mode: ${contentMode}${contentMode === 'song' ? ` (${songStyle})` : ''}`,
+    project.sourceDescription ? `- Description: ${project.sourceDescription.slice(0, 360)}` : '',
+    speakersSummary ? `- Speakers: ${speakersSummary}` : '',
+    project.referenceLyrics?.trim()
+      ? `- OFFICIAL REFERENCE LYRICS (GROUND TRUTH — use to recognize ASR mishearings):\n${project.referenceLyrics.trim().slice(0, 4500)}`
+      : '',
+    ``,
+    `FULL RAW TRANSCRIPT:`,
+    fullScriptDigest.slice(0, 14_000),
+    ``,
+    `Return ONLY ONE valid JSON object (no prose outside JSON):`,
+    `{`,
+    `  "storyArc": "3-4 sentences in ${targetLangName} summarizing the COMPLETE arc from opening -> middle -> climax/ending (or song theme & emotional shift)",`,
+    `  "translationSummary": "1-2 concise sentences in ${targetLangName} for quick preview",`,
+    `  "genreTone": "Exact ${targetLangName} register & tone to maintain throughout",`,
+    `  "pronounMatrix": "Explicit 2-way addressing rules between speakers/characters in ${targetLangName} (e.g. S0->S1: ..., S1->S0: ..., narrator/singer: ...)",`,
+    `  "glossary": [{"term": "name/metaphor/term", "meaning": "meaning in ${targetLangName}", "translation": "locked consistent translation"}],`,
+    `  "sentenceGroups": [[1, 2], [5, 6, 7]]`,
+    `}`,
+    `Note on "sentenceGroups": List arrays of consecutive segment IDs that belong to ONE single split source sentence (e.g. CJK modifier + noun split across segments, or Japanese SOV split) OR a 2–4 line song stanza that MUST be translated together as one cohesive thought.`,
+  ]
+    .filter((x) => x !== undefined && x !== '')
+    .join('\n');
+
+  try {
+    const bpRes = await sendToGeminiWeb({
+      prompt: blueprintPrompt,
+      files: gridPath ? [gridPath] : undefined,
+      followUp: false,
+      timeoutMs: 180_000,
+      onProgress: (p, m) => onProgress?.(6 + Math.round((p / 100) * 16), m),
+    });
+    chatStarted = true;
+    const bp = extractJsonFromText<GeminiDubBlueprintResponse>(bpRes.text);
+    if (bp && typeof bp === 'object') {
+      if (typeof bp.storyArc === 'string' && bp.storyArc.trim()) storyArc = bp.storyArc.trim();
+      if (typeof bp.translationSummary === 'string' && bp.translationSummary.trim()) {
+        translationSummary = bp.translationSummary.trim();
+      } else if (storyArc) {
+        translationSummary = storyArc.slice(0, 320);
+      }
+      if (typeof bp.genreTone === 'string' && bp.genreTone.trim()) genreTone = bp.genreTone.trim();
+      if (typeof bp.pronounMatrix === 'string' && bp.pronounMatrix.trim()) pronounMatrix = bp.pronounMatrix.trim();
+      if (Array.isArray(bp.glossary) && bp.glossary.length > 0) {
+        glossary = bp.glossary
+          .filter((g) => g && typeof g.term === 'string' && typeof g.translation === 'string')
+          .map((g) => ({
+            term: String(g.term).trim().slice(0, 80),
+            meaning: String(g.meaning ?? '').trim().slice(0, 180),
+            translation: String(g.translation).trim().slice(0, 80),
+          }))
+          .slice(0, 45);
+      }
+      if (Array.isArray(bp.sentenceGroups)) {
+        sentenceGroups = bp.sentenceGroups
+          .filter((g) => Array.isArray(g) && g.length >= 2)
+          .map((g) => g.map(Number).filter(Number.isFinite));
+      }
+    }
+  } catch {
+    // Graceful fallback: Stage 2 will still run fresh if Blueprint times out
+  }
+
+  // ==========================================================================
+  // STAGE 2: Grouped Context-Window Tín-Đạt-Nhã Translation (<= 34 lines/batch)
+  // ==========================================================================
+  const MAX_BATCH = 34;
   const chunks: Array<typeof allCompact> = [];
-  if (allCompact.length <= MAX_SINGLE) {
+  if (allCompact.length <= MAX_BATCH) {
     chunks.push(allCompact);
   } else {
-    const batchCount = Math.ceil(allCompact.length / 65);
+    const batchCount = Math.ceil(allCompact.length / 30);
     const batchSize = Math.ceil(allCompact.length / batchCount);
     for (let i = 0; i < allCompact.length; i += batchSize) {
       chunks.push(allCompact.slice(i, i + batchSize));
@@ -171,70 +337,60 @@ export async function translateDubViaGeminiWeb(
   }
 
   const segMap = new Map<number, GeminiDubSegOut>();
-  let translationSummary = project.translationSummary ?? '';
-  let pronounGuide = '';
-  let glossary: Array<{ term: string; meaning: string; translation: string }> = project.glossary ?? [];
-
   let cursor = 0;
+
   for (let ci = 0; ci < chunks.length; ci++) {
     const chunk = chunks[ci];
-    const pctBase = 8 + Math.round((ci / chunks.length) * 80);
-    const pctSpan = Math.round(78 / chunks.length);
-    const isFirst = ci === 0;
-
-    // Last 5 translated segments as continuity context for chunk 2+
-    const prevAnchor = !isFirst
-      ? allCompact.slice(Math.max(0, cursor - 5), cursor).map((prev) => ({
-          id: prev.id,
-          source: segMap.get(Number(prev.id))?.repairedSource || prev.text,
-          translated: segMap.get(Number(prev.id))?.translated || '',
-        }))
-      : [];
+    const batchIds = new Set(chunk.map((x) => Number(x.id)));
+    const relevantGroups = sentenceGroups.filter((g) => g.some((id) => batchIds.has(id)));
+    const prevAnchor =
+      ci > 0
+        ? allCompact.slice(Math.max(0, cursor - 4), cursor).map((prev) => ({
+            id: prev.id,
+            source: segMap.get(Number(prev.id))?.repairedSource || prev.text,
+            translated: segMap.get(Number(prev.id))?.translated || '',
+          }))
+        : [];
+    const nextLookahead = allCompact.slice(cursor + chunk.length, cursor + chunk.length + 3).map((nxt) => ({
+      id: nxt.id,
+      text: nxt.text,
+    }));
     cursor += chunk.length;
 
+    const pctBase = 24 + Math.round((ci / chunks.length) * 52);
+    const pctSpan = Math.round(50 / chunks.length);
+
     const promptLines = [
-      `You are a senior localization & dubbing director specializing in ${project.sourceLang.toUpperCase()} -> ${targetLangName} viral videos (anime skits, comedy, memes, tech/AI parodies, vlogs, commentary).`,
-      isFirst && gridPath
-        ? `ATTACHED IMAGE: A 4x4 visual contact sheet of this video. Inspect it carefully for character gender/age, on-screen labels (e.g. character/AI names), burned-in subtitles, and comedy/drama tone BEFORE translating.`
+      roleLine,
+      `TASK — STAGE 2 CONTEXT-AWARE TÍN-ĐẠT-NHÃ TRANSLATION (Batch ${ci + 1}/${chunks.length}):`,
+      ``,
+      `LOCKED BLUEPRINT (FOLLOW 100%):`,
+      storyArc ? `- Complete Story/Song Arc: ${storyArc}` : '',
+      genreTone ? `- Tone & Register: ${genreTone}` : '',
+      pronounMatrix ? `- Pronoun Matrix: ${pronounMatrix}` : '',
+      glossary.length ? `- Glossary: ${JSON.stringify(glossary)}` : '',
+      relevantGroups.length
+        ? `- Split Sentences / Stanzas in this batch (TRANSLATE EACH GROUP AS ONE WHOLE THOUGHT FIRST, THEN SPLIT SMOOTHLY ACROSS ITS IDs): ${JSON.stringify(relevantGroups)}`
         : '',
+      prevAnchor.length ? `- Previous 4 translated lines (keep flow seamless): ${JSON.stringify(prevAnchor)}` : '',
+      nextLookahead.length ? `- Upcoming 3 source lines (lookahead — DO NOT output these yet): ${JSON.stringify(nextLookahead)}` : '',
       ``,
-      `VIDEO CONTEXT:`,
-      `- Title: ${project.sourceTitle || project.title || itemId}`,
-      project.sourceDescription ? `- Description: ${project.sourceDescription.slice(0, 320)}` : '',
-      project.sourcePlatform ? `- Platform: ${project.sourcePlatform}` : '',
-      speakersSummary ? `- Detected Speakers: ${speakersSummary}` : '',
-      !isFirst && translationSummary ? `- Established Story Summary: ${translationSummary}` : '',
-      !isFirst && pronounGuide ? `- Established Pronoun Guide (MUST FOLLOW): ${pronounGuide}` : '',
-      !isFirst && glossary.length ? `- Established Glossary (MUST FOLLOW CONSISTENTLY): ${JSON.stringify(glossary)}` : '',
-      prevAnchor.length ? `- Previous 5 lines (for continuity): ${JSON.stringify(prevAnchor)}` : '',
+      `MANDATORY TRANSLATION RULES:`,
+      ...styleRules.map((r, i) => `${i + 1}. ${r}`),
+      `A. REPAIR ASR ERRORS FIRST: Fix Whisper CJK/singing homophones using ocrText, referenceLyrics, and story context; put corrected source in "repairedSource" and translate THAT real meaning.`,
+      `B. GROUPED SEMANTIC TRANSLATION (CRITICAL): Whenever consecutive segments belong to ONE sentence (e.g. CJK modifier+noun or JA/KO verb in the next segment) or ONE poetic couplet, translate the ENTIRE sentence/couplet into fluent ${targetLangName} first, then distribute clauses naturally across the segment IDs so reading them consecutively sounds 100% grammatical and seamless!`,
+      `C. ANTI-TRANSLATIONESE (${targetLangName.toUpperCase()} GRAMMAR): Completely restructure into authentic native ${targetLangName} syntax. NEVER produce calques (no "đem A đặt tại B", no stacked "của... của...", no stiff "một cách rất...", no raw Hán-Việt, no awkward English passive).`,
+      `D. TRANSPARENT REVIEW FIELDS: Include "literalMeaning" (plain meaning of repaired source so non-native users can verify), "confidence" ("high"|"medium"|"low"), and optional "qaNote".`,
+      `E. CLEAN OUTPUT: No markdown, no emojis, no stage directions inside "translated".`,
       ``,
-      `CRITICAL LOCALIZATION & ASR-REPAIR RULES:`,
-      `1. FIX ASR HOMOPHONE ERRORS FIRST: Whisper ASR often mishears CJK homophones/tech names (e.g. "房欠费"->"防欠费", "带马"->"代码", "死鸡"->"死机", "山号"->"删号", "同言无计"->"童言无忌", "付三百二"->"负三百二", "李曼猜想"->"黎曼猜想", "只要来M声到5.4"->"GLM升到5.4"). If "ocrText" is provided or context makes the real phrase obvious, write the corrected source in "repairedSource" and translate THAT real meaning!`,
-      `2. NEVER CHOP PUNCHLINES OR KEY NOUNS: Fit each "translated" line within "maxWords" by trimming filler words — NEVER drop the joke, subject, or main noun, and NEVER leave a dangling half-sentence.`,
-      `3. NATURAL SPOKEN ${targetLangName.toUpperCase()} (NO ROBOTIC LITERAL/HÁN-VIỆT): Use lively spoken phrasing, natural Vietnamese pronouns matching the characters' actual gender/relationship (e.g. anime girls/roommates: "tớ/cậu", "tui/bà", "chị em" — NOT stiff "tôi/bạn" or wrong-gender "ông"), and localize slang/memes faithfully.`,
-      `4. TRANSPARENT VERIFICATION FOR NON-NATIVE REVIEWERS: For EVERY segment, output:`,
-      `   - "literalMeaning": plain, crystal-clear ${targetLangName} meaning of the repaired original sentence so a creator who does NOT speak ${project.sourceLang.toUpperCase()} can verify accuracy at a glance.`,
-      `   - "confidence": "high" | "medium" | "low" (use "low" if source was garbled/ambiguous).`,
-      `   - "qaNote": short note (optional) explaining a pun, meme, ASR fix, or caution.`,
-      `5. TTS-FRIENDLY TEXT: Write numbers/units naturally as spoken, no markdown, no emojis, no stage directions in "translated".`,
-      ``,
-      `OUTPUT FORMAT — Return ONLY ONE valid JSON object (no prose outside JSON):`,
+      `Return ONLY ONE valid JSON object:`,
       `{`,
-      isFirst
-        ? `  "translationSummary": "1-2 sentences in ${targetLangName} summarizing the plot, character vibe, and humor style",`
-        : '',
-      isFirst
-        ? `  "pronounGuide": "Short rule on how characters address each other in ${targetLangName}",`
-        : '',
-      isFirst
-        ? `  "glossary": [{"term": "original term/nickname", "meaning": "what it means in ${targetLangName}", "translation": "consistent target rendering"}],`
-        : '',
       `  "segments": [`,
-      `    {"id": 1, "repairedSource": "only if source had ASR typo", "literalMeaning": "plain meaning", "translated": "natural dub line <= maxWords", "confidence": "high", "qaNote": "optional"}`,
+      `    {"id": 1, "repairedSource": "only if source had ASR error", "literalMeaning": "plain meaning", "translated": "fluent natural ${targetLangName} line", "confidence": "high", "qaNote": "optional"}`,
       `  ]`,
       `}`,
       ``,
-      `SEGMENTS (Batch ${ci + 1}/${chunks.length}):`,
+      `SEGMENTS TO TRANSLATE (Batch ${ci + 1}/${chunks.length}):`,
       JSON.stringify(chunk, null, 2),
     ]
       .filter((x) => x !== undefined && x !== '')
@@ -242,47 +398,28 @@ export async function translateDubViaGeminiWeb(
 
     onProgress?.(
       pctBase,
-      chunks.length > 1
-        ? `Đang dịch đợt ${ci + 1}/${chunks.length} (${chunk.length} câu)${isFirst ? ' kèm ngữ cảnh ảnh & sửa lỗi ASR' : ' trong cùng phiên chat'}…`
-        : `Đang phân tích ngữ cảnh, lập Glossary & dịch ${chunk.length} câu trên Gemini Web…`,
+      `Bước 2/3: Dịch Tín-Đạt-Nhã theo ngữ cảnh đợt ${ci + 1}/${chunks.length} (${chunk.length} câu)…`,
     );
 
     const res = await sendToGeminiWeb({
       prompt: promptLines,
-      files: isFirst && gridPath ? [gridPath] : undefined,
-      followUp: !isFirst,
+      files: !chatStarted && gridPath ? [gridPath] : undefined,
+      followUp: chatStarted,
       timeoutMs: 210_000,
       onProgress: (p, m) => onProgress?.(pctBase + Math.round((p / 100) * pctSpan), m),
     });
+    chatStarted = true;
 
-    const parsed = extractJsonFromText<GeminiDubPass1Response | GeminiDubSegOut[]>(res.text);
-    let rows: GeminiDubSegOut[] = [];
-    if (Array.isArray(parsed)) {
-      rows = parsed;
-    } else if (parsed && typeof parsed === 'object') {
-      if (isFirst && typeof parsed.translationSummary === 'string' && parsed.translationSummary.trim()) {
-        translationSummary = parsed.translationSummary.trim();
-      }
-      if (isFirst && typeof parsed.pronounGuide === 'string' && parsed.pronounGuide.trim()) {
-        pronounGuide = parsed.pronounGuide.trim();
-      }
-      if (isFirst && Array.isArray(parsed.glossary) && parsed.glossary.length > 0) {
-        glossary = parsed.glossary
-          .filter((g) => g && typeof g.term === 'string' && typeof g.translation === 'string')
-          .map((g) => ({
-            term: String(g.term).trim().slice(0, 80),
-            meaning: String(g.meaning ?? '').trim().slice(0, 180),
-            translation: String(g.translation).trim().slice(0, 80),
-          }))
-          .slice(0, 35);
-      }
-      if (Array.isArray(parsed.segments)) rows = parsed.segments;
-    }
+    const parsed = extractJsonFromText<GeminiDubBatchResponse | GeminiDubSegOut[]>(res.text);
+    const rows: GeminiDubSegOut[] = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray(parsed.segments)
+        ? parsed.segments
+        : [];
 
     if (!rows.length) {
       throw new Error(`Gemini Web không trả về JSON bản dịch hợp lệ ở đợt ${ci + 1}/${chunks.length}.`);
     }
-
     for (const row of rows) {
       if (row && typeof row.id === 'number') {
         segMap.set(row.id, row);
@@ -290,10 +427,66 @@ export async function translateDubViaGeminiWeb(
     }
   }
 
-  onProgress?.(68, 'Đang lưu bản dịch Pass 1 & Glossary…');
+  // ==========================================================================
+  // STAGE 3: Native Copyeditor Reflection Pass (Andrew Ng + VideoLingo)
+  // ==========================================================================
+  let reflectedCount = 0;
+  if (options?.reflect !== false && segMap.size >= 3) {
+    try {
+      onProgress?.(78, 'Bước 3/3: Biên tập viên bản xứ đọc lại toàn bài & chuốt câu lủng củng…');
+      const fullDraft = project.segments.map((s) => ({
+        id: s.id,
+        sp: s.speaker,
+        src: segMap.get(s.id)?.repairedSource || s.text,
+        tr: segMap.get(s.id)?.translated || s.translated || '',
+      }));
+      const reflectPrompt = [
+        `TASK — STAGE 3 NATIVE ${targetLangName.toUpperCase()} COPYEDITOR REFLECTION (Andrew Ng / VideoLingo Polish):`,
+        `Read the ENTIRE translated ${contentMode === 'song' ? 'song lyrics' : 'script'} below sequentially from #1 to #${fullDraft.length} as a standalone ${targetLangName} ${contentMode === 'song' ? 'poem/song' : 'story'}.`,
+        ``,
+        `Hunt down and fix ONLY lines that suffer from:`,
+        `1. Awkward/inverted ${targetLangName} grammar, machine-translationese (calque), or stiff Hán-Việt.`,
+        `2. Broken cross-segment sentence flow (where #k and #k+1 read clumsily together).`,
+        `3. Pronoun inconsistency (drifting from pronounMatrix) or tonal mismatch with the story/song.`,
+        contentMode === 'song'
+          ? `4. Flat/prose-like lyric lines that lack poetic flow${songStyle === 'singable_rhyme' ? ' or rhyme/rhythm' : ''}.`
+          : `4. Missing punchline/meaning compared to "src".`,
+        ``,
+        `Return ONLY a valid JSON array of patches for lines that genuinely improve (return [] if already great):`,
+        `[{"id": 5, "translated": "polished fluent ${targetLangName} line", "reason": "short fix reason"}]`,
+        ``,
+        `FULL DRAFT TO POLISH:`,
+        JSON.stringify(fullDraft),
+      ].join('\n');
+
+      const refRes = await sendToGeminiWeb({
+        prompt: reflectPrompt,
+        followUp: true,
+        timeoutMs: 150_000,
+        onProgress: (p, m) => onProgress?.(78 + Math.round((p / 100) * 14), m),
+      });
+      const patches = extractJsonFromText<GeminiDubReflectPatch[] | { patches?: GeminiDubReflectPatch[] }>(refRes.text);
+      const list = Array.isArray(patches) ? patches : Array.isArray(patches?.patches) ? patches.patches : [];
+      for (const patch of list) {
+        if (!patch || typeof patch.id !== 'number' || typeof patch.translated !== 'string' || !patch.translated.trim()) continue;
+        const prev = segMap.get(patch.id);
+        if (prev && prev.translated !== patch.translated.trim()) {
+          prev.translated = patch.translated.trim();
+          if (patch.reason && !prev.qaNote) prev.qaNote = `Chuốt mượt: ${String(patch.reason).slice(0, 120)}`;
+          reflectedCount++;
+        }
+      }
+    } catch {
+      // Stage 2 draft is already complete; don't fail if reflection times out
+    }
+  }
+
+  onProgress?.(94, 'Đang lưu bản dịch v3 & Bản đồ Ngữ cảnh…');
   const nextProject = {
     ...project,
-    translationSummary,
+    storyArc,
+    pronounMatrix,
+    translationSummary: translationSummary || storyArc.slice(0, 320),
     glossary,
     segments: project.segments.map((s) => {
       const r = segMap.get(s.id);
@@ -301,7 +494,10 @@ export async function translateDubViaGeminiWeb(
       return {
         ...s,
         translated: typeof r.translated === 'string' && r.translated.trim() ? r.translated.trim() : s.translated,
-        repairedSource: typeof r.repairedSource === 'string' && r.repairedSource.trim() && r.repairedSource.trim() !== s.text ? r.repairedSource.trim() : s.repairedSource,
+        repairedSource:
+          typeof r.repairedSource === 'string' && r.repairedSource.trim() && r.repairedSource.trim() !== s.text
+            ? r.repairedSource.trim()
+            : s.repairedSource,
         literalMeaning: typeof r.literalMeaning === 'string' && r.literalMeaning.trim() ? r.literalMeaning.trim() : s.literalMeaning,
         confidence: r.confidence === 'high' || r.confidence === 'medium' || r.confidence === 'low' ? r.confidence : (s.confidence ?? 'high'),
         qaNote: typeof r.qaNote === 'string' && r.qaNote.trim() ? r.qaNote.trim() : undefined,
@@ -310,24 +506,22 @@ export async function translateDubViaGeminiWeb(
   };
   saveDubProject(itemId, nextProject);
 
-  // Pass 2 QA is opt-in (autoQa: true) or triggered on-demand via the "Kiểm định & tự sửa QA" button,
-  // avoiding unnecessary extra Chrome turns on every translate click.
   let qaScore: number | undefined;
   let qaSummary: string | undefined;
   if (options?.autoQa === true) {
     try {
-      onProgress?.(88, 'Đang tự kiểm định chất lượng bản dịch & sửa lỗi sai nghĩa…');
+      onProgress?.(95, 'Đang tự kiểm định chất lượng bản dịch…');
       const qa = await auditDubTranslationViaGeminiWeb(
         itemId,
         { autoFix: true },
-        (p, m) => onProgress?.(88 + Math.round(p * 0.11), m),
+        (p, m) => onProgress?.(95 + Math.round(p * 0.04), m),
       );
       if (qa.ok && qa.report) {
         qaScore = qa.report.score;
         qaSummary = qa.report.summary;
       }
     } catch {
-      // Pass 1 translation is already saved; don't fail the whole call if QA pass times out
+      // ignore QA timeout
     }
   }
 
@@ -344,6 +538,7 @@ export async function translateDubViaGeminiWeb(
     qaScore,
     qaSummary,
     glossaryCount: glossary.length,
+    reflectedCount,
   };
 }
 

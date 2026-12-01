@@ -73,6 +73,8 @@ function main() {
   const bgm = getFlag('--bgm');
   const bgmLufs = getFlag('--bgm-lufs');
   const sfx = getFlag('--sfx');
+  const newVersion = hasFlag('--new-version');
+  const outFile = getFlag('--out-file');
 
   const rawVideo = resolve(dir, 'video_raw.mp4');
   const voiceMp3 = resolve(dir, 'voiceover.mp3');
@@ -140,6 +142,8 @@ function main() {
     if (bgm) masterArgs.push('--bgm', bgm);
     if (bgmLufs) masterArgs.push('--bgm-lufs', bgmLufs);
     if (sfx) masterArgs.push('--sfx', sfx);
+    if (newVersion) masterArgs.push('--new-version');
+    if (outFile) masterArgs.push('--out-file', outFile);
     masterResult = parseLastJson(runTsx('engines/postprocess/master.ts', masterArgs));
   }
 

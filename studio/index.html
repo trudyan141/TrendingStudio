@@ -13,11 +13,6 @@
       <span class="brand-sub" data-i18n="topbarSub">Săn Trend · Giải mã DNA · Sản xuất Video AI</span>
     </div>
     <div class="topbar-right">
-      <div class="llm-mode-switch" id="llm-mode-switch" role="group" aria-label="Chế độ AI xử lý">
-        <button type="button" data-llm-mode="antigravity" aria-pressed="true" title="Gửi toàn bộ tác vụ sang Antigravity Agent">⚡ Antigravity</button>
-        <button type="button" data-llm-mode="hybrid" aria-pressed="false" title="Hybrid: Dịch, Trend, Motion & AI Video → Gemini Web (0 token AGY) · Riêng 3D & Code Engine → Antigravity">🔀 Hybrid</button>
-        <button type="button" data-llm-mode="gemini_web" aria-pressed="false" title="Gửi toàn bộ tác vụ sang phiên Gemini Web đã đăng nhập (0 token Antigravity)">🌐 Gemini Web <span class="gw-dot" id="gemini-web-dot" data-state="off" aria-hidden="true"></span></button>
-      </div>
       <div class="ui-lang-switch" id="ui-lang-switch" role="group" aria-label="Interface language">
         <button type="button" data-ui-lang="vi" aria-pressed="true">VI</button>
         <button type="button" data-ui-lang="en" aria-pressed="false">EN</button>
@@ -27,7 +22,12 @@
       </button>
       <button type="button" id="topbar-popout-btn" class="btn btn-sm" data-i18n="topbarPopout" data-i18n-title="topbarPopoutTitle" title="Mở cửa sổ theo dõi gọn để đặt cạnh Antigravity">Cửa sổ gọn ↗</button>
       <button type="button" id="desktop-aot-btn" class="btn btn-sm" hidden data-pressed="false">📌 Ghim nổi</button>
-      <p class="bridge-state" id="bridge-state" data-i18n="bridgeChecking">Đang kiểm tra kết nối Antigravity…</p>
+      <button type="button" id="topbar-settings-btn" class="btn btn-sm topbar-settings-btn" data-i18n-title="btnHeaderSettingsTitle" title="Cài đặt AI Mode, kết nối Antigravity / Gemini Web &amp; Nguồn Trend">
+        <span data-i18n="btnHeaderSettings">⚙️ Cài đặt</span>
+        <span class="gw-dot" id="ag-bridge-dot" data-state="off" title="Trạng thái Antigravity Bridge" aria-hidden="true"></span>
+        <span class="gw-dot" id="gemini-web-dot" data-state="off" title="Trạng thái Gemini Web" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="bridge-state" id="bridge-state" data-i18n="bridgeChecking" title="Bấm để mở Cài đặt kết nối Antigravity &amp; Gemini Web">Đang kiểm tra kết nối Antigravity…</button>
     </div>
   </header>
 
@@ -190,14 +190,13 @@
 
               <div class="trend-sub-block">
                 <div class="trend-sub-head">
-                  <span class="group-lbl">🧰 Công cụ &amp; Cài đặt nguồn</span>
+                  <span class="group-lbl">🧰 Công cụ</span>
                 </div>
                 <div class="trend-tools-cluster">
                   <button type="button" class="btn btn-sm" id="trend-niche-explorer-btn">🧭 Tìm Ngách (0 Token)</button>
                   <button type="button" class="btn btn-sm" id="trend-vision-audit-btn">👁️ Duyệt 16 clip</button>
                   <button type="button" class="btn btn-sm" id="trend-platform-regions-btn">🌐 Vùng nguồn</button>
                   <button type="button" class="btn btn-sm cache-pill-btn" id="trend-cache-btn" data-health="light">💾 Cache</button>
-                  <button type="button" class="btn btn-sm" id="trend-settings-btn" data-i18n="btnTrendSettings">Cài đặt nguồn</button>
                 </div>
               </div>
             </section>
@@ -578,10 +577,13 @@
 
             <div id="ep-dub-banner" class="dub-banner" role="alert" hidden></div>
             <div id="ep-recap-banner" class="recap-stage-panel" hidden></div>
+            <div id="ep-script-banner" class="script-stage-panel" hidden></div>
             <div id="ep-compliance-banner" class="compliance-banner" hidden></div>
+            <div id="ep-version-bar" class="video-ver-bar" hidden></div>
 
             <div class="media-bay">
               <video id="ep-video" controls width="270" height="480" hidden></video>
+              <div id="ep-media-empty" class="ep-media-empty" hidden></div>
               <div class="media-side">
                 <audio id="ep-audio" controls hidden></audio>
                 <div class="thumb-row" id="ep-thumbs"></div>
@@ -775,33 +777,59 @@
     <div class="form-grid">
       <div class="gw-settings-box wide">
         <div class="gw-settings-head">
-          <strong>🤖 Chế độ AI xử lý (Giảm token Antigravity)</strong>
-          <span class="badge" id="set-gw-status">Đang kiểm tra…</span>
+          <strong>🤖 Chế độ AI xử lý &amp; Trạng thái kết nối</strong>
         </div>
         <p class="hint"><strong>Hybrid (Khuyên dùng):</strong> Dịch lồng tiếng, Trend DNA/Vision, Motion &amp; AI Video → Gemini Web (0 token AGY); riêng 3D (<code>threejs-2d3d</code>) &amp; Code Engine mới → Antigravity. <strong>Gemini Web:</strong> Đẩy cả 3D sang Chrome (bật <em>Enhanced</em> bên dưới để bơm đủ Skill + <code>prefabs.js</code> + tự sửa 3D theo ảnh).</p>
-        <div class="gw-settings-row">
-          <label for="set-llm-mode">Chế độ mặc định
-            <select id="set-llm-mode">
-              <option value="antigravity">⚡ Antigravity Agent (IDE — giữ nguyên chế độ cũ)</option>
-              <option value="hybrid">🔀 Hybrid (Khuyên dùng · 3D→AGY, còn lại→Gemini Web)</option>
-              <option value="gemini_web">🌐 Gemini Web (Toàn bộ qua Chrome · 0 token AGY)</option>
-            </select>
-          </label>
-          <div style="display:grid;gap:6px;">
-            <label class="gw-check-lbl">
-              <input type="checkbox" id="set-gw-enhanced" checked>
-              <span>✨ <strong>Gemini Web Enhanced</strong> (Bơm đủ Skill &amp; Luật Vàng, đính kèm nguyên file <code>prefabs.js</code> + world mẫu, tự gửi ảnh <code>stills_qa.jpg</code> để sửa lỗi 3D)</span>
-            </label>
-            <label class="gw-check-lbl">
-              <input type="checkbox" id="set-gw-autopipe" checked>
-              <span>Tự chạy CLI sau khi Gemini Web trả kịch bản (validate → audio:preview → stills)</span>
-            </label>
+        <div class="gw-mode-picker">
+          <div class="llm-mode-switch" id="llm-mode-switch" role="group" aria-label="Chế độ AI xử lý">
+            <button type="button" data-llm-mode="antigravity" aria-pressed="true" title="Gửi toàn bộ tác vụ sang Antigravity Agent">⚡ Antigravity <span class="gw-dot" id="ag-dot-modal" data-state="off" aria-hidden="true"></span></button>
+            <button type="button" data-llm-mode="hybrid" aria-pressed="false" title="Hybrid: Dịch, Trend, Motion & AI Video → Gemini Web (0 token AGY) · Riêng 3D & Code Engine → Antigravity">🔀 Hybrid</button>
+            <button type="button" data-llm-mode="gemini_web" aria-pressed="false" title="Gửi toàn bộ tác vụ sang phiên Gemini Web đã đăng nhập (0 token Antigravity)">🌐 Gemini Web <span class="gw-dot" id="gemini-web-dot-modal" data-state="off" aria-hidden="true"></span></button>
           </div>
         </div>
-        <div class="gw-btn-row">
-          <button type="button" class="btn btn-sm primary" id="btn-gw-login">🔑 Mở Chrome đăng nhập Gemini Web</button>
-          <button type="button" class="btn btn-sm" id="btn-gw-verify">✓ Kiểm tra đăng nhập</button>
-          <button type="button" class="btn btn-sm" id="btn-gw-test">🧪 Test kết nối</button>
+
+        <div class="ai-conn-grid">
+          <div class="ai-conn-card" id="ag-conn-card">
+            <div class="gw-settings-head">
+              <strong>⚡ Antigravity Bridge</strong>
+              <span class="badge" id="set-ag-status">Đang kiểm tra…</span>
+            </div>
+            <p class="hint" id="set-ag-hint">Để tự động kết nối, hãy mở Terminal tích hợp bên trong Antigravity IDE và chạy <code>./scripts/env_node.sh npm run studio</code>.</p>
+            <div class="gw-btn-row">
+              <button type="button" class="btn btn-sm" id="btn-ag-test">🧪 Test kết nối</button>
+              <button type="button" class="btn btn-sm primary" id="btn-ag-switch-gw" hidden>🌐 Chuyển sang Gemini Web</button>
+            </div>
+            <details class="ag-manual-details" id="ag-manual-details">
+              <summary>Kết nối thủ công (nếu chạy ngoài Antigravity)</summary>
+              <div class="ag-manual-form">
+                <input id="set-ag-addr" type="text" placeholder="ANTIGRAVITY_LS_ADDRESS (VD: 127.0.0.1:54321)">
+                <input id="set-ag-token" type="password" placeholder="ANTIGRAVITY_CSRF_TOKEN">
+                <button type="button" class="btn btn-sm" id="btn-ag-connect">🔌 Kết nối</button>
+              </div>
+            </details>
+          </div>
+
+          <div class="ai-conn-card" id="gw-conn-card">
+            <div class="gw-settings-head">
+              <strong>🌐 Gemini Web (0 Token AGY)</strong>
+              <span class="badge" id="set-gw-status">Đang kiểm tra…</span>
+            </div>
+            <div class="gw-settings-checks">
+              <label class="gw-check-lbl">
+                <input type="checkbox" id="set-gw-enhanced" checked>
+                <span>✨ <strong>Gemini Web Enhanced</strong> (Bơm đủ Skill &amp; Luật Vàng, đính kèm <code>prefabs.js</code> + world mẫu, tự gửi ảnh <code>stills_qa.jpg</code>)</span>
+              </label>
+              <label class="gw-check-lbl">
+                <input type="checkbox" id="set-gw-autopipe" checked>
+                <span>Tự chạy CLI sau khi Gemini Web trả kịch bản (validate → audio:preview → stills)</span>
+              </label>
+            </div>
+            <div class="gw-btn-row">
+              <button type="button" class="btn btn-sm primary" id="btn-gw-login">🔑 Mở Chrome đăng nhập</button>
+              <button type="button" class="btn btn-sm" id="btn-gw-verify">✓ Kiểm tra đăng nhập</button>
+              <button type="button" class="btn btn-sm" id="btn-gw-test">🧪 Test kết nối</button>
+            </div>
+          </div>
         </div>
       </div>
 

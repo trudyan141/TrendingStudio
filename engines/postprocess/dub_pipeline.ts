@@ -4,6 +4,16 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { synthesizeWithCache } from '../../core/tts/edge-tts.js';
 import { getAudioDurationSec, synthesizeWithVieNeuCache } from '../../core/tts/vieneu-tts.js';
+import { buildEnhancedAss } from '../../core/subtitles/ass_generator.js';
+import { renderHtmlCanvasSubtitles } from '../../core/subtitles/canvas_renderer.js';
+import { FONTS_DIR } from '../../core/subtitles/fonts.js';
+import { resolveRenderOutputFile } from '../../core/media/video_versions.js';
+import type {
+  DubContentMode,
+  DubRenderEngine,
+  DubSongStyle,
+  SubtitleStyleConfig,
+} from '../../core/subtitles/styles.js';
 
 const require = createRequire(import.meta.url);
 const ffmpegPath = require('ffmpeg-static') as string;
@@ -13,6 +23,19 @@ export type DubAudioMode = 'keep_original' | 'keep_bgm' | 'cc0_bgm';
 export type DubSubMode = 'clean_pill' | 'blur_band' | 'delogo' | 'none';
 export type DubEngine = 'edge' | 'vieneu';
 
+export interface DubWordTiming {
+  start: number;
+  end: number;
+  word: string;
+}
+
+export interface DubMusicAnalysis {
+  bpm: number;
+  energyStepSec: number;
+  energyCurve: number[];
+  beats: number[];
+}
+
 export interface DubSegment {
   id: number;
   start: number;
@@ -20,13 +43,15 @@ export interface DubSegment {
   speaker: string;
   text: string;
   translated: string;
+  /** Optional word-level timestamps from Whisper ASR for karaoke/word-pop pacing. */
+  words?: DubWordTiming[];
   /** Raw Whisper ASR output when OCR corrected `text`. */
   asrText?: string;
   /** Ground-truth burned-in subtitle read by Apple Vision OCR (0 tokens). */
   ocrText?: string;
   /** Character similarity (0..1) between ASR and OCR. */
   ocrMatch?: number;
-  /** How `text` was produced: asr | ocr_verified | ocr_rescued. */
+  /** How `text` was produced: asr | ocr_verified | ocr_rescued | lrc_synced. */
   source?: string;
   /** Source text repaired by LLM when ASR had homophone errors. */
   repairedSource?: string;
@@ -61,6 +86,10 @@ export interface DubQaReport {
 
 export interface DubProject {
   id: string;
+  /** Original episode/dub id when branched into a fresh non-destructive version (_v2, _v3…). */
+  parentId?: string;
+  /** Original inspected folder id inside workspace/trends/inspected/ (shared by forks to avoid re-download). */
+  sourceItemId?: string;
   title?: string;
   sourceUrl?: string;
   sourceTitle?: string;
@@ -74,10 +103,24 @@ export interface DubProject {
   audioMode: DubAudioMode;
   subMode: DubSubMode;
   bilingual?: boolean;
+  /** Content genre routing for Translation Engine v3 & lyric FX. */
+  contentMode?: DubContentMode;
+  /** Song lyric translation style when contentMode === 'song'. */
+  songStyle?: DubSongStyle;
+  /** Optional pasted or LRCLIB-fetched official lyrics used as ground truth for song mode. */
+  referenceLyrics?: string;
+  /** Subtitle render engine: fast libass ASS KFX or high-end Playwright HTML5 Canvas overlay. */
+  renderEngine?: DubRenderEngine;
+  /** Full typography, color, layout, and lyric animation configuration. */
+  subStyle?: SubtitleStyleConfig;
   /** Band covering the old burned-in subtitles + where new subs are placed (fractions of frame height). */
   band?: { yPct: number; hPct: number };
   /** 1-2 sentence story & tone overview in target language for human verification. */
   translationSummary?: string;
+  /** Full beginning-to-end story arc or song emotional arc from Stage 1 Blueprint. */
+  storyArc?: string;
+  /** Explicit speaker-to-speaker pronoun & addressing rules. */
+  pronounMatrix?: string;
   /** Consistent character/slang/tech-term glossary used across all segments. */
   glossary?: DubGlossaryEntry[];
   /** Latest AI translation QA audit report. */
@@ -95,7 +138,6 @@ export interface DubResult {
 }
 
 const MAX_TEMPO = 1.22;
-const FONT_DIR = '/System/Library/Fonts/Supplemental';
 
 function progress(pct: number, msg: string): void {
   process.stderr.write(`PROGRESS:${Math.round(pct)}:${msg}\n`);
@@ -106,12 +148,23 @@ function ff(args: string[], cwd?: string): void {
   if (r.status !== 0) throw new Error(`ffmpeg failed: ${(r.stderr || '').trim().slice(-500)}`);
 }
 
-function probeVideo(path: string): { w: number; h: number; dur: number; hasAudio: boolean } {
+function parseFrameRate(raw?: string): number {
+  if (!raw) return 30;
+  const parts = raw.split('/').map(Number);
+  if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+    const v = parts[0] / parts[1];
+    return Number.isFinite(v) && v >= 10 && v <= 120 ? v : 30;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 10 && n <= 120 ? n : 30;
+}
+
+function probeVideo(path: string): { w: number; h: number; dur: number; fps: number; hasAudio: boolean } {
   const raw = execFileSync(ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', path], {
     encoding: 'utf8',
   });
   const j = JSON.parse(raw) as {
-    streams: Array<{ codec_type: string; width?: number; height?: number }>;
+    streams: Array<{ codec_type: string; width?: number; height?: number; r_frame_rate?: string; avg_frame_rate?: string }>;
     format: { duration?: string };
   };
   const v = j.streams.find((s) => s.codec_type === 'video');
@@ -119,6 +172,7 @@ function probeVideo(path: string): { w: number; h: number; dur: number; hasAudio
     w: v?.width ?? 1080,
     h: v?.height ?? 1920,
     dur: Number(j.format.duration) || 0,
+    fps: parseFrameRate(v?.avg_frame_rate && v.avg_frame_rate !== '0/0' ? v.avg_frame_rate : v?.r_frame_rate),
     hasAudio: j.streams.some((s) => s.codec_type === 'audio'),
   };
 }
@@ -152,71 +206,36 @@ export function defaultCast(project: Pick<DubProject, 'targetLang'>, speakers: A
   return cast;
 }
 
-function wrapText(text: string, maxChars: number): string[] {
-  const words = text.replace(/\s+/g, ' ').trim().split(' ');
-  const lines: string[] = [];
-  let cur = '';
-  for (const w of words) {
-    if ((cur + ' ' + w).trim().length > maxChars && cur) {
-      lines.push(cur);
-      cur = w;
-    } else cur = (cur + ' ' + w).trim();
+function loadOrComputeMusicBeats(projectDir: string, videoPath: string, projectId: string, needed: boolean): DubMusicAnalysis | null {
+  const beatsFile = join(projectDir, 'music_beats.json');
+  if (existsSync(beatsFile)) {
+    try {
+      return JSON.parse(readFileSync(beatsFile, 'utf8')) as DubMusicAnalysis;
+    } catch { /* ignore */ }
   }
-  if (cur) lines.push(cur);
-  return lines;
-}
-
-function assTime(sec: number): string {
-  const s = Math.max(0, sec);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const ss = Math.floor(s % 60);
-  const cs = Math.min(99, Math.round((s - Math.floor(s)) * 100));
-  return `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
-}
-
-const esc = (t: string) => t.replace(/\\/g, '/').replace(/\{/g, '(').replace(/\}/g, ')').replace(/\r?\n/g, ' ');
-
-function buildAss(
-  project: DubProject,
-  timings: Array<{ start: number; end: number; seg: DubSegment }>,
-  W: number,
-  H: number,
-  band: { yPct: number; hPct: number }
-): string {
-  const fs = Math.max(24, Math.round(Math.min(W, H) * (H > W ? 0.052 : 0.058)));
-  const maxChars = Math.max(12, Math.floor((W * 0.86) / (fs * 0.52)));
-  const pill = project.subMode === 'clean_pill';
-  const rawYc = Math.round(H * (band.yPct + band.hPct / 2));
-  const yc = Math.max(Math.round(fs * 1.1), Math.min(H - Math.round(fs * 1.05), rawYc));
-  const style = pill
-    ? `Style: Default,Arial,${fs},&H00FFFFFF,&H00FFFFFF,&HC80A0E17,&HC80A0E17,-1,0,0,0,100,100,0,0,3,12,0,5,60,60,0,1`
-    : `Style: Default,Arial,${fs},&H00FFFFFF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,1,5,2,5,60,60,0,1`;
-  const head = [
-    '[Script Info]',
-    `Title: ${esc(project.title ?? project.id)}`,
-    'ScriptType: v4.00+',
-    `PlayResX: ${W}`,
-    `PlayResY: ${H}`,
-    'WrapStyle: 2',
-    'ScaledBorderAndShadow: yes',
-    '',
-    '[V4+ Styles]',
-    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    style,
-    '',
-    '[Events]',
-    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
-  ];
-  const ev = timings.map(({ start, end, seg }) => {
-    let body = wrapText(esc(seg.translated), maxChars).join('\\N');
-    if (project.bilingual && seg.text) {
-      const src = wrapText(esc(seg.text), Math.floor(maxChars * 1.3)).slice(0, 2).join('\\N');
-      body += `\\N{\\fnArial Unicode MS\\fs${Math.round(fs * 0.68)}\\c&HCCCCCC&}${src}`;
-    }
-    return `Dialogue: 0,${assTime(start)},${assTime(end)},Default,,0,0,0,,{\\an5\\pos(${Math.round(W / 2)},${yc})}${body}`;
-  });
-  return [...head, ...ev, ''].join('\n');
+  const trFile = join(projectDir, 'transcript_source.json');
+  if (existsSync(trFile)) {
+    try {
+      const tr = JSON.parse(readFileSync(trFile, 'utf8')) as { musicAnalysis?: DubMusicAnalysis };
+      if (tr.musicAnalysis?.beats?.length) {
+        writeFileSync(beatsFile, JSON.stringify(tr.musicAnalysis, null, 2));
+        return tr.musicAnalysis;
+      }
+    } catch { /* ignore */ }
+  }
+  if (!needed) return null;
+  const py = existsSync(resolve('.venv/bin/python')) ? resolve('.venv/bin/python') : 'python3';
+  const r = spawnSync(
+    py,
+    ['core/analyze/extract_dub.py', '--video', videoPath, '--out', projectDir, '--ffmpeg', ffmpegPath, '--id', projectId, '--beats-only'],
+    { cwd: resolve('.'), encoding: 'utf8' },
+  );
+  if (r.status === 0 && existsSync(beatsFile)) {
+    try {
+      return JSON.parse(readFileSync(beatsFile, 'utf8')) as DubMusicAnalysis;
+    } catch { /* ignore */ }
+  }
+  return null;
 }
 
 async function synthSegment(
@@ -272,7 +291,11 @@ export function validateProject(p: DubProject): string[] {
   return errs;
 }
 
-export async function renderDub(project: DubProject, projectDir: string): Promise<DubResult> {
+export async function renderDub(
+  project: DubProject,
+  projectDir: string,
+  renderOpts?: { newVersion?: boolean; outFile?: string },
+): Promise<DubResult & { outputFile?: string }> {
   const errs = validateProject(project);
   if (errs.length) throw new Error(errs.join(' '));
 
@@ -382,11 +405,18 @@ export async function renderDub(project: DubProject, projectDir: string): Promis
   }
 
   // ---- video ----
-  progress(80, 'Đang che phụ đề cũ & đốt phụ đề mới…');
   const band = project.band ?? (info.h > info.w ? { yPct: 0.7, hPct: 0.12 } : { yPct: 0.82, hPct: 0.13 });
   const bandY = Math.min(even(info.h * band.yPct), info.h - 4);
   const bandH = Math.min(even(info.h * band.hPct), info.h - bandY - 2);
-  writeFileSync(assPath, buildAss(project, timings, info.w, info.h, band), 'utf8');
+  const needBeats = project.contentMode === 'song' || Boolean(project.subStyle?.lyricEffect && project.subStyle.lyricEffect !== 'none');
+  const music = loadOrComputeMusicBeats(projectDir, videoPath, project.id, needBeats);
+
+  // Always emit a clean Aegisub-ready .ass file (used both for fast render AND user download)
+  writeFileSync(
+    assPath,
+    buildEnhancedAss({ project, timings, width: info.w, height: info.h, band, music }),
+    'utf8',
+  );
 
   const chain: string[] = [];
   let cur = '0:v';
@@ -397,27 +427,52 @@ export async function renderDub(project: DubProject, projectDir: string): Promis
     chain.push(`[${cur}]delogo=x=1:y=${Math.max(1, bandY)}:w=${info.w - 3}:h=${Math.max(2, bandH - 2)}[bg]`);
     cur = 'bg';
   }
-  if (project.subMode !== 'none') {
-    chain.push(`[${cur}]ass=dub.ass:fontsdir=${FONT_DIR}[vout]`);
-  } else if (chain.length) {
-    chain.push(`[${cur}]null[vout]`);
-  }
-  const finalMp4 = join(outDir, 'final.mp4');
-  const videoArgs = chain.length ? ['-filter_complex', chain.join(';'), '-map', '[vout]'] : ['-map', '0:v'];
+  const resolvedOut = resolveRenderOutputFile(outDir, renderOpts);
+  const finalMp4 = resolvedOut.fullPath;
   const audioMap = project.audioMode === 'keep_original' ? (info.hasAudio ? ['-map', '0:a'] : []) : ['-map', '1:a'];
-  ff(
-    [
-      '-i', videoPath,
-      ...audioInputs,
-      ...videoArgs,
-      ...audioMap,
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
-      '-t', total.toFixed(3),
+  const useHtmlCanvas = project.renderEngine === 'html_canvas' && project.subMode !== 'none';
+
+  if (useHtmlCanvas) {
+    progress(76, 'Đang khởi chạy HTML5 Canvas Pro Renderer (hiệu ứng cao cấp)…');
+    await renderHtmlCanvasSubtitles({
+      videoPath,
+      audioInputs,
+      audioMap,
+      preVideoFilterChain: chain,
+      preVideoLabel: cur,
       finalMp4,
-    ],
-    outDir
-  );
+      width: info.w,
+      height: info.h,
+      durationSec: total,
+      fps: Math.min(30, Math.round(info.fps || 30)),
+      project,
+      timings,
+      music,
+      onProgress: (pct, msg) => progress(76 + Math.round(pct * 0.17), msg),
+    });
+  } else {
+    progress(80, 'Đang che phụ đề cũ & đốt phụ đề ASS (libass siêu tốc)…');
+    if (project.subMode !== 'none') {
+      const escapedFontsDir = FONTS_DIR.replace(/:/g, '\\:').replace(/'/g, "\\'");
+      chain.push(`[${cur}]ass=dub.ass:fontsdir=${escapedFontsDir}[vout]`);
+    } else if (chain.length) {
+      chain.push(`[${cur}]null[vout]`);
+    }
+    const videoArgs = chain.length ? ['-filter_complex', chain.join(';'), '-map', '[vout]'] : ['-map', '0:v'];
+    ff(
+      [
+        '-i', videoPath,
+        ...audioInputs,
+        ...videoArgs,
+        ...audioMap,
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
+        '-t', total.toFixed(3),
+        finalMp4,
+      ],
+      outDir,
+    );
+  }
 
   progress(94, 'Đang tạo lưới QA 4x4…');
   try {
@@ -438,18 +493,24 @@ export async function renderDub(project: DubProject, projectDir: string): Promis
     targetLang: project.targetLang,
     audioMode: project.audioMode,
     subMode: project.subMode,
+    contentMode: project.contentMode ?? 'dialogue',
+    songStyle: project.songStyle ?? 'poetic_faithful',
+    renderEngine: useHtmlCanvas ? 'html_canvas' : 'ass_libass',
+    fontFamily: project.subStyle?.fontFamily ?? 'Be Vietnam Pro',
+    lyricEffect: project.subStyle?.lyricEffect ?? 'none',
     bilingual: Boolean(project.bilingual),
     segments: segs.length,
     speakers: Object.keys(project.cast),
     durationSec: Number(total.toFixed(2)),
     lufs,
+    outputFile: resolvedOut.filename,
     warnings,
     createdAt: new Date().toISOString(),
   };
   writeFileSync(join(outDir, 'dub_meta.json'), JSON.stringify(meta, null, 2));
   copyFileSync(join(projectDir, 'dub_project.json'), join(outDir, 'dub_project.json'));
-  progress(100, 'Hoàn tất');
-  return { ok: true, outDir, finalMp4, durationSec: total, lufs, warnings };
+  progress(100, `Hoàn tất (${resolvedOut.filename})`);
+  return { ok: true, outDir, finalMp4, outputFile: resolvedOut.filename, durationSec: total, lufs, warnings };
 }
 
 async function main(): Promise<void> {
@@ -462,7 +523,10 @@ async function main(): Promise<void> {
     console.log(JSON.stringify({ ok: errs.length === 0, errors: errs }));
     process.exit(errs.length ? 1 : 0);
   }
-  const res = await renderDub(project, dirname(projPath));
+  const newVersion = process.argv.includes('--new-version');
+  const outIdx = process.argv.indexOf('--out-file');
+  const outFile = outIdx !== -1 && process.argv[outIdx + 1] ? process.argv[outIdx + 1] : undefined;
+  const res = await renderDub(project, dirname(projPath), { newVersion, outFile });
   console.log(JSON.stringify(res));
 }
 

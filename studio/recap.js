@@ -191,13 +191,18 @@ export function mountRecapPanel(container, item, ctx = {}) {
     fusion: null,
     project: null,
     voices: null,
+    fonts: [],
     bgmCatalog: Array.isArray(ctx.bgmCatalog) ? ctx.bgmCatalog : null,
     errors: [],
     hasFinal: false,
+    versions: [],
+    selectedVersion: null,
     recapId: '',
     srcLang: 'auto',
     dstLang: 'vi',
     busyExtract: false,
+    extractOpen: null,
+    beatsOpen: null,
   };
 
   async function runTrackedStep({ btn, busyText, progWrap, title, detail, opId, fn }) {
@@ -230,9 +235,11 @@ export function mountRecapPanel(container, item, ctx = {}) {
         fusion: res.fusion,
         project: res.project,
         voices: res.voices,
+        fonts: Array.isArray(res.fonts) ? res.fonts : state.fonts,
         bgmCatalog: ov?.bgmCatalog ?? state.bgmCatalog ?? [],
         errors: res.errors ?? [],
         hasFinal: Boolean(res.hasFinal),
+        versions: Array.isArray(res.versions) ? res.versions : [],
         recapId: res.recapId ?? '',
         dstLang: res.project?.config?.targetLang ?? state.dstLang,
       };
@@ -274,11 +281,53 @@ export function mountRecapPanel(container, item, ctx = {}) {
       hidden: 'true',
     });
 
+    const runCreateFreshVersion = async (btnEl, forkMode = 'fresh_extract') => {
+      const opId = `recap-nv-${Date.now()}`;
+      try {
+        const out = await runTrackedStep({
+          btn: btnEl,
+          busyText: forkMode === 'clone' ? (en ? 'Cloning…' : 'Đang nhân bản…') : (en ? 'Creating & analyzing v2…' : 'Đang tạo bản mới & phân tích…'),
+          progWrap,
+          title: forkMode === 'clone'
+            ? (en ? 'Cloning Recap to new version' : 'Nhân bản dự án Review sang bản mới (giữ bản cũ)')
+            : (en ? 'Creating fresh Recap v2 version' : 'Tạo bản mới & phân tích v2 (giữ nguyên bản cũ)'),
+          detail: item.title || item.id,
+          opId,
+          fn: () =>
+            fetch('/api/recap/new-version', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                itemId: item.id,
+                mode: forkMode,
+                sourceLang: srcLangSel.value,
+                targetLang: dstLangSel.value,
+                opId,
+              }),
+            }).then((r) => r.json()),
+        });
+        if (!out.ok) throw new Error(out.error || 'Lỗi tạo bản mới');
+        toast(
+          en
+            ? `Created fresh version ${out.newRecapId} (original untouched)! Run Step 2 (AI Script) → Step 3 (Render).`
+            : `Đã tạo tập mới ${out.newRecapId} (video bản cũ giữ nguyên)! Hãy bấm Bước 2 (AI Viết kịch bản) → Bước 3 (Render).`,
+        );
+        if (manageMode && ctx.onCreatedVersion) {
+          await ctx.onCreatedVersion(out.newRecapId);
+        } else {
+          window.dispatchEvent(new CustomEvent('studio:episodes-changed'));
+          await load();
+        }
+      } catch (err) {
+        toast(`Lỗi: ${err.message}`, 'error');
+      }
+    };
+
     const extractBtn = el('button', {
       type: 'button',
       class: `btn btn-sm${state.fusion ? '' : ' primary'}`,
       text: state.fusion
-        ? (en ? 'Re-extract Movie & Scenes' : '🔄 Phân tích lại phim & cảnh')
+        ? (manageMode ? (en ? '🔄 Overwrite-extract this episode' : '🔄 Phân tích đè bản này') : (en ? 'Re-extract Movie & Scenes' : '🔄 Phân tích lại phim & cảnh'))
         : (en ? '1. Extract Movie & Scenes (0 token)' : '1. Phân tích phim & cảnh (0 token)'),
       onclick: async () => {
         if (state.busyExtract) return;
@@ -339,12 +388,54 @@ export function mountRecapPanel(container, item, ctx = {}) {
       },
     });
 
-    extractRow.append(srcLangSel, dstLangSel, extractBtn, cancelExtractBtn);
+    const freshRecapBtn = state.project
+      ? el('button', {
+          type: 'button',
+          class: 'btn btn-sm primary',
+          text: en ? '🆕 New Version & Fresh v2 Extract (keep old)' : '🆕 Tạo bản mới & Phân tích lại v2 (giữ nguyên bản cũ)',
+          title: en ? 'Creates a brand-new _v2 episode with Demucs vocals-first + large-v3-turbo + Vision OCR + Digest without modifying the old episode.' : 'Tạo tập _v2 mới hoàn toàn với phân tích v2 (Demucs + large-v3-turbo + OCR + Digest), giữ nguyên toàn bộ bản cũ.',
+          onclick: () => runCreateFreshVersion(freshRecapBtn, 'fresh_extract'),
+        })
+      : null;
+
+    const cloneRecapBtn = state.project
+      ? el('button', {
+          type: 'button',
+          class: 'btn btn-sm',
+          text: en ? '📋 Clone to New Version (keep script)' : '📋 Nhân bản sang tập mới (giữ kịch bản hiện tại)',
+          title: en ? 'Copies current timeline & storyboard to a new _v2 episode so you can try another style/voice/angle without modifying the old one.' : 'Tạo bản sao độc lập (_v2…) giữ nguyên timeline & kịch bản để thử phong cách/giọng/góc nhìn mới không ảnh hưởng bản cũ.',
+          onclick: () => runCreateFreshVersion(cloneRecapBtn, 'clone'),
+        })
+      : null;
+
+    extractRow.append(...[srcLangSel, dstLangSel, freshRecapBtn, cloneRecapBtn, extractBtn, cancelExtractBtn].filter(Boolean));
+    const isLegacyFusion = Boolean(
+      state.fusion && (!state.fusion.asrModel || !Array.isArray(state.fusion.blocks) || !state.fusion.blocks.length),
+    );
     if (manageMode && state.fusion && state.project) {
-      const extDet = el('details', { class: 'recap-details' },
-        el('summary', { text: en ? '🔄 Source Film & Re-extract (0 tokens)' : '🔄 Nguồn phim & Phân tích lại mốc cảnh / thoại (0 token)' }),
+      const defaultExtOpen = state.extractOpen !== null ? state.extractOpen : isLegacyFusion;
+      const extDet = el(
+        'details',
+        { class: `recap-details${isLegacyFusion ? ' is-legacy-upgrade' : ''}`, ...(defaultExtOpen ? { open: '' } : {}) },
+        el('summary', {
+          text: isLegacyFusion
+            ? (en
+                ? '⚠️ Legacy v1 Extract (no OCR / large-v3-turbo / Digest) — Create Fresh v2 Version or Re-extract'
+                : '⚠️ Dữ liệu phân tích v1 cũ (chưa có large-v3-turbo / Vision OCR / Digest) — Tạo bản mới v2 hoặc phân tích lại')
+            : (en ? '🔄 Source Film, New Version & Re-extract (0 tokens)' : '🔄 Nguồn phim, Tạo bản mới & Phân tích lại mốc cảnh / thoại (0 token)'),
+        }),
+        isLegacyFusion
+          ? el('p', {
+              class: 'hint',
+              style: 'margin: 6px 0;',
+              text: en
+                ? 'Tip: Click "New Version & Fresh v2 Extract" to create a clean _v2 episode with full v2 extraction while keeping the old episode 100% untouched.'
+                : '💡 Gợi ý: Bấm "🆕 Tạo bản mới & Phân tích lại v2" để tạo hẳn tập _v2 mới có đầy đủ Demucs + Whisper turbo + Vision OCR + Digest mà giữ nguyên toàn bộ bản cũ.',
+            })
+          : null,
         extractRow,
       );
+      extDet.addEventListener('toggle', () => { state.extractOpen = extDet.open; });
       body.append(extDet, progWrap);
     } else {
       body.append(extractRow, progWrap);
@@ -366,15 +457,23 @@ export function mountRecapPanel(container, item, ctx = {}) {
     const cfg = proj.config;
     const fus = state.fusion || { durationSec: proj.sourceDurationSec || 0, sceneCutCount: 0, segmentCount: 0, sourceLang: '?', separation: { available: false } };
 
-    // Fusion summary pills
+    // Fusion summary pills (v2 aware: ASR model, OCR, blocks, Demucs)
     body.append(
       el('div', { class: 'recap-stats-bar' },
         el('span', { class: 'recap-pill', text: `⏱️ Phim gốc: ${fmtSec(fus.durationSec)}` }),
         el('span', { class: 'recap-pill', text: `🎞️ ${fus.sceneCutCount} mốc cảnh` }),
-        el('span', { class: 'recap-pill', text: `💬 ${fus.segmentCount} câu thoại (${fus.sourceLang})` }),
         el('span', {
           class: 'recap-pill',
-          text: fus.separation?.available ? `🎵 Demucs: Sẵn sàng (${fus.separation.engine})` : '🎵 Demucs: Không có (dùng BGM CC0)',
+          text: `💬 ${fus.segmentCount} câu${fus.blockCount ? ` → ${fus.blockCount} khối nén` : ''} (${fus.sourceLang}${fus.asrModel ? ` · ${fus.asrModel}` : ''})`,
+        }),
+        fus.ocr?.available
+          ? el('span', { class: 'recap-pill', text: `👁️ Vision OCR: khớp ${fus.ocr.matched || 0} câu` })
+          : null,
+        el('span', {
+          class: 'recap-pill',
+          text: fus.separation?.available
+            ? `🎵 Demucs: ${fus.separation.mode === 'full_preseparated' ? 'Đã tách sẵn vocal' : 'Tách tự động theo beat'} (${fus.separation.engine})`
+            : '🎵 Demucs: Không có (dùng BGM CC0)',
         }),
       ),
     );
@@ -500,6 +599,18 @@ export function mountRecapPanel(container, item, ctx = {}) {
     updateStyleTip(cfg.style);
     updateRatioLabel();
 
+    const customAngleIn = el('input', {
+      type: 'text',
+      class: 'recap-angle-in',
+      value: cfg.customAngle || '',
+      placeholder: en
+        ? 'Optional Custom Angle (e.g. "Focus on the ironic contrast between luxury price & humble village")…'
+        : 'Góc nhìn / ghi chú riêng của bạn (VD: "Tập trung mổ xẻ giá trị thật của món ăn, cà khịa nhẹ giá đắt")…',
+    });
+    customAngleIn.addEventListener('input', () => {
+      cfg.customAngle = customAngleIn.value.trim() || undefined;
+    });
+
     styleSection.append(
       el('div', { class: 'recap-sec-head' },
         el('strong', { text: en ? '🎭 Style Preset & Recap ↔ Commentary Blend' : '🎭 Chọn Phong cách & Thanh trượt Pha trộn (Hover để xem giải thích)' }),
@@ -513,6 +624,10 @@ export function mountRecapPanel(container, item, ctx = {}) {
         el('span', { class: 'muted', text: '🎛️ Pha trộn:' }),
         ratioSlider,
         ratioLabel,
+      ),
+      el('div', { class: 'recap-angle-wrap' },
+        el('label', { text: en ? '🎯 Creator Custom Angle (Optional — Top Priority for AI)' : '🎯 Góc nhìn riêng của chủ kênh (Tùy chọn — AI ưu tiên bám sát)' }),
+        customAngleIn,
       ),
     );
 
@@ -593,6 +708,30 @@ export function mountRecapPanel(container, item, ctx = {}) {
       cfg.bgmTrack = bgmSel.value || undefined;
     });
 
+    const chkSfx = el('input', { type: 'checkbox' });
+    chkSfx.checked = cfg.enableSfx !== false;
+    chkSfx.addEventListener('change', () => { cfg.enableSfx = chkSfx.checked; });
+
+    const genModeSel = el('select', {},
+      el('option', { value: 'pro', text: en ? '✨ Pro (2-Call + Copyeditor Polish)' : '✨ Pro (2 lượt: Story Bible + Chuốt văn)' }),
+      el('option', { value: 'fast', text: en ? '⚡ Fast (1-Call Economy)' : '⚡ Nhanh (1 lượt siêu tiết kiệm)' }),
+    );
+    genModeSel.value = cfg.generationMode === 'fast' ? 'fast' : 'pro';
+    genModeSel.addEventListener('change', () => { cfg.generationMode = genModeSel.value; });
+
+    const fontOptions = (state.fonts?.length ? state.fonts : [
+      { family: 'Be Vietnam Pro', label: 'Be Vietnam Pro Bold (Chuẩn Việt · Mặc định)' },
+      { family: 'Montserrat', label: 'Montserrat (Hiện đại)' },
+      { family: 'Playfair Display', label: 'Playfair Display (Điện ảnh)' },
+      { family: 'Paytone One', label: 'Paytone One (Đậm Viral)' },
+    ]).map((f) => [f.family, f.label || f.family]);
+    if (cfg.subFont && !fontOptions.some(([fam]) => fam === cfg.subFont)) {
+      fontOptions.unshift([cfg.subFont, cfg.subFont]);
+    }
+    const fontSel = el('select', {}, ...fontOptions.map(([v, l]) => el('option', { value: v, text: l })));
+    fontSel.value = cfg.subFont || 'Be Vietnam Pro';
+    fontSel.addEventListener('change', () => { cfg.subFont = fontSel.value; });
+
     guardSection.append(
       el('div', { class: 'recap-sec-head' }, el('strong', { text: '🛡️ Bảo vệ Bản quyền, Đổi tên Nhân vật & Giọng đọc' })),
       el('div', { class: 'recap-check-grid' },
@@ -608,11 +747,17 @@ export function mountRecapPanel(container, item, ctx = {}) {
           class: 'recap-chk',
           title: 'Tự động phát hiện tên nhân vật / tên phim gốc rồi bịa biệt danh tiếng Việt nhất quán (VD: Anh Hùng, Tiểu Mỹ, Lão Hắc) để tránh trùng từ khóa IP bản quyền và kể chuyện gần gũi hơn!',
         }, chkAlias, el('span', { text: '🎭 Tự động bịa / đổi tên nhân vật tránh bản quyền' })),
+        el('label', {
+          class: 'recap-chk',
+          title: 'Chèn hiệu ứng âm thanh nhẹ (whoosh/slam/ding/pop) ở điểm Hook, Plot Twist và Chốt điểm.',
+        }, chkSfx, el('span', { text: '🔊 Chèn hiệu ứng SFX nhấn nhịp (Hook / Twist / Chấm điểm)' })),
       ),
       el('div', { class: 'recap-select-grid' },
+        el('label', {}, el('span', { text: 'Chế độ AI viết' }), genModeSel),
         el('label', {}, el('span', { text: 'Micro-cut tối đa' }), maxClipSel),
         el('label', {}, el('span', { text: 'Khung hình' }), aspectSel),
         el('label', {}, el('span', { text: 'Phụ đề' }), subSel),
+        el('label', {}, el('span', { text: 'Font phụ đề Việt' }), fontSel),
         el('label', {}, el('span', { text: 'Giọng review' }), wrapVoiceSelectWithPlay(voiceSel, () => {
           const [eng, ...rest] = voiceSel.value.split(':');
           return { language: cfg.targetLang, ttsEngine: eng === 'vieneu' ? 'vieneu' : 'edge', voice: rest.join(':') };
@@ -742,9 +887,149 @@ export function mountRecapPanel(container, item, ctx = {}) {
       onclick: () => load(),
     });
 
-    genRow.append(genBtn, saveBtn, reloadBtn);
+    const polishBtn = proj.beats?.length
+      ? el('button', {
+          type: 'button',
+          class: 'btn btn-sm',
+          text: '✨ Chuốt lại văn (Reflection)',
+          title: 'Biên tập viên bản xứ đọc lại toàn bộ lời bình, diệt văn AI & làm mượt câu văn (0 token trên Gemini Web)',
+          onclick: async () => {
+            const opId = `recap-pol-${Date.now()}`;
+            try {
+              const out = await runTrackedStep({
+                btn: polishBtn,
+                busyText: 'Đang chuốt mượt lời bình…',
+                progWrap,
+                title: 'Biên tập viên bản xứ chuốt mượt kịch bản',
+                detail: proj.title || item.id,
+                opId,
+                fn: () =>
+                  fetch('/api/recap/polish', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ itemId: item.id, project: proj, opId }),
+                  }).then((r) => r.json()),
+              });
+              if (!out.ok) throw new Error(out.error || 'Lỗi chuốt văn');
+              state.project = out.project;
+              state.errors = out.errors ?? [];
+              toast(`Đã chuốt mượt ${out.fixedCount || 0} đoạn lời bình!`);
+              if (manageMode) await ctx.onSaved?.(out.project);
+              render();
+            } catch (err) {
+              toast(`Lỗi: ${err.message}`, 'error');
+            }
+          },
+        })
+      : null;
+
+    const resolveClipsBtn = proj.beats?.length
+      ? el('button', {
+          type: 'button',
+          class: 'btn btn-sm',
+          text: '🧩 Tự ghép Multi-Clip (0 token)',
+          title: 'Chạy bộ ghép cảnh Local & Linter (snap sceneCuts, né quảng cáo, không cắt cụt thoại gốc — 0 token)',
+          onclick: async () => {
+            const out = await fetch('/api/recap/resolve-clips', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ itemId: item.id, project: proj }),
+            }).then((r) => r.json());
+            if (!out.ok) {
+              toast(`Lỗi ghép cảnh: ${out.error}`, 'error');
+              return;
+            }
+            state.project = out.project;
+            state.errors = out.errors ?? [];
+            toast(`Đã ghép chuẩn ${out.report?.multiClipBeatsCount || 0} đoạn Multi-Clip & snap ${out.report?.dialogueSnappedCount || 0} câu thoại gốc!`);
+            render();
+          },
+        })
+      : null;
+
+    genRow.append(...[genBtn, polishBtn, resolveClipsBtn, saveBtn, reloadBtn].filter(Boolean));
 
     body.append(durSection, styleSection, guardSection, monBox, genRow);
+
+    // --- Story Bible, Auto-Skipped Ads & Linter Stats (v2) ---
+    if (proj.storyBible || proj.linterReport) {
+      const GENRE_LABELS = {
+        movie_drama: '🎬 Phim điện ảnh / Phim bộ',
+        anime_donghua: '🎌 Anime / Hoạt hình',
+        food_travel_vlog: '🍜 Vlog Ẩm thực / Du lịch',
+        documentary_knowledge: '📚 Tài liệu / Kiến thức',
+        tech_product: '📱 Công nghệ / Sản phẩm',
+        comedy_skit: '🎭 Tiểu phẩm / Hài',
+        general: '🎥 Nội dung tổng hợp',
+      };
+      const sb = proj.storyBible;
+      const lr = proj.linterReport;
+      const gs = proj.lastGenStats;
+      const bibleDet = el('details', { class: 'recap-bible-box', open: 'open' });
+      bibleDet.append(
+        el('summary', {},
+          el('span', { text: '📖 Bản đồ Nội dung (Story Bible v2 · Lọc Quảng cáo · Linter)' }),
+          sb?.sourceGenre
+            ? el('span', { class: 'recap-genre-pill', text: GENRE_LABELS[sb.sourceGenre] || sb.sourceGenre })
+            : null,
+          sb?.adRanges?.length
+            ? el('span', { class: 'recap-ad-pill', text: `🚫 Đã loại ${sb.adRanges.length} vùng QC` })
+            : null,
+        ),
+      );
+      const grid = el('div', { class: 'recap-bible-grid' });
+      if (sb?.premise) {
+        grid.append(el('div', {}, el('strong', { text: '🎯 Cốt lõi: ' }), el('span', { text: sb.premise })));
+      }
+      if (sb?.storyArc) {
+        grid.append(el('div', {}, el('strong', { text: '🗺️ Mạch truyện: ' }), el('span', { text: sb.storyArc })));
+      }
+      if (sb?.adRanges?.length) {
+        grid.append(
+          el('div', { class: 'recap-bible-row' },
+            el('strong', { text: '🚫 Vùng QC đã khóa cắt:' }),
+            ...sb.adRanges.map((a) =>
+              el('span', {
+                class: 'recap-ad-pill',
+                text: `${fmtSec(a.start)}–${fmtSec(a.end)}${a.brand ? ` (${a.brand})` : ''}`,
+              }),
+            ),
+          ),
+        );
+      }
+      if (sb?.verifiedFacts?.length) {
+        grid.append(
+          el('div', { class: 'recap-bible-row' },
+            el('strong', { text: '✅ Sự kiện/Tên riêng đã chuẩn hóa (OCR+ASR):' }),
+            ...sb.verifiedFacts.slice(0, 8).map((f) => el('span', { class: 'recap-fact-pill', text: f })),
+          ),
+        );
+      }
+      if (sb?.ratingBreakdown?.length) {
+        grid.append(
+          el('div', { class: 'recap-bible-row' },
+            el('strong', { text: '⭐ Chi tiết điểm:' }),
+            ...sb.ratingBreakdown.map((r) => el('span', { class: 'recap-genre-pill', text: `${r.label}: ${r.score}` })),
+          ),
+        );
+      }
+      const miniParts = [];
+      if (gs) {
+        miniParts.push(`AI: ${gs.engine === 'gemini_web' ? 'Gemini Web (0 token)' : `${gs.model || 'Gemini API'} (${gs.tokensUsed ? `${gs.tokensUsed.toLocaleString()} tokens` : 'API'})`}`);
+        miniParts.push(`Chế độ: ${gs.mode === 'fast' ? 'Nhanh 1 lượt' : 'Pro 2 lượt'}`);
+        if (typeof gs.reflectionFixes === 'number') miniParts.push(`Chuốt văn: ${gs.reflectionFixes} đoạn`);
+      }
+      if (lr) {
+        miniParts.push(`Số từ: ${lr.totalWords}/${lr.targetWords} (~${fmtSec(lr.estimatedDurationSec)})`);
+        miniParts.push(`Multi-clip: ${lr.multiClipBeatsCount} đoạn`);
+        miniParts.push(`Snap thoại gốc: ${lr.dialogueSnappedCount}`);
+      }
+      if (miniParts.length) {
+        grid.append(el('div', { class: 'recap-stats-mini' }, ...miniParts.map((t) => el('span', { text: `• ${t}` }))));
+      }
+      bibleDet.append(grid);
+      body.append(bibleDet);
+    }
 
     // Character Aliases Table (when generated or aliasCharacters is ON)
     if (proj.characterAliases?.length || cfg.aliasCharacters) {
@@ -857,13 +1142,14 @@ export function mountRecapPanel(container, item, ctx = {}) {
             commentaryNote: '',
             speed: 1,
           });
+          state.beatsOpen = true;
           render();
         },
       });
 
       sbWrap.append(
         el('div', { class: 'recap-sec-head' },
-          el('strong', { text: `🎬 Bảng Storyboard (${proj.beats.length} đoạn — sửa trực tiếp trước khi Render)` }),
+          el('strong', { text: `🎬 Tiêu đề & Thông tin Storyboard (${proj.beats.length} đoạn)` }),
           addBeatBtn,
         ),
         titleIn,
@@ -878,8 +1164,14 @@ export function mountRecapPanel(container, item, ctx = {}) {
       proj.beats.forEach((b, idx) => {
         const startIn = el('input', { type: 'number', step: '0.1', value: String(b.clipStart), class: 'recap-num-in' });
         const endIn = el('input', { type: 'number', step: '0.1', value: String(b.clipEnd), class: 'recap-num-in' });
-        startIn.addEventListener('change', () => { b.clipStart = Number(startIn.value) || 0; });
-        endIn.addEventListener('change', () => { b.clipEnd = Number(endIn.value) || b.clipStart + 3; });
+        startIn.addEventListener('change', () => {
+          b.clipStart = Number(startIn.value) || 0;
+          b.clips = [{ start: b.clipStart, end: Math.max(b.clipStart + 0.8, b.clipEnd) }];
+        });
+        endIn.addEventListener('change', () => {
+          b.clipEnd = Number(endIn.value) || b.clipStart + 3;
+          b.clips = [{ start: b.clipStart, end: Math.max(b.clipStart + 0.8, b.clipEnd) }];
+        });
 
         const ownerSel = el('select', { class: 'recap-owner-sel' },
           el('option', { value: 'narration', text: '🎙️ Lời bình' }),
@@ -922,16 +1214,42 @@ export function mountRecapPanel(container, item, ctx = {}) {
           },
         });
 
+        const sfxSel = el('select', { class: 'recap-owner-sel', title: 'Hiệu ứng âm thanh đầu đoạn' },
+          ...[
+            ['none', '🔇 SFX'],
+            ['whoosh', '💨 Whoosh'],
+            ['slam', '💥 Slam'],
+            ['ding', '🔔 Ding'],
+            ['pop', '✨ Pop'],
+          ].map(([v, l]) => el('option', { value: v, text: l })),
+        );
+        sfxSel.value = b.sfxCue || 'none';
+        sfxSel.addEventListener('change', () => { b.sfxCue = sfxSel.value; });
+
+        const multiClipTag =
+          Array.isArray(b.clips) && b.clips.length > 1
+            ? el('span', {
+                class: 'recap-multiclip-tag',
+                title: b.clips.map((c) => `${c.start}–${c.end}s`).join(' | '),
+                text: `🎞️ ${b.clips.length} shots`,
+              })
+            : null;
+
+        const actTag = b.act ? el('span', { class: 'recap-act-tag', text: b.act }) : null;
+
         list.append(
           el('div', { class: `recap-beat-card owner-${b.audioOwner}` },
             el('div', { class: 'recap-beat-meta' },
               el('strong', { text: `#${idx + 1}` }),
+              actTag,
               el('span', { class: 'muted', text: 'Cắt:' }),
               startIn,
               el('span', { text: '–' }),
               endIn,
               el('span', { class: 'muted', text: 's' }),
+              multiClipTag,
               ownerSel,
+              sfxSel,
               noteIn,
               delBtn,
             ),
@@ -939,61 +1257,108 @@ export function mountRecapPanel(container, item, ctx = {}) {
           ),
         );
       });
-      sbWrap.append(list);
+      const defaultBeatsOpen =
+        state.beatsOpen !== null ? state.beatsOpen : !state.hasFinal || proj.beats.length <= 12;
+      const multiCount = proj.beats.filter((b) => Array.isArray(b.clips) && b.clips.length > 1).length;
+      const beatsDet = el(
+        'details',
+        { class: 'recap-details', ...(defaultBeatsOpen ? { open: '' } : {}) },
+        el('summary', {
+          text: en
+            ? `✏️ Manual Storyboard Beats Editor (${proj.beats.length} beats${multiCount ? ` · 🎞️ ${multiCount} multi-clip` : ''})`
+            : `✏️ Sửa tay từng đoạn Storyboard (${proj.beats.length} đoạn${multiCount ? ` · 🎞️ ${multiCount} multi-clip` : ''})`,
+        }),
+        list,
+      );
+      beatsDet.addEventListener('toggle', () => { state.beatsOpen = beatsDet.open; });
+      sbWrap.append(beatsDet);
       body.append(sbWrap);
 
       if (proj.beats.length > 0) {
         // --- Step 3: Render ---
+        const versions = Array.isArray(state.versions) ? state.versions : [];
+        const externalVer = typeof ctx.getSelectedVersion === 'function' ? ctx.getSelectedVersion() : null;
+        if (externalVer && versions.some((v) => v.filename === externalVer)) {
+          state.selectedVersion = externalVer;
+        } else if (!state.selectedVersion || !versions.some((v) => v.filename === state.selectedVersion)) {
+          state.selectedVersion = versions[0]?.filename || 'final.mp4';
+        }
         const renderRow = el('div', { class: 'recap-row recap-render-row' });
+        const runRecapRender = async (btnEl, { newVersion = false } = {}) => {
+          const opId = `recap-ren-${Date.now()}`;
+          try {
+            await runTrackedStep({
+              btn: btnEl,
+              busyText: 'Đang render video…',
+              progWrap,
+              title: newVersion ? 'Render bản mới Review & Tóm tắt (0 token)' : 'Render Video Review & Tóm tắt (0 token)',
+              detail: proj.title || item.id,
+              opId,
+              fn: async () => {
+                const targetOut = (typeof ctx.getSelectedVersion === 'function' ? ctx.getSelectedVersion() : null) || state.selectedVersion;
+                const payload = { itemId: item.id, project: proj, opId, newVersion };
+                if (!newVersion && state.hasFinal && targetOut) {
+                  payload.outFile = targetOut;
+                }
+                const out = await fetch('/api/recap/render', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                }).then((r) => r.json());
+                if (!out.ok) throw new Error(out.error || 'Lỗi khởi chạy render');
+                await new Promise((resolveDone, rejectDone) => {
+                  const iv = setInterval(async () => {
+                    const p = await fetch(`/api/progress?id=${encodeURIComponent(opId)}`).then((r) => r.json()).catch(() => null);
+                    const st = p?.progress?.status;
+                    if (st === 'done') {
+                      clearInterval(iv);
+                      resolveDone(st);
+                    } else if (st === 'error') {
+                      clearInterval(iv);
+                      rejectDone(new Error(p?.progress?.message || 'Render lỗi'));
+                    }
+                  }, 1200);
+                });
+              },
+            });
+            if (newVersion) state.selectedVersion = null;
+            toast(
+              newVersion
+                ? 'Đã render bản mới video Review thành công!'
+                : manageMode
+                  ? 'Đã render lại video Review thành công!'
+                  : 'Đã render xong video Review! Mở Tab 3 để xem & tải về.',
+            );
+            if (manageMode) await ctx.onRendered?.({ newVersion });
+            else window.dispatchEvent(new CustomEvent('studio:episodes-changed'));
+            await load();
+          } catch (err) {
+            toast(`Lỗi render: ${err.message}`, 'error');
+          }
+        };
+
         const renderBtn = el('button', {
           type: 'button',
           class: 'btn btn-sm primary',
-          text: manageMode
-            ? '🎬 Lưu & Render lại Video (0 token · -14 LUFS)'
-            : '🎬 3. Render Video Review & Tóm tắt (0 token · -14 LUFS)',
-          onclick: async () => {
-            const opId = `recap-ren-${Date.now()}`;
-            try {
-              await runTrackedStep({
-                btn: renderBtn,
-                busyText: 'Đang render video…',
-                progWrap,
-                title: 'Render Video Review & Tóm tắt (0 token)',
-                detail: proj.title || item.id,
-                opId,
-                fn: async () => {
-                  const out = await fetch('/api/recap/render', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ itemId: item.id, project: proj, opId }),
-                  }).then((r) => r.json());
-                  if (!out.ok) throw new Error(out.error || 'Lỗi khởi chạy render');
-                  await new Promise((resolveDone, rejectDone) => {
-                    const iv = setInterval(async () => {
-                      const p = await fetch(`/api/progress?id=${encodeURIComponent(opId)}`).then((r) => r.json()).catch(() => null);
-                      const st = p?.progress?.status;
-                      if (st === 'done') {
-                        clearInterval(iv);
-                        resolveDone(st);
-                      } else if (st === 'error') {
-                        clearInterval(iv);
-                        rejectDone(new Error(p?.progress?.message || 'Render lỗi'));
-                      }
-                    }, 1200);
-                  });
-                },
-              });
-              state.hasFinal = true;
-              toast(manageMode ? 'Đã render lại video Review thành công!' : 'Đã render xong video Review! Mở Tab 3 để xem & tải về.');
-              if (manageMode) await ctx.onRendered?.();
-              else window.dispatchEvent(new CustomEvent('studio:episodes-changed'));
-              render();
-            } catch (err) {
-              toast(`Lỗi render: ${err.message}`, 'error');
-            }
-          },
+          text: state.hasFinal
+            ? `🎬 Lưu & Render đè (${state.selectedVersion})`
+            : manageMode
+              ? '🎬 Lưu & Render Video (0 token · -14 LUFS)'
+              : '🎬 3. Render Video Review & Tóm tắt (0 token · -14 LUFS)',
+          onclick: () => runRecapRender(renderBtn, { newVersion: false }),
         });
         renderRow.append(renderBtn);
+
+        if (state.hasFinal) {
+          const newVerBtn = el('button', {
+            type: 'button',
+            class: 'btn btn-sm',
+            text: '➕ Render bản mới',
+            title: 'Tạo version mới (v2, v3…) không ghi đè bản cũ',
+            onclick: () => runRecapRender(newVerBtn, { newVersion: true }),
+          });
+          renderRow.append(newVerBtn);
+        }
 
         if (state.hasFinal && !manageMode) {
           renderRow.append(
@@ -1006,6 +1371,64 @@ export function mountRecapPanel(container, item, ctx = {}) {
           );
         }
         body.append(renderRow);
+
+        if (state.hasFinal && versions.length > 0 && !manageMode) {
+          const activeFile = state.selectedVersion || versions[0].filename;
+          const verBar = el('div', { class: 'video-ver-bar' });
+          const verLabel = el('strong', {
+            class: 'dub-h',
+            text: `✅ Video đã xuất (${versions.length > 1 ? `${versions.length} phiên bản` : activeFile})`,
+          });
+          const pillsWrap = el('div', { class: 'video-ver-pills' });
+          versions.forEach((v) => {
+            const pill = el('button', {
+              type: 'button',
+              class: `ver-pill${v.filename === activeFile ? ' is-active' : ''}`,
+              text: v.filename,
+              title: `${v.filename} · ${(v.sizeBytes / (1024 * 1024)).toFixed(1)} MB`,
+              onclick: () => {
+                state.selectedVersion = v.filename;
+                render();
+              },
+            });
+            pillsWrap.append(pill);
+          });
+          const renameBtn = el('button', {
+            type: 'button',
+            class: 'btn btn-sm ver-rename-btn',
+            text: '✏️ Đổi tên',
+            onclick: async () => {
+              const curStem = activeFile.replace(/\.mp4$/i, '');
+              const nextName = window.prompt(`Đổi tên bản "${activeFile}" (không cần gõ .mp4):`, curStem);
+              if (!nextName || nextName.trim() === curStem) return;
+              const out = await fetch(`/api/episodes/${encodeURIComponent(state.recapId)}/versions/rename`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ from: activeFile, to: nextName.trim() }),
+              }).then((r) => r.json());
+              if (!out.ok) {
+                toast(out.error || 'Đổi tên thất bại', 'error');
+                return;
+              }
+              state.selectedVersion = out.filename;
+              toast(`Đã đổi tên thành ${out.filename}`);
+              window.dispatchEvent(new CustomEvent('studio:episodes-changed'));
+              await load();
+            },
+          });
+          verBar.append(verLabel, pillsWrap, renameBtn);
+          body.append(
+            el('div', { class: 'dub-final-box' },
+              verBar,
+              el('video', {
+                controls: '',
+                preload: 'metadata',
+                class: 'dub-video',
+                src: `/media/output/${encodeURIComponent(state.recapId)}/${encodeURIComponent(activeFile)}?t=${Date.now()}`,
+              }),
+            ),
+          );
+        }
       }
     }
   }

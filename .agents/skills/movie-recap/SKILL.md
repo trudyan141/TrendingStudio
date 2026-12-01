@@ -1,44 +1,42 @@
 ---
 name: movie-recap
-description: Use this skill when creating a Movie Review, Movie Recap, or Film Commentary storyboard (`workspace/recap/<id>/recap_project.json`) from an extracted `timeline_fusion.json` and contact sheets, with selectable target duration, style + commentary blend, Audio Ownership (narration vs original dialogue), and optional character name aliasing for copyright safety.
+description: Use this skill when creating a Movie Review, Movie Recap, or Film Commentary storyboard (`workspace/recap/<id>/recap_project.json`) from an extracted `timeline_digest.txt` and timestamped `contact_01.jpg`, with Story Bible, 4 Style Writing Bibles, Copyeditor Reflection, and 0-token Local Visual Matcher + Linter.
 ---
 
-# Movie Review & Recap Director Skill (`TrendingStudio`)
+# Movie Review & Recap Director Skill v2 (`TrendingStudio`)
 
 ## When to Use
 - When the user triggers **Sub-tab 3 (`🍿 Review & Tóm tắt phim`)** in Antigravity mode, or asks to write/refine a movie recap or film review script for an extracted video in `workspace/recap/<recap_id>/`.
 
-## Input Files (Zero-Token Contract)
-1. `workspace/recap/<recap_id>/timeline_fusion.json` — full-length scene cuts (`sceneCuts`), timestamped `segments` (ASR), and `chapters`.
-2. `workspace/recap/<recap_id>/recap_project.json` — active `config` (`targetDurationSec`, `style`, `commentaryRatio`, `audioOwnership`, `removeOriginalMusic`, `maxContinuousClipSec`, `aliasCharacters`, `targetLang`).
-3. `workspace/recap/<recap_id>/contact_01.jpg` *(and `contact_02.jpg` if present)* — 4x4 visual contact sheets spanning the video.
+## Ultra-Lean Input Contract (6x Fewer Tokens!)
+1. **`workspace/recap/<recap_id>/timeline_digest.txt`** *(READ THIS FIRST — DO NOT read bulky `timeline_fusion.json`!)* — 100% story coverage compressed into timestamped semantic blocks `B1[0-14s S0]...` with OCR homophone corrections & audio peaks.
+2. **`workspace/recap/<recap_id>/contact_01.jpg`** — Single 4×4 contact sheet with `[MM:SS]` burned into every tile.
+3. **`workspace/recap/<recap_id>/recap_project.json`** — Active `config` (`targetDurationSec`, `style`, `commentaryRatio`, `customAngle`, `audioOwnership`, `maxContinuousClipSec`, `aliasCharacters`, `targetLang`).
 
-## Mandatory Production Rules
-1. **Exact Duration & Word Budget:**
-   - Vietnamese: `~175 words/min` (`narrationSec ≈ targetDurationSec * (audioOwnership ? 0.82 : 0.96)`).
-   - English: `~160 words/min`.
-   - Never exceed `±12%` of the word budget.
-2. **Opening Title & Hook (`0–5s`) — Make Premise Immediately Clear:**
-   - Use `translatedTitle` (when available) as the core premise for `hookTitle` (6–14 crisp words displayed as the Opening Title Banner at `0–4.5s`) AND Beat #1's opening narration.
-   - Viewers MUST know within the first 3–5 seconds **what the video/story is about and what the central question/conflict is** — never start with vague side details or *"Xin chào các bạn"*.
-3. **Direct Storytelling & Substance Commentary (NO Meta-Video Filler):**
-   - NEVER write meta-commentary explaining how the source video was scripted, edited, or filmed (BANNED: *"kịch bản khéo léo lồng ghép..."*, *"chiêu giữ chân khán giả của ê-kíp..."*, *"biên tập viên nghiên cứu..."*, *"góc quay flycam / cú lia máy / cảnh quay cận..."*, *"chèn tư liệu cũ / đồ họa tối giản..."*, *"từ vlog thành phim tài liệu..."*).
-   - Speak directly about **what happens, what characters do/feel/risk, and sharp commentary on the events, logic, value, or irony inside the story** (save any brief overall verdict for the final 1–2 beats).
-4. **Auto-Cut Sponsored Ads & Product Placements:**
-   - Automatically detect any **sponsored ad reads, brand integrations, product showcases, promo codes, or unrelated car/app/merch pitches** inside the transcript/chapters and **OMIT those timestamp ranges completely** from `beats[]` and `characterAliases[]`.
-   - NEVER include ad clips or narrate *"đến phút thứ ba, mục đích quảng bá sản phẩm bắt đầu lộ diện..."* (only cover a product if the entire video's main subject is reviewing that product).
-5. **Style & Blend Ratio (`commentaryRatio`):**
-   - `story_recap`: 3-act dramatic hook → escalating tension → twist/payoff.
-   - `review_critique`: weave strengths, flaws, character logic, and value judgments directly into the story, and assign a `ratingScore` (e.g., `"8.4/10"`).
-   - `funny_roast`: witty, sarcastic commentary on plot holes and character logic.
-   - `deep_analysis`: symbolism, psychology, foreshadowing, and human stakes (highest Fair Use / YPP safety).
-   - Respect `commentaryRatio` (`0–100%`): when `>= 50%`, weave original commentary about the events/characters/stakes into almost every beat (never about video editing).
-6. **Audio Ownership (`audioOwnership: true`):**
-   - Mix `78–85%` `narration` beats with `15–22%` punchy `original_dialogue` or `action_sound` beats (`2–4s` each).
-   - For `original_dialogue` beats, put the translated actor quote in `originalQuote` and leave `narrationText` empty.
-7. **Copyright & Micro-Cut Guard:**
-   - Snap `[clipStart, clipEnd]` near real `sceneCuts`, keep `(clipEnd - clipStart) <= maxContinuousClipSec` (default `4.0s`) whenever possible.
-   - **Character Aliasing (`aliasCharacters: true`):** Detect EVERY original character/movie/franchise name and replace it consistently with a fun, safe nickname (e.g. `"Anh Hùng"`, `"Tiểu Mỹ"`, `"Lão Hắc"`). Populate `characterAliases: [{ original, alias, role }]` and NEVER mention the original trademarked names in `hookTitle` or `beats[].narrationText`. (Do NOT alias skipped sponsor brand names.)
+## Mandatory 3-Step Workflow (Zero Timestamp Math!)
 
-## Output Contract
-Update ONLY `title`, `hookTitle`, `ratingScore`, `characterAliases`, and `beats[]` inside `workspace/recap/<recap_id>/recap_project.json`, preserving all other fields.
+### Step 1 — Whole-Video Story Bible + Master Narrative Script
+1. Read **100%** of `timeline_digest.txt` + inspect `contact_01.jpg` BEFORE writing a single word.
+2. Populate `storyBible`:
+   - `sourceGenre`: `movie_drama | anime_donghua | food_travel_vlog | documentary_knowledge | tech_product | comedy_skit | general` — **NEVER call a food/travel vlog a "bộ phim" or a shop owner an "actor"!**
+   - `premise`, `storyArc` (complete opening → climax → ending), `adRanges` (detect and EXCLUDE every sponsored ad/mid-roll product placement!), `verifiedFacts` (corrected proper nouns/numbers from OCR+ASR), `pronounGuide`, and `ratingBreakdown` (3 criteria when `style === 'review_critique'`).
+3. Follow the exact **Style Writing Bible** matching `config.style` + prioritize `config.customAngle` (if set):
+   - **`story_recap` *(🎬 Tóm tắt Kịch tính)*:** 3rd-person immersive present tense; 5s In Media Res cold open → setup → escalating conflict with 2–3 Open Loops → twist/climax + echo; alternate punchy 5–9 word tension lines with flowing narrative lines.
+   - **`review_critique` *(⭐ Review & Chấm điểm)*:** Relatable Vietnamese critic (*"mình / anh em"* or *"chúng ta"*); paradox/value hook → tight 25–35% premise → 2–3 concrete pros/cons grounded in real events/choices → decisive Verdict + `ratingScore` + 3-criterion `ratingBreakdown`.
+   - **`funny_roast` *(😂 Hài hước / Châm biếm)*:** Smart conversational roast (*"mình / anh em"*); instant ironic hook → deadpan setup into unexpected analogy/punchline → keep absurd self-own `original_dialogue` → callback closer. Zero cringe teen-slang.
+   - **`deep_analysis` *(🧠 Phân tích Ẩn ý)*:** Thoughtful essayist (*"chúng ta"* / 3rd-person); Central Thesis hook → peel 3 layers (surface event → hidden psychology → human irony/symbolism) → circular closer.
+4. **Spoken Oral Flow & Anchor Blocks:**
+   - Word budget: Vietnamese `~175 WPM` (`narrationSec ≈ targetDurationSec * (audioOwnership ? 0.82 : 0.96)`), English `~160 WPM` (`±12%`).
+   - Each `narration` beat can be **1–3 connected spoken sentences** (`15–45 words`) with `act` (`hook|setup|rising|twist|climax|verdict`), `delivery`, `sfxCue`, and **`anchorBlock` (or `anchorBlocks: [startB, endB]`)** — DO NOT manually calculate `clipStart`/`clipEnd`!
+   - For `original_dialogue` beats (`15–22%` when `audioOwnership: true`), put translated quote in `originalQuote`, leave `narrationText` empty, and include a few exact source words in `quoteHint` so the local matcher snaps to exact `word_timestamps`.
+
+### Step 2 — Native Vietnamese Copyeditor Self-Reflection
+- Read the ENTIRE drafted `narrationText` sequence aloud as a standalone Vietnamese audio script:
+  - Eliminate ALL AI-slop & meta-commentary (*"thực sự là"*, *"mang lại cảm giác"*, *"cho thấy sự"*, *"gói gọn hoàn hảo"*, *"khép lại trọn vẹn"*, *"kịch bản khéo léo"*, *"chiêu giữ chân khán giả"*, *"ê-kíp"*, *"góc quay flycam"*).
+  - Smooth transitions between beats, vary sentence length, verify `verifiedFacts`, confirm zero ads leaked in, and confirm `characterAliases` consistency when `aliasCharacters: true`.
+
+### Step 3 — Run 0-Token Local Visual Matcher & Linter
+- Save `title`, `hookTitle`, `ratingScore`, `storyBible`, `characterAliases`, and `beats[]` into `workspace/recap/<recap_id>/recap_project.json`.
+- Immediately run:
+  `./scripts/env_node.sh npm run recap:resolve-clips -- --project workspace/recap/<recap_id>/recap_project.json`
+- This 0-token local script resolves multi-clip B-roll (`clips[]`) snapped to `sceneCuts`, snaps every `original_dialogue` beat to exact `word_timestamps` (0% mid-sentence cutoff!), blocks all `adRanges`, removes flash frames, and writes `linterReport`!

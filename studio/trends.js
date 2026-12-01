@@ -2594,7 +2594,10 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
               message: out.reason || 'Chưa kết nối cầu nối Antigravity — đã sao chép lệnh code Engine mới vào clipboard.',
             });
             renderInspector();
-            toast(out.reason || 'Đã sao chép lệnh code Engine mới để dán vào chat Antigravity.', 'error');
+            toast(out.reason || 'Đã sao chép lệnh code Engine mới để dán vào chat Antigravity.', 'error', {
+              actionLabel: '⚙️ Mở Cài đặt kết nối',
+              onAction: () => openSettingsDialog(),
+            });
           }
         } finally {
           task.done();
@@ -3398,7 +3401,8 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
 
     // Settings dialog
     const settingsDlg = $('#trend-settings-dialog');
-    $('#trend-settings-btn')?.addEventListener('click', () => openSettingsDialog());
+    $('#topbar-settings-btn')?.addEventListener('click', () => openSettingsDialog());
+    window.addEventListener('studio:open-settings', () => openSettingsDialog());
     $('#settings-cancel-btn')?.addEventListener('click', () => settingsDlg.close());
     const modelSel = $('#set-gemini-model');
     const modelCustom = $('#set-gemini-model-custom');
@@ -3406,12 +3410,78 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
       if (modelCustom) modelCustom.hidden = modelSel.value !== '__custom__';
     });
 
+    const refreshAgStatusBadge = (agObj, curMode) => {
+      const badge = $('#set-ag-status');
+      const hint = $('#set-ag-hint');
+      const switchBtn = $('#btn-ag-switch-gw');
+      const dot = $('#ag-dot-modal');
+      const connected = Boolean(agObj?.connected);
+      if (dot) dot.dataset.state = connected ? 'on' : 'off';
+      if (badge) {
+        badge.textContent = connected ? '🟢 Đã kết nối' : '🔴 Chưa kết nối';
+        badge.className = `badge ${connected ? 'ok' : ''}`;
+      }
+      if (hint) {
+        hint.innerHTML = connected
+          ? `Đã kết nối Antigravity Bridge (<code>${agObj.address || 'local'}</code>). Sẵn sàng nhận lệnh trực tiếp.`
+          : 'Studio đang chạy ngoài Antigravity IDE. Mở Terminal trong Antigravity và chạy <code>./scripts/env_node.sh npm run studio</code> để tự kết nối, hoặc chuyển sang <strong>Gemini Web</strong>.';
+      }
+      if (switchBtn) {
+        switchBtn.hidden = connected || curMode === 'gemini_web';
+      }
+    };
+
     const refreshGwStatusBadge = (stObj) => {
       const badge = $('#set-gw-status');
       if (!badge || !stObj) return;
       badge.textContent = stObj.loggedIn ? '🟢 Đã đăng nhập' : '⚪ Chưa đăng nhập';
       badge.className = `badge ${stObj.loggedIn ? 'ok' : ''}`;
     };
+
+    $('#btn-ag-test')?.addEventListener('click', () => {
+      withButtonLoading($('#btn-ag-test'), 'Đang kiểm tra…', async () => {
+        const res = await postJson('/api/llm/antigravity/test', {});
+        const curMode = $('#llm-mode-switch button[aria-pressed="true"]')?.dataset.llmMode || 'antigravity';
+        if (res.status) refreshAgStatusBadge(res.status, curMode);
+        toast(res.ok
+          ? `✅ Antigravity Bridge hoạt động tốt (${res.elapsedMs ?? 0}ms)!`
+          : `❌ ${res.error || 'Chưa kết nối được Antigravity Bridge.'}`, res.ok ? 'ok' : 'error');
+        window.dispatchEvent(new CustomEvent('studio:llm-config-changed'));
+      });
+    });
+
+    $('#btn-ag-connect')?.addEventListener('click', () => {
+      withButtonLoading($('#btn-ag-connect'), 'Đang kết nối…', async () => {
+        const address = $('#set-ag-addr')?.value.trim() || '';
+        const token = $('#set-ag-token')?.value.trim() || '';
+        const res = await postJson('/api/llm/antigravity/connect', { address, token });
+        if (!res.ok) {
+          toast(res.error || 'Thiếu thông tin kết nối.', 'error');
+          return;
+        }
+        const testRes = await postJson('/api/llm/antigravity/test', {});
+        const curMode = $('#llm-mode-switch button[aria-pressed="true"]')?.dataset.llmMode || 'antigravity';
+        refreshAgStatusBadge(testRes.status || res.status, curMode);
+        toast(testRes.ok
+          ? `🟢 Đã kết nối Antigravity Bridge thành công (${testRes.elapsedMs ?? 0}ms)!`
+          : `⚠ Đã lưu thông tin nhưng ping thất bại: ${testRes.error || 'Không phản hồi'}`, testRes.ok ? 'ok' : 'error');
+        window.dispatchEvent(new CustomEvent('studio:llm-config-changed'));
+      });
+    });
+
+    $('#btn-ag-switch-gw')?.addEventListener('click', async () => {
+      const res = await postJson('/api/llm/config', { aiExecutionMode: 'gemini_web' });
+      if (res.ok) {
+        document.querySelectorAll('#llm-mode-switch button').forEach((btn) => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.llmMode === 'gemini_web'));
+        });
+        refreshAgStatusBadge(res.antigravityBridgeStatus, 'gemini_web');
+        window.dispatchEvent(new CustomEvent('studio:llm-config-changed'));
+        toast(res.geminiWebStatus?.loggedIn
+          ? '🌐 Đã chuyển sang Gemini Web (0 token AGY) — sẵn sàng chạy!'
+          : '🌐 Đã chuyển sang Gemini Web — hãy bấm "🔑 Mở Chrome đăng nhập" bên phải để đăng nhập 1 lần.');
+      }
+    });
 
     $('#btn-gw-login')?.addEventListener('click', () => {
       withButtonLoading($('#btn-gw-login'), 'Đang mở Chrome…', async () => {
@@ -3452,8 +3522,9 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
           modelSel?.value === '__custom__'
             ? (modelCustom?.value.trim() || 'gemini-3.5-flash-lite')
             : (modelSel?.value || 'gemini-3.5-flash-lite');
+        const activeMode = $('#llm-mode-switch button[aria-pressed="true"]')?.dataset.llmMode || 'antigravity';
         await postJson('/api/trends/settings', {
-          aiExecutionMode: $('#set-llm-mode')?.value || 'antigravity',
+          aiExecutionMode: activeMode,
           geminiWebAutoPipeline: Boolean($('#set-gw-autopipe')?.checked),
           geminiWebEnhanced: Boolean($('#set-gw-enhanced')?.checked),
           geminiApiKey: $('#set-gemini-key').value.trim(),
@@ -3483,7 +3554,10 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
         fetch('/api/llm/config').then((r) => r.json()).catch(() => null),
       ]);
       if (llmRes?.ok) {
-        if ($('#set-llm-mode')) $('#set-llm-mode').value = llmRes.aiExecutionMode || 'antigravity';
+        const curMode = llmRes.aiExecutionMode || 'antigravity';
+        document.querySelectorAll('#llm-mode-switch button').forEach((btn) => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.llmMode === curMode));
+        });
         if ($('#set-gw-autopipe')) $('#set-gw-autopipe').checked = llmRes.geminiWebAutoPipeline !== false;
         if ($('#set-gw-enhanced')) $('#set-gw-enhanced').checked = llmRes.geminiWebEnhanced !== false;
         const badge = $('#set-gw-status');
@@ -3491,6 +3565,23 @@ export function initTrendsTab({ toast, openImage, onFormatsUpdated, onUseDnaForE
           badge.textContent = llmRes.geminiWebStatus.loggedIn ? '🟢 Đã đăng nhập' : '⚪ Chưa đăng nhập';
           badge.className = `badge ${llmRes.geminiWebStatus.loggedIn ? 'ok' : ''}`;
         }
+        const agBadge = $('#set-ag-status');
+        const agHint = $('#set-ag-hint');
+        const agSwitchBtn = $('#btn-ag-switch-gw');
+        const agDot = $('#ag-dot-modal');
+        const agSt = llmRes.antigravityBridgeStatus || {};
+        const agOk = Boolean(agSt.connected);
+        if (agDot) agDot.dataset.state = agOk ? 'on' : 'off';
+        if (agBadge) {
+          agBadge.textContent = agOk ? '🟢 Đã kết nối' : '🔴 Chưa kết nối';
+          agBadge.className = `badge ${agOk ? 'ok' : ''}`;
+        }
+        if (agHint) {
+          agHint.innerHTML = agOk
+            ? `Đã kết nối Antigravity Bridge (<code>${agSt.address || 'local'}</code>). Sẵn sàng nhận lệnh trực tiếp.`
+            : 'Studio đang chạy ngoài Antigravity IDE. Mở Terminal trong Antigravity và chạy <code>./scripts/env_node.sh npm run studio</code> để tự kết nối, hoặc chuyển sang <strong>Gemini Web</strong>.';
+        }
+        if (agSwitchBtn) agSwitchBtn.hidden = agOk || curMode === 'gemini_web';
       }
       if (res.ok && res.settings) {
         $('#set-gemini-key').value = res.settings.geminiApiKey || '';

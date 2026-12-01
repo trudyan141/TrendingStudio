@@ -1,6 +1,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  cpSync,
   createReadStream,
   createWriteStream,
   existsSync,
@@ -16,7 +17,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { extname, resolve, sep } from 'node:path';
-import { buildAntigravityEngineAddendum, resolveExecutionRoute } from '../core/llm/engine_contracts.js';
+import {
+  buildAntigravityEngineAddendum,
+  getEngineContract,
+  listEngineContracts,
+  resolveExecutionRoute,
+} from '../core/llm/engine_contracts.js';
+import { listVideoVersions, renameVideoVersion } from '../core/media/video_versions.js';
 import {
   BGM_CATEGORIES,
   BGM_LICENSE_TYPES,
@@ -54,6 +61,7 @@ import { defaultAnchorRelPath, extractEpisodeChainFrames, inspectEpisodeAnchors 
 import { automateGoogleFlowEpisode, isFlowAutomationBusy, readFlowState } from '../engines/ai-video/flow_browser.js';
 import { exportGoogleFlowPack, importFlowClip, listRecentDownloads } from '../engines/ai-video/providers/google_flow.js';
 import {
+  AI_CONTINUITY_MODES,
   AI_PROVIDERS,
   AI_SUBTITLE_STYLES,
   AI_VISUAL_STYLES,
@@ -114,27 +122,64 @@ import {
   visionAuditViaGeminiWeb,
 } from '../core/llm/orchestrator.js';
 import {
+  applyOfficialLyrics,
   auditDubProjectStatic,
   buildTranslatePrompt,
   checkDubProject,
+  createFreshDubVersion,
   dubDirFor,
   dubIdFor,
+  dubItemIdOf,
+  ensureMusicBeats,
   extractDub,
   readDub,
+  resolveDubInspectedItemId,
   saveDubProject,
 } from '../core/dub/dub_store.js';
-import type { DubProject } from '../engines/postprocess/dub_pipeline.js';
+import { searchLrcLib } from '../core/dub/lrclib.js';
+import { buildEnhancedAss } from '../core/subtitles/ass_generator.js';
+import { listSubtitleFonts, resolveFontFilePath } from '../core/subtitles/fonts.js';
+import { remasterThumbnailWithNanoBanana, type RemasterProvider, type RemasterStyleMode } from '../core/thumbnail/ai_image.js';
+import { lintThumbnailCtr } from '../core/thumbnail/ctr_linter.js';
+import { extractCompactVideoContext, suggestThumbnailBets } from '../core/thumbnail/director.js';
+import {
+  deleteSavedThumbnail,
+  grabVideoFrameAt,
+  listSavedThumbnails,
+  mineVideoCandidates,
+  readSavedProjectState,
+  runLocalInpaint,
+  runSubjectCutout,
+  saveExportedThumbnail,
+  saveUploadedFrame,
+} from '../core/thumbnail/store.js';
+import {
+  PLATFORM_PRESETS,
+  type FrameCandidate,
+  type ThumbnailLayerState,
+  type ThumbnailPlatformId,
+} from '../core/thumbnail/types.js';
+import {
+  DEFAULT_SONG_SUBTITLE_STYLE,
+  DEFAULT_SUBTITLE_STYLE,
+  LYRIC_EFFECT_PRESETS,
+  SUBTITLE_STYLE_PRESETS,
+} from '../core/subtitles/styles.js';
+import type { DubMusicAnalysis, DubProject } from '../engines/postprocess/dub_pipeline.js';
 import {
   buildRecapAgentPrompt,
   cancelRecapTask,
   checkRecapProject,
+  createFreshRecapVersion,
   extractRecap,
   readRecap,
   recapDirFor,
   recapIdFor,
+  recapItemIdOf,
   saveRecapProject,
 } from '../core/recap/recap_store.js';
-import { generateRecapScript } from '../core/recap/recap_director.js';
+import { generateRecapScript, polishRecapScript } from '../core/recap/recap_director.js';
+import { resolveRecapBeatsAndLint } from '../core/recap/recap_matcher.js';
 import type { RecapProject } from '../core/recap/types.js';
 import {
   buildSessionSnapshot,
@@ -152,6 +197,7 @@ const STUDIO_DIR = resolve(ROOT, 'studio');
 const MOTION_DIR = resolve(ROOT, 'engines/hyperframes-remotion');
 const OUTPUT_DIR = resolve(ROOT, 'workspace/output');
 const RECAP_DIR = resolve(ROOT, 'workspace/recap');
+const DUB_DIR = resolve(ROOT, 'workspace/dub');
 const TRENDS_DIR = resolve(ROOT, 'workspace/trends');
 const BGM_DIR = resolve(ROOT, 'workspace/assets/bgm');
 const BRIEF_PATH = resolve(ROOT, 'workspace/STUDIO_BRIEF.json');
@@ -212,6 +258,8 @@ async function translateTextCached(rawText: string, targetLang: 'vi' | 'en'): Pr
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -224,6 +272,9 @@ const MIME: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.png': 'image/png',
   '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.ass': 'text/plain; charset=utf-8',
 };
 
 const ID_RE = /^[a-zA-Z0-9_-]+$/;
@@ -372,13 +423,13 @@ function serveFile(req: IncomingMessage, res: ServerResponse, filePath: string) 
   createReadStream(filePath).pipe(res);
 }
 
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readBody(req: IncomingMessage, maxBytes = 5 * 1024 * 1024): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const c of req) {
     const b = c as Buffer;
     total += b.length;
-    if (total > 5 * 1024 * 1024) throw new Error('Body too large');
+    if (total > maxBytes) throw new Error('Body too large');
     chunks.push(b);
   }
   if (!chunks.length) return {};
@@ -641,6 +692,17 @@ function listEpisodes() {
       }
     }
   }
+  if (existsSync(DUB_DIR)) {
+    for (const name of readdirSync(DUB_DIR)) {
+      if (
+        ID_RE.test(name) &&
+        statSync(resolve(DUB_DIR, name)).isDirectory() &&
+        existsSync(resolve(DUB_DIR, name, 'dub_project.json'))
+      ) {
+        idSet.add(name);
+      }
+    }
+  }
   if (!idSet.size) return [];
   const bgmCatalog = listBgmCatalog();
   const rows = [...idSet].map((id) => {
@@ -650,6 +712,7 @@ function listEpisodes() {
         ? readJson<{
             title?: string;
             engine?: string;
+            parentId?: string;
             language?: string;
             voice?: string;
             ttsEngine?: string;
@@ -676,6 +739,7 @@ function listEpisodes() {
             productionKind?: string;
             monetizationTag?: string;
             title?: string;
+            sourceTitle?: string;
             sourceUrl?: string;
             sourceLang?: string;
             targetLang?: string;
@@ -684,6 +748,13 @@ function listEpisodes() {
             warnings?: string[];
           }>(resolve(dir, 'dub_meta.json'))
         : null;
+      const dubProjectPath = resolve(DUB_DIR, id, 'dub_project.json');
+      const dubProject = readJson<DubProject & { blueprint?: { title?: string; summary?: string } }>(dubProjectPath);
+      const dubTranscript = dubProject
+        ? readJson<{ asrModel?: string; ocr?: { available?: boolean }; musicAnalysis?: { beats?: unknown[] } }>(
+            resolve(DUB_DIR, id, 'transcript_source.json'),
+          )
+        : null;
       const recapMeta = outExists
         ? readJson<{
             productionKind?: string;
@@ -691,6 +762,7 @@ function listEpisodes() {
             monetization?: RecapProject['monetization'];
             itemId?: string;
             title?: string;
+            translatedTitle?: string | null;
             hookTitle?: string | null;
             ratingScore?: string | null;
             targetLang?: 'vi' | 'en';
@@ -708,13 +780,19 @@ function listEpisodes() {
             durationSec?: number;
           }>(resolve(dir, 'recap_meta.json'))
         : null;
-      const recapProjectPath = resolve(RECAP_DIR, recapMeta?.itemId ? recapIdFor(recapMeta.itemId) : id, 'recap_project.json');
+      const recapDir = resolve(RECAP_DIR, recapMeta?.itemId ? recapIdFor(recapMeta.itemId) : id);
+      const recapProjectPath = resolve(recapDir, 'recap_project.json');
       const recapProject = readJson<RecapProject>(recapProjectPath);
-      const isDub = dubMeta?.productionKind === 'localized_dub';
+      const recapFusion = recapProject
+        ? readJson<{ asrModel?: string; ocr?: { available?: boolean }; blocks?: unknown[]; digestFile?: string }>(
+            resolve(recapDir, 'timeline_fusion.json'),
+          )
+        : null;
+      const isDub = dubMeta?.productionKind === 'localized_dub' || Boolean(dubProject);
       const isRecap = recapMeta?.productionKind === 'movie_recap' || Boolean(recapProject);
       const engine = isDub ? 'localized-dub' : isRecap ? 'movie-recap' : (script?.engine ?? 'threejs-2d3d');
       const shots = isDub
-        ? (dubMeta?.segments ?? 0)
+        ? (dubMeta?.segments ?? dubProject?.segments?.length ?? 0)
         : isRecap
           ? (recapProject?.beats?.length ?? recapMeta?.beatsCount ?? 0)
           : (script?.scenes?.length ?? timeline?.scenes?.length ?? 0);
@@ -731,14 +809,55 @@ function listEpisodes() {
         qaIssueCount: qa?.issueCount ?? null,
         bgmCatalog,
       });
-      const recapItemId = recapMeta?.itemId ?? recapProject?.itemId ?? (id.startsWith('recap_') ? id.replace(/^recap_/, '') : id);
+      const dubAsrModel = dubProject?.asrModel ?? dubTranscript?.asrModel ?? 'small (legacy)';
+      const dubOcrUsed = Boolean(dubTranscript?.ocr?.available);
+      const dubHasBeats = Boolean(
+        dubTranscript?.musicAnalysis?.beats?.length || existsSync(resolve(DUB_DIR, id, 'music_beats.json')),
+      );
+      const dubNeedsOcr = ['zh', 'ja', 'ko'].includes(String(dubProject?.sourceLang ?? dubMeta?.sourceLang ?? '').toLowerCase());
+      const dubIsLegacyExtract =
+        dubAsrModel.startsWith('small') ||
+        dubAsrModel.startsWith('base') ||
+        dubAsrModel.startsWith('tiny') ||
+        (dubNeedsOcr && !dubOcrUsed);
+      const dubInfo = isDub
+        ? {
+            itemId: dubItemIdOf(id),
+            parentId: dubProject?.parentId ?? null,
+            sourceItemId: dubProject?.sourceItemId ?? null,
+            asrModel: dubAsrModel,
+            ocrUsed: dubOcrUsed,
+            hasBeats: dubHasBeats,
+            contentMode: dubProject?.contentMode ?? 'dialogue',
+            songStyle: dubProject?.songStyle ?? 'poetic_faithful',
+            renderEngine: dubProject?.renderEngine ?? 'ass_libass',
+            fontFamily: dubProject?.subStyle?.fontFamily ?? 'Be Vietnam Pro',
+            lyricEffect: dubProject?.subStyle?.lyricEffect ?? 'none',
+            audioMode: dubProject?.audioMode ?? 'keep_bgm',
+            subMode: dubProject?.subMode ?? 'clean_pill',
+            bilingual: Boolean(dubProject?.bilingual),
+            untranslatedCount: (dubProject?.segments ?? []).filter((s) => !(s.translated || '').trim()).length,
+            isLegacyExtract: dubIsLegacyExtract,
+          }
+        : null;
+      const recapItemId = recapMeta?.itemId ?? recapProject?.itemId ?? recapItemIdOf(id);
+      const recapHasDigest = existsSync(resolve(recapDir, recapFusion?.digestFile || 'timeline_digest.txt'));
+      const recapHasBlocks = Boolean(recapFusion?.blocks?.length);
+      const recapOcrUsed = Boolean(recapFusion?.ocr?.available);
+      const recapAsrModel = recapFusion?.asrModel ?? null;
+      const recapIsLegacyExtract = Boolean(recapFusion) && (!recapAsrModel || !recapHasBlocks || !recapHasDigest);
       const recapInfo = isRecap
         ? {
             itemId: recapItemId,
+            parentId: recapProject?.parentId ?? null,
+            sourceItemId: recapProject?.sourceItemId ?? null,
             style: recapProject?.config?.style ?? recapMeta?.style ?? 'review_critique',
             commentaryRatio: recapProject?.config?.commentaryRatio ?? recapMeta?.commentaryRatio ?? 65,
             aspect: recapProject?.config?.aspect ?? recapMeta?.aspect ?? '16:9',
             subMode: recapProject?.config?.subMode ?? recapMeta?.subMode ?? 'clean_pill',
+            subFont: recapProject?.config?.subFont ?? 'Be Vietnam Pro',
+            enableSfx: recapProject?.config?.enableSfx !== false,
+            generationMode: recapProject?.config?.generationMode ?? 'pro',
             voiceEngine: recapProject?.config?.voiceEngine ?? recapMeta?.voiceEngine ?? 'vieneu',
             voiceId: recapProject?.config?.voiceId ?? recapMeta?.voiceId ?? 'Minh Đức',
             bgmTrack: recapProject?.config?.bgmTrack ?? recapMeta?.bgmTrack ?? null,
@@ -749,41 +868,70 @@ function listEpisodes() {
             sourceDurationSec: recapProject?.sourceDurationSec ?? null,
             aliasCount: recapProject?.characterAliases?.length ?? 0,
             beatsCount: recapProject?.beats?.length ?? recapMeta?.beatsCount ?? 0,
+            hasStoryBible: Boolean(recapProject?.storyBible),
+            sourceGenre: recapProject?.storyBible?.sourceGenre ?? null,
+            hasMultiClips: Boolean(recapProject?.beats?.some((b) => Array.isArray(b.clips) && b.clips.length > 1)),
+            asrModel: recapAsrModel,
+            ocrUsed: recapOcrUsed,
+            isLegacyExtract: recapIsLegacyExtract,
             monetization: recapProject?.monetization ?? recapMeta?.monetization ?? null,
           }
         : null;
+      const versions = outExists ? listVideoVersions(dir) : [];
       const baseMtime = outExists
         ? statSync(dir).mtimeMs
         : existsSync(recapProjectPath)
           ? statSync(recapProjectPath).mtimeMs
-          : Date.now();
+          : existsSync(dubProjectPath)
+            ? statSync(dubProjectPath).mtimeMs
+            : Date.now();
       const outputFilesMtime = outExists
-        ? ['final.mp4', 'video_raw.mp4', 'audio_mastered.mp3', 'voiceover.mp3', 'script.json', 'timeline.json', 'recap_meta.json'].reduce(
+        ? ['final.mp4', 'video_raw.mp4', 'audio_mastered.mp3', 'voiceover.mp3', 'script.json', 'timeline.json', 'recap_meta.json', 'dub_meta.json'].reduce(
             (maxM, fn) => {
               const p = resolve(dir, fn);
               return existsSync(p) ? Math.max(maxM, statSync(p).mtimeMs) : maxM;
             },
-            baseMtime,
+            versions.reduce((maxM, v) => Math.max(maxM, v.mtimeMs), baseMtime),
           )
         : baseMtime;
-      const mtimeMs = existsSync(recapProjectPath) ? Math.max(outputFilesMtime, statSync(recapProjectPath).mtimeMs) : outputFilesMtime;
+      const mtimeMs = Math.max(
+        outputFilesMtime,
+        existsSync(recapProjectPath) ? statSync(recapProjectPath).mtimeMs : 0,
+        existsSync(dubProjectPath) ? statSync(dubProjectPath).mtimeMs : 0,
+      );
       return {
         id,
         title: isDub
-          ? (dubMeta?.title ?? id)
+          ? (dubMeta?.title ?? dubProject?.title ?? dubProject?.sourceTitle ?? id)
           : isRecap
             ? (recapProject?.title ?? recapMeta?.title ?? id)
             : (script?.title ?? id),
+        sourceTitle: isDub
+          ? (dubMeta?.sourceTitle ?? dubProject?.sourceTitle ?? null)
+          : isRecap
+            ? (recapProject?.sourceTitle ?? null)
+            : null,
+        translatedTitle: isDub
+          ? (dubProject?.blueprint?.title ?? null)
+          : isRecap
+            ? (recapProject?.translatedTitle ?? recapMeta?.translatedTitle ?? null)
+            : null,
         engine,
         productionKind: isDub ? 'localized_dub' : isRecap ? 'movie_recap' : 'original',
         monetizationTag: compliance.monetizationTag,
         compliance,
-        sourceUrl: isDub ? (dubMeta?.sourceUrl ?? null) : isRecap ? (recapProject?.sourceUrl ?? recapMeta?.sourceUrl ?? null) : null,
-        sourceLang: isDub ? (dubMeta?.sourceLang ?? null) : null,
+        sourceUrl: isDub
+          ? (dubMeta?.sourceUrl ?? dubProject?.sourceUrl ?? null)
+          : isRecap
+            ? (recapProject?.sourceUrl ?? recapMeta?.sourceUrl ?? null)
+            : null,
+        sourceLang: isDub ? (dubMeta?.sourceLang ?? dubProject?.sourceLang ?? null) : null,
+        parentId: isDub ? (dubInfo?.parentId ?? null) : isRecap ? (recapInfo?.parentId ?? null) : (script?.parentId ?? null),
         dubWarnings: isDub ? (dubMeta?.warnings ?? []) : [],
+        dubInfo,
         recapInfo,
         language: isDub
-          ? (dubMeta?.targetLang ?? 'vi')
+          ? (dubMeta?.targetLang ?? dubProject?.targetLang ?? 'vi')
           : isRecap
             ? (recapProject?.config?.targetLang ?? recapMeta?.targetLang ?? 'vi')
             : (script?.language ?? 'vi'),
@@ -803,7 +951,10 @@ function listEpisodes() {
         hasFlowPack: has('flow_pack.json'),
         hasCostEstimate: has('cost_estimate.json'),
         hasVideoRaw: has('video_raw.mp4'),
-        hasFinalMp4: has('final.mp4'),
+        hasFinalMp4: versions.length > 0,
+        versions,
+        latestVideoFile: versions[0]?.filename ?? null,
+        thumbnails: outExists ? listSavedThumbnails(id, dir) : [],
         qaIssueCount: qa?.issueCount ?? null,
         mtimeMs,
       };
@@ -814,6 +965,55 @@ function listEpisodes() {
 function listBgm(): string[] {
   if (!existsSync(BGM_DIR)) return [];
   return readdirSync(BGM_DIR).filter((f) => /\.(mp3|wav|m4a|ogg|flac)$/i.test(f)).sort();
+}
+
+function listWorlds(): string[] {
+  const worldsDir = resolve(ROOT, 'engines/threejs-2d3d/worlds');
+  if (!existsSync(worldsDir)) return [];
+  return readdirSync(worldsDir)
+    .filter((f) => f.endsWith('.js'))
+    .map((f) => f.replace(/\.js$/, ''))
+    .sort();
+}
+
+function listSfx(): string[] {
+  const sfxDir = resolve(ROOT, 'workspace/assets/sfx');
+  if (!existsSync(sfxDir)) return [];
+  return readdirSync(sfxDir)
+    .filter((f) => /\.(mp3|wav|m4a|ogg)$/i.test(f))
+    .map((f) => f.replace(/\.(mp3|wav|m4a|ogg)$/i, ''))
+    .sort();
+}
+
+const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setNestedPath(target: Record<string, unknown>, dotPath: string, value: unknown): void {
+  const parts = dotPath.split('.').map((p) => p.trim()).filter(Boolean);
+  if (!parts.length || parts.some((p) => FORBIDDEN_PATH_KEYS.has(p))) return;
+  let cur: Record<string, unknown> = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const k = parts[i];
+    const next = cur[k];
+    if (!next || typeof next !== 'object' || Array.isArray(next)) {
+      cur[k] = {};
+    }
+    cur = cur[k] as Record<string, unknown>;
+  }
+  const leaf = parts[parts.length - 1];
+  if (value === undefined) {
+    delete cur[leaf];
+  } else {
+    cur[leaf] = value;
+  }
+}
+
+function nextScriptEpisodeCloneId(sourceId: string): string {
+  const stem = sourceId.replace(/_v\d+$/, '');
+  for (let n = 2; n < 1000; n++) {
+    const candidate = `${stem}_v${n}`;
+    if (!existsSync(resolve(OUTPUT_DIR, candidate))) return candidate;
+  }
+  return `${stem}_v${Date.now().toString(36).slice(-4)}`;
 }
 
 function buildPrompt(brief: Record<string, unknown>): string {
@@ -888,17 +1088,19 @@ function npmArgs(
   action: Action,
   id: string,
   engine: string,
-  opts?: { confirmPaid?: boolean; allowPlaceholder?: boolean }
+  opts?: { confirmPaid?: boolean; allowPlaceholder?: boolean; newVersion?: boolean; outFile?: string }
 ): string[] {
   const rel = `workspace/output/${id}`;
   const script = `${rel}/script.json`;
   const timeline = `${rel}/timeline.json`;
+  const contractRender = getEngineContract(engine).renderNpmScript;
   const renderCmd =
-    engine === 'hyperframes-remotion'
+    contractRender ??
+    (engine === 'hyperframes-remotion'
       ? 'render:motion'
       : engine === 'ai-video'
         ? 'render:ai'
-        : 'render:2d3d';
+        : 'render:2d3d');
   switch (action) {
     case 'validate':
       return ['run', 'validate', '--', '--script', script];
@@ -919,19 +1121,27 @@ function npmArgs(
       }
       return ['run', renderCmd, '--', '--timeline', timeline, '--workers', '3'];
     }
-    case 'master':
-      return ['run', 'master', '--', '--dir', rel];
+    case 'master': {
+      const extra: string[] = [];
+      if (opts?.newVersion) extra.push('--new-version');
+      if (opts?.outFile) extra.push('--out-file', opts.outFile);
+      return ['run', 'master', '--', '--dir', rel, ...extra];
+    }
     case 'remux:check':
       return ['run', 'remux', '--', '--dir', rel, '--check-only'];
-    case 'remux':
-      return ['run', 'remux', '--', '--dir', rel];
+    case 'remux': {
+      const extra: string[] = [];
+      if (opts?.newVersion) extra.push('--new-version');
+      if (opts?.outFile) extra.push('--out-file', opts.outFile);
+      return ['run', 'remux', '--', '--dir', rel, ...extra];
+    }
   }
 }
 
 function startJob(
   episodeId: string,
   action: Action,
-  opts?: { confirmPaid?: boolean; allowPlaceholder?: boolean }
+  opts?: { confirmPaid?: boolean; allowPlaceholder?: boolean; newVersion?: boolean; outFile?: string }
 ): Job {
   const dir = resolve(OUTPUT_DIR, episodeId);
   const script = readJson<{ engine?: string }>(resolve(dir, 'script.json'));
@@ -1047,6 +1257,56 @@ function parseAiMode(val: unknown): 'antigravity' | 'hybrid' | 'gemini_web' | un
   return val === 'antigravity' || val === 'hybrid' || val === 'gemini_web' ? val : undefined;
 }
 
+const AG_BRIDGE_CACHE_PATH = resolve(ROOT, 'workspace', '.antigravity_bridge.json');
+
+function saveAntigravityBridgeCache(address: string, token: string, projectId?: string) {
+  try {
+    mkdirSync(resolve(ROOT, 'workspace'), { recursive: true });
+    writeFileSync(
+      AG_BRIDGE_CACHE_PATH,
+      JSON.stringify({ address, token, projectId: projectId || undefined, updatedAt: Date.now() }, null, 2),
+    );
+  } catch { /* ignore */ }
+}
+
+function hydrateAntigravityBridgeFromCache() {
+  const envAddr = process.env.ANTIGRAVITY_LS_ADDRESS?.trim();
+  const envToken = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim();
+  if (envAddr && envToken) {
+    const cached = readJson<{ address?: string; token?: string }>(AG_BRIDGE_CACHE_PATH);
+    if (cached?.address !== envAddr || cached?.token !== envToken) {
+      saveAntigravityBridgeCache(envAddr, envToken, process.env.ANTIGRAVITY_PROJECT_ID?.trim());
+    }
+    return;
+  }
+  const cached = readJson<{ address?: string; token?: string; projectId?: string }>(AG_BRIDGE_CACHE_PATH);
+  if (cached?.address && cached?.token) {
+    if (!envAddr) process.env.ANTIGRAVITY_LS_ADDRESS = cached.address;
+    if (!envToken) process.env.ANTIGRAVITY_CSRF_TOKEN = cached.token;
+    if (cached.projectId && !process.env.ANTIGRAVITY_PROJECT_ID) {
+      process.env.ANTIGRAVITY_PROJECT_ID = cached.projectId;
+    }
+  }
+}
+
+hydrateAntigravityBridgeFromCache();
+
+function getAntigravityBridgeStatus() {
+  hydrateAntigravityBridgeFromCache();
+  const addressSet = Boolean(process.env.ANTIGRAVITY_LS_ADDRESS?.trim());
+  const tokenSet = Boolean(process.env.ANTIGRAVITY_CSRF_TOKEN?.trim());
+  const connected = addressSet && tokenSet;
+  return {
+    connected,
+    addressSet,
+    tokenSet,
+    address: addressSet ? process.env.ANTIGRAVITY_LS_ADDRESS : undefined,
+    reason: connected
+      ? undefined
+      : 'Studio đang chạy ngoài Antigravity IDE (thiếu biến môi trường ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN).',
+  };
+}
+
 function shouldUseGeminiWebForEpisode(
   mode: 'antigravity' | 'hybrid' | 'gemini_web',
   engine: string,
@@ -1082,6 +1342,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         veoModels: VEO_API_MODELS,
         klingModels: KLING_API_MODELS,
         subtitleStyles: AI_SUBTITLE_STYLES,
+        continuityModes: AI_CONTINUITY_MODES,
         visualStyles: Object.entries(AI_VISUAL_STYLES).map(([id, v]) => ({ id, label: v.label })),
         flowUrl: GOOGLE_FLOW_URL,
         apiKeysConfigured: {
@@ -1089,6 +1350,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           kling: Boolean(process.env.KLING_ACCESS_KEY?.trim() && process.env.KLING_SECRET_KEY?.trim()),
         },
       },
+      engineContracts: listEngineContracts(),
+      worlds: listWorlds(),
+      sfxTracks: listSfx(),
       bgmTracks: listBgm(),
       bgmCatalog: listBgmCatalog(),
       bgmCategories: BGM_CATEGORIES,
@@ -1609,6 +1873,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       geminiWebEnhanced: s.geminiWebEnhanced !== false,
       geminiWebKeepOpen: s.geminiWebKeepOpen !== false,
       geminiWebStatus: getGeminiWebStatus(),
+      antigravityBridgeStatus: getAntigravityBridgeStatus(),
     });
   }
 
@@ -1628,7 +1893,61 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       geminiWebEnhanced: saved.geminiWebEnhanced !== false,
       geminiWebKeepOpen: saved.geminiWebKeepOpen !== false,
       geminiWebStatus: getGeminiWebStatus(),
+      antigravityBridgeStatus: getAntigravityBridgeStatus(),
     });
+  }
+
+  if (method === 'POST' && path === '/api/llm/antigravity/test') {
+    const status = getAntigravityBridgeStatus();
+    if (!status.connected) {
+      return sendJson(res, 200, {
+        ok: false,
+        connected: false,
+        status,
+        error: 'Chưa có cầu nối Antigravity (thiếu ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN). Hãy mở Terminal tích hợp trong Antigravity IDE và chạy ./scripts/env_node.sh npm run studio, hoặc chuyển sang Gemini Web.',
+      });
+    }
+    const t0 = Date.now();
+    try {
+      const r = await fetch(`http://${process.env.ANTIGRAVITY_LS_ADDRESS}/product.v1.ConversationService/GetConversation`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': String(process.env.ANTIGRAVITY_CSRF_TOKEN),
+        },
+        body: JSON.stringify({ conversationId: '00000000-0000-0000-0000-000000000000' }),
+        signal: AbortSignal.timeout(2500),
+      });
+      // Any HTTP response (even 404/400 for dummy UUID) proves the Language Server bridge is reachable & authenticated
+      if (r.status === 401 || r.status === 403) {
+        return sendJson(res, 200, { ok: false, connected: false, status, error: `CSRF Token không hợp lệ (HTTP ${r.status}).` });
+      }
+      return sendJson(res, 200, { ok: true, connected: true, elapsedMs: Date.now() - t0, status });
+    } catch (err) {
+      return sendJson(res, 200, {
+        ok: false,
+        connected: false,
+        status,
+        error: `Không kết nối được tới Antigravity Bridge (${(err as Error).message}). Hãy khởi động lại Studio từ Terminal trong Antigravity IDE.`,
+      });
+    }
+  }
+
+  if (method === 'POST' && path === '/api/llm/antigravity/connect') {
+    const body = await readBody(req);
+    const address = String(body.address ?? '').trim().replace(/^https?:\/\//i, '');
+    const token = String(body.token ?? '').trim();
+    if (!address || !token) {
+      return sendJson(res, 400, { ok: false, error: 'Vui lòng nhập đủ Địa chỉ Bridge (VD: 127.0.0.1:PORT) và CSRF Token.' });
+    }
+    process.env.ANTIGRAVITY_LS_ADDRESS = address;
+    process.env.ANTIGRAVITY_CSRF_TOKEN = token;
+    const projectId = String(body.projectId ?? '').trim();
+    if (projectId) process.env.ANTIGRAVITY_PROJECT_ID = projectId;
+    saveAntigravityBridgeCache(address, token, projectId || process.env.ANTIGRAVITY_PROJECT_ID);
+    const status = getAntigravityBridgeStatus();
+    return sendJson(res, 200, { ok: true, status });
   }
 
   if (method === 'GET' && path === '/api/llm/gemini-web/status') {
@@ -1674,10 +1993,11 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           const result = await translateDubViaGeminiWeb(
             itemId,
             opId ? (p, m) => setProgress(opId, 'dub-translate', p, m, 'running') : undefined,
-            { autoQa },
+            { autoQa, reflect: body.reflect !== false },
           );
+          const refTag = result.reflectedCount ? ` · biên tập chuốt ${result.reflectedCount} câu` : '';
           const doneMsg = result.ok
-            ? `Đã dịch xong ${result.translatedCount}/${result.totalCount} câu${result.qaScore !== undefined ? ` · QA ${result.qaScore}/100` : ''}!`
+            ? `Đã dịch v3 xong ${result.translatedCount}/${result.totalCount} câu${refTag}${result.qaScore !== undefined ? ` · QA ${result.qaScore}/100` : ''}!`
             : (result.error ?? 'Lỗi dịch');
           if (opId) setProgress(opId, 'dub-translate', 100, doneMsg, result.ok ? 'done' : 'error');
           return result;
@@ -1847,9 +2167,14 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
       if (shouldRerender) {
         const projPath = resolve(dubDirFor(itemId), 'dub_project.json');
-        if (opId) setProgress(opId, 'dub-fix', 65, 'Đang render lại video lồng tiếng (0 token)…', 'running');
+        const newVersion = Boolean(body.newVersion);
+        const outFile = typeof body.outFile === 'string' && body.outFile.trim() ? body.outFile.trim() : '';
+        const dubArgs = ['npm', 'run', 'dub:render', '--', '--project', projPath];
+        if (newVersion) dubArgs.push('--new-version');
+        if (outFile) dubArgs.push('--out-file', outFile);
+        if (opId) setProgress(opId, 'dub-fix', 65, newVersion ? 'Đang render version mới (0 token)…' : 'Đang render lại video lồng tiếng (0 token)…', 'running');
         const renderResult = await new Promise<{ ok: boolean; error?: string }>((resolveRun) => {
-          const child = spawn('./scripts/env_node.sh', ['npm', 'run', 'dub:render', '--', '--project', projPath], { cwd: ROOT, env: process.env });
+          const child = spawn('./scripts/env_node.sh', dubArgs, { cwd: ROOT, env: process.env });
           const tail: string[] = [];
           let buf = '';
           child.stderr.on('data', (c: Buffer) => {
@@ -1969,8 +2294,29 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     }
     const body = await readBody(req);
     const current = readJson<Record<string, unknown>>(scriptPath) ?? {};
-    const next: Record<string, unknown> = { ...current };
+
+    // Full validated raw JSON replacement (for Advanced JSON editor / future custom engine keys)
+    if (body.rawScript && typeof body.rawScript === 'object' && !Array.isArray(body.rawScript)) {
+      const raw = body.rawScript as Record<string, unknown>;
+      if (!Array.isArray(raw.scenes) || raw.scenes.length === 0) {
+        return sendJson(res, 400, { ok: false, error: 'script.json phải có mảng scenes (ít nhất 1 cảnh).' });
+      }
+      writeFileSync(scriptPath, JSON.stringify(raw, null, 2));
+      const tlPath = resolve(dir, 'timeline.json');
+      const tlDoc = readJson<Record<string, unknown>>(tlPath);
+      if (tlDoc) {
+        if (raw.motion && typeof raw.motion === 'object') tlDoc.motion = raw.motion;
+        if (raw.ai && typeof raw.ai === 'object') tlDoc.ai = raw.ai;
+        if (typeof raw.world === 'string' && raw.world.trim()) tlDoc.world = raw.world.trim();
+        writeFileSync(tlPath, JSON.stringify(tlDoc, null, 2));
+      }
+      return sendJson(res, 200, { ok: true, script: raw });
+    }
+
+    const next: Record<string, unknown> = JSON.parse(JSON.stringify(current));
     if (typeof body.title === 'string' && body.title.trim()) next.title = body.title.trim();
+    if (typeof body.language === 'string' && body.language.trim()) next.language = body.language.trim();
+    if (typeof body.world === 'string') next.world = body.world.trim() || undefined;
     if (typeof body.ttsEngine === 'string' && ['vieneu', 'edge', 'gemini-tts'].includes(body.ttsEngine)) {
       next.ttsEngine = body.ttsEngine;
     }
@@ -1991,25 +2337,168 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       next.targetDurationSec = d;
       next.maxDurationSec = d <= 60 ? Math.min(59.5, d) : d;
     }
-    if (Array.isArray(body.scenes) && Array.isArray(current.scenes)) {
-      const byId = new Map<number, Record<string, unknown>>();
-      for (const s of body.scenes as Array<Record<string, unknown>>) {
-        if (typeof s.id === 'number') byId.set(s.id, s);
-      }
-      next.scenes = (current.scenes as Array<Record<string, unknown>>).map((orig) => {
-        const patch = byId.get(Number(orig.id));
-        if (!patch) return orig;
-        const merged: Record<string, unknown> = { ...orig };
-        if (typeof patch.narration === 'string') merged.narration = patch.narration.trim();
-        if (typeof patch.sfx === 'string') merged.sfx = patch.sfx;
-        if (typeof patch.aiPrompt === 'string' && orig.aiShot && typeof orig.aiShot === 'object') {
-          merged.aiShot = { ...(orig.aiShot as Record<string, unknown>), prompt: patch.aiPrompt.trim() };
+
+    // Generic dot-path configPatch driven by core/llm/engine_contracts.ts (works for ALL current & future engines!)
+    if (body.configPatch && typeof body.configPatch === 'object' && !Array.isArray(body.configPatch)) {
+      for (const [dotPath, val] of Object.entries(body.configPatch as Record<string, unknown>)) {
+        if (dotPath === 'targetDurationSec' && typeof val === 'number' && Number.isFinite(val)) {
+          const d = Math.max(8, Math.min(300, Math.round(val)));
+          next.targetDurationSec = d;
+          next.maxDurationSec = d <= 60 ? Math.min(59.5, d) : d;
+        } else {
+          setNestedPath(next, dotPath, val);
         }
-        return merged;
-      });
+      }
     }
+
+    if (Array.isArray(body.cast)) {
+      next.cast = body.cast;
+    }
+    if (Array.isArray(body.aiAnchors)) {
+      const aiObj = (next.ai && typeof next.ai === 'object' ? { ...(next.ai as Record<string, unknown>) } : {}) as Record<string, unknown>;
+      aiObj.anchors = body.aiAnchors;
+      next.ai = aiObj;
+    }
+
+    if (Array.isArray(body.scenes)) {
+      if (body.replaceScenes === true) {
+        // Allows adding, deleting, reordering scenes while preserving existing untouched keys by id
+        const origById = new Map<number, Record<string, unknown>>();
+        if (Array.isArray(current.scenes)) {
+          for (const orig of current.scenes as Array<Record<string, unknown>>) {
+            origById.set(Number(orig.id), orig);
+          }
+        }
+        next.scenes = (body.scenes as Array<Record<string, unknown>>).map((patch, idx) => {
+          const base = typeof patch.id === 'number' && origById.has(patch.id)
+            ? JSON.parse(JSON.stringify(origById.get(patch.id)))
+            : {};
+          const merged: Record<string, unknown> = { ...base, id: idx + 1 };
+          if (patch.fieldPatch && typeof patch.fieldPatch === 'object' && !Array.isArray(patch.fieldPatch)) {
+            for (const [dp, v] of Object.entries(patch.fieldPatch as Record<string, unknown>)) {
+              setNestedPath(merged, dp, v);
+            }
+          }
+          if (typeof patch.narration === 'string') merged.narration = patch.narration.trim();
+          if (typeof patch.sfx === 'string') merged.sfx = patch.sfx.trim() || undefined;
+          if (typeof patch.aiPrompt === 'string') setNestedPath(merged, 'aiShot.prompt', patch.aiPrompt.trim());
+          return merged;
+        });
+      } else if (Array.isArray(current.scenes)) {
+        const byId = new Map<number, Record<string, unknown>>();
+        for (const s of body.scenes as Array<Record<string, unknown>>) {
+          if (typeof s.id === 'number') byId.set(s.id, s);
+        }
+        next.scenes = (current.scenes as Array<Record<string, unknown>>).map((orig) => {
+          const patch = byId.get(Number(orig.id));
+          if (!patch) return orig;
+          const merged: Record<string, unknown> = JSON.parse(JSON.stringify(orig));
+          if (patch.fieldPatch && typeof patch.fieldPatch === 'object' && !Array.isArray(patch.fieldPatch)) {
+            for (const [dp, v] of Object.entries(patch.fieldPatch as Record<string, unknown>)) {
+              setNestedPath(merged, dp, v);
+            }
+          }
+          if (typeof patch.narration === 'string') merged.narration = patch.narration.trim();
+          if (typeof patch.sfx === 'string') merged.sfx = patch.sfx.trim() || undefined;
+          if (typeof patch.aiPrompt === 'string' && orig.aiShot && typeof orig.aiShot === 'object') {
+            merged.aiShot = { ...(orig.aiShot as Record<string, unknown>), prompt: patch.aiPrompt.trim() };
+          }
+          return merged;
+        });
+      }
+    }
+
     writeFileSync(scriptPath, JSON.stringify(next, null, 2));
+    // Sync compatible config fields (motion / ai / world) into timeline.json if already generated
+    const tlPath = resolve(dir, 'timeline.json');
+    const tlDoc = readJson<Record<string, unknown>>(tlPath);
+    if (tlDoc) {
+      let tlChanged = false;
+      if (next.motion && typeof next.motion === 'object') {
+        tlDoc.motion = next.motion;
+        tlChanged = true;
+      }
+      if (next.ai && typeof next.ai === 'object') {
+        tlDoc.ai = next.ai;
+        tlChanged = true;
+      }
+      if (typeof next.world === 'string' && next.world.trim()) {
+        tlDoc.world = next.world.trim();
+        tlChanged = true;
+      }
+      if (tlChanged) writeFileSync(tlPath, JSON.stringify(tlDoc, null, 2));
+    }
     return sendJson(res, 200, { ok: true, script: next });
+  }
+
+  const epCloneMatch = /^\/api\/episodes\/([^/]+)\/clone$/.exec(path);
+  if (method === 'POST' && epCloneMatch) {
+    const id = decodeURIComponent(epCloneMatch[1]);
+    if (!ID_RE.test(id)) return sendJson(res, 400, { ok: false, error: 'ID tập không hợp lệ' });
+    const srcDir = resolve(OUTPUT_DIR, id);
+    const srcScriptPath = resolve(srcDir, 'script.json');
+    if (!srcDir.startsWith(OUTPUT_DIR + sep) || !existsSync(srcScriptPath)) {
+      return sendJson(res, 404, { ok: false, error: 'Không tìm thấy script.json của tập gốc để nhân bản.' });
+    }
+    const body = await readBody(req);
+    const copyAnchors = body.copyAnchors !== false;
+    const copyClips = body.copyClips === true;
+    const customId = typeof body.newId === 'string' ? body.newId.trim() : '';
+    const newId = customId && ID_RE.test(customId) && !existsSync(resolve(OUTPUT_DIR, customId))
+      ? customId
+      : nextScriptEpisodeCloneId(id);
+    const destDir = resolve(OUTPUT_DIR, newId);
+    if (!destDir.startsWith(OUTPUT_DIR + sep)) {
+      return sendJson(res, 400, { ok: false, error: 'ID tập mới không hợp lệ.' });
+    }
+    mkdirSync(destDir, { recursive: true });
+    const srcScript = readJson<Record<string, unknown>>(srcScriptPath) ?? {};
+    const clonedScript: Record<string, unknown> = {
+      ...JSON.parse(JSON.stringify(srcScript)),
+      parentId: id,
+    };
+    const origTitle = String(srcScript.title ?? id);
+    const suffixMatch = /_v(\d+)$/.exec(newId);
+    if (suffixMatch && !origTitle.includes(`(v${suffixMatch[1]})`)) {
+      clonedScript.title = `${origTitle.replace(/\s*\(v\d+\)\s*$/, '')} (v${suffixMatch[1]})`;
+    }
+    writeFileSync(resolve(destDir, 'script.json'), JSON.stringify(clonedScript, null, 2));
+
+    // Optionally reuse generated AI anchors (and clips if requested) so user never pays twice
+    const srcAnchors = resolve(srcDir, 'anchors');
+    if (copyAnchors && existsSync(srcAnchors)) {
+      cpSync(srcAnchors, resolve(destDir, 'anchors'), { recursive: true });
+    }
+    const srcClips = resolve(srcDir, 'clips');
+    if (copyClips && existsSync(srcClips)) {
+      cpSync(srcClips, resolve(destDir, 'clips'), { recursive: true });
+    }
+    return sendJson(res, 200, { ok: true, sourceId: id, newId, script: clonedScript });
+  }
+
+  const epAiEditMatch = /^\/api\/episodes\/([^/]+)\/ai-edit-prompt$/.exec(path);
+  if (method === 'POST' && epAiEditMatch) {
+    const id = decodeURIComponent(epAiEditMatch[1]);
+    if (!ID_RE.test(id)) return sendJson(res, 400, { ok: false, error: 'ID tập không hợp lệ' });
+    const scriptPath = resolve(OUTPUT_DIR, id, 'script.json');
+    const sc = readJson<Record<string, unknown>>(scriptPath);
+    if (!sc) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy script.json.' });
+    const body = await readBody(req);
+    const instruction = String(body.instruction ?? '').trim()
+      || 'Nâng cấp kịch bản & hình ảnh theo chuẩn Engine Contract mới nhất, tối ưu nhịp kể và giữ nhất quán nhân vật/bối cảnh.';
+    const engine = String(sc.engine ?? 'threejs-2d3d');
+    const contract = getEngineContract(engine);
+    const addendum = buildAntigravityEngineAddendum(engine);
+    const promptLines = [
+      `Hãy chỉnh sửa / nâng cấp tập video "${id}" (${String(sc.title ?? id)}) tại workspace/output/${id}/script.json${addendum}`,
+      `Engine: ${engine} (v${contract.version}).`,
+      `Yêu cầu chỉnh sửa của người dùng: ${instruction}`,
+      contract.quickRefPath ? `Đọc tài liệu chuẩn mới nhất tại: ${contract.quickRefPath}` : '',
+      `Quy tắc bắt buộc:`,
+      ...contract.promptRules.map((r) => `- ${r}`),
+      `Sau khi cập nhật script.json (và file world/assets nếu cần), hãy chạy ./scripts/env_node.sh npm run validate -- --script workspace/output/${id}/script.json và audio:preview để xác nhận sạch lỗi.`,
+    ].filter(Boolean);
+    return sendJson(res, 200, { ok: true, engine, promptText: promptLines.join('\n') });
   }
 
   const epDeleteMatch = /^\/api\/episodes\/([^/]+)$/.exec(path);
@@ -2020,9 +2509,11 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     }
     const dir = resolve(OUTPUT_DIR, id);
     const recapDir = resolve(RECAP_DIR, id);
+    const dubDirDirect = resolve(DUB_DIR, id);
     const hasOut = dir.startsWith(OUTPUT_DIR + sep) && existsSync(dir);
     const hasRecap = recapDir.startsWith(RECAP_DIR + sep) && existsSync(recapDir);
-    if (!hasOut && !hasRecap) {
+    const hasDub = dubDirDirect.startsWith(DUB_DIR + sep) && existsSync(dubDirDirect);
+    if (!hasOut && !hasRecap && !hasDub) {
       return sendJson(res, 404, { ok: false, error: 'Tập không tồn tại' });
     }
     if ([...jobs.values()].some((j) => j.episodeId === id && j.status === 'running')) {
@@ -2032,6 +2523,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       const dubMeta = hasOut ? readJson<{ itemId?: string }>(resolve(dir, 'dub_meta.json')) : null;
       const recapMeta = hasOut ? readJson<{ itemId?: string }>(resolve(dir, 'recap_meta.json')) : null;
       if (hasOut) rmSync(dir, { recursive: true, force: true });
+      if (hasDub) rmSync(dubDirDirect, { recursive: true, force: true });
       if (dubMeta?.itemId && ID_RE.test(dubMeta.itemId)) {
         const dubDir = resolve(ROOT, 'workspace/dub', dubMeta.itemId);
         const dubRoot = resolve(ROOT, 'workspace/dub');
@@ -2307,8 +2799,21 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const job = startJob(episodeId, action, {
       confirmPaid: Boolean(body.confirmPaid),
       allowPlaceholder: Boolean(body.allowPlaceholder),
+      newVersion: Boolean(body.newVersion),
+      outFile: typeof body.outFile === 'string' && body.outFile.trim() ? body.outFile.trim() : undefined,
     });
     return sendJson(res, 200, { ok: true, jobId: job.id, command: job.command });
+  }
+
+  const renameVerMatch = /^\/api\/episodes\/([^/]+)\/versions\/rename$/.exec(path);
+  if (method === 'POST' && renameVerMatch) {
+    const id = decodeURIComponent(renameVerMatch[1]);
+    if (!ID_RE.test(id)) return sendJson(res, 400, { ok: false, error: 'ID tập không hợp lệ' });
+    const body = await readBody(req);
+    const from = String(body.from ?? '');
+    const to = String(body.to ?? '');
+    const out = renameVideoVersion(resolve(OUTPUT_DIR, id), from, to);
+    return sendJson(res, 200, out);
   }
 
   const jobMatch = /^\/api\/jobs\/([^/]+)$/.exec(path);
@@ -2545,18 +3050,168 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     }
   }
 
+  if (method === 'GET' && path === '/api/subtitles/catalog') {
+    return sendJson(res, 200, {
+      ok: true,
+      fonts: listSubtitleFonts(),
+      stylePresets: SUBTITLE_STYLE_PRESETS,
+      lyricEffects: LYRIC_EFFECT_PRESETS,
+      defaultStyle: DEFAULT_SUBTITLE_STYLE,
+      defaultSongStyle: DEFAULT_SONG_SUBTITLE_STYLE,
+    });
+  }
+
+  if (method === 'POST' && path === '/api/dub/new-version') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const mode = body.mode === 'clone' ? 'clone' : 'fresh_extract';
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const job = recordCliJob(dubIdFor(itemId), 'trends:inspect', `dub:new-version (${mode}) --id ${itemId}`);
+    if (opId) {
+      setProgress(
+        opId,
+        'dub-new-version',
+        3,
+        mode === 'clone' ? 'Đang nhân bản sang tập mới (giữ nguyên bản cũ)…' : 'Đang tạo bản mới & phân tích lại v3 (giữ nguyên bản cũ)…',
+        'running',
+      );
+    }
+    try {
+      const out = await createFreshDubVersion({
+        sourceId: itemId,
+        mode,
+        separate: body.separate !== false,
+        ocr: body.ocr !== false,
+        asrModel: typeof body.asrModel === 'string' ? body.asrModel : 'large-v3-turbo',
+        sourceLang: typeof body.sourceLang === 'string' ? body.sourceLang : undefined,
+        targetLang: typeof body.targetLang === 'string' ? body.targetLang : undefined,
+        onProgress: opId ? (p, m) => setProgress(opId, 'dub-new-version', p, m, 'running') : undefined,
+      });
+      if (opId) setProgress(opId, 'dub-new-version', 100, `Đã tạo xong bản mới ${out.newDubId}!`, 'done');
+      job.status = 'done'; job.exitCode = 0; job.finishedAt = Date.now();
+      return sendJson(res, 200, { ok: true, ...out, voices: dubVoiceCatalog() });
+    } catch (err) {
+      if (opId) setProgress(opId, 'dub-new-version', 100, (err as Error).message, 'error');
+      job.status = 'failed'; job.exitCode = 1; job.finishedAt = Date.now();
+      return sendJson(res, 200, { ok: false, error: (err as Error).message });
+    }
+  }
+
   if (method === 'GET' && path === '/api/dub/project') {
     const itemId = sanitizeItemId(url.searchParams.get('itemId') ?? '');
     if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
     const d = readDub(itemId);
+    const beatsPath = resolve(dubDirFor(itemId), 'music_beats.json');
+    let musicAnalysis: DubMusicAnalysis | null = d.transcript?.musicAnalysis ?? null;
+    if (!musicAnalysis && existsSync(beatsPath)) {
+      try {
+        musicAnalysis = JSON.parse(readFileSync(beatsPath, 'utf8')) as DubMusicAnalysis;
+      } catch { /* ignore */ }
+    }
+    const safeItem = resolveDubInspectedItemId(itemId, d.project);
+    const sourceMp4 = resolve(TRENDS_DIR, 'inspected', safeItem, 'source.mp4');
+    const sourceVideoUrl = existsSync(sourceMp4) ? `/media/trends/inspected/${safeItem}/source.mp4` : null;
     return sendJson(res, 200, {
       ok: true,
       ...d,
       dubId: dubIdFor(itemId),
+      sourceVideoUrl,
+      musicAnalysis,
       errors: d.project ? checkDubProject(itemId) : [],
       voices: dubVoiceCatalog(),
       translatePrompt: buildTranslatePrompt(itemId, d.project?.targetLang ?? 'vi'),
     });
+  }
+
+  if (method === 'POST' && path === '/api/dub/preview-ass') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const { project: stored, transcript } = readDub(itemId);
+    const project = (body.project as DubProject | undefined) ?? stored;
+    if (!project) return sendJson(res, 404, { ok: false, error: 'Chưa có dự án dịch.' });
+    const w = Number(body.width) || transcript?.videoWidth || 1080;
+    const h = Number(body.height) || transcript?.videoHeight || 1920;
+    const beatsPath = resolve(dubDirFor(itemId), 'music_beats.json');
+    let music: DubMusicAnalysis | null = transcript?.musicAnalysis ?? null;
+    if (!music && existsSync(beatsPath)) {
+      try { music = JSON.parse(readFileSync(beatsPath, 'utf8')) as DubMusicAnalysis; } catch { /* ignore */ }
+    }
+    const timings = [...(project.segments ?? [])]
+      .sort((a, b) => a.start - b.start)
+      .map((seg) => ({ start: seg.start, end: seg.end, seg }));
+    const ass = buildEnhancedAss({ project, timings, width: w, height: h, band: project.band, music });
+    return sendJson(res, 200, { ok: true, ass, width: w, height: h, hasBeats: Boolean(music?.beats?.length) });
+  }
+
+  if (method === 'GET' && path === '/api/dub/download-ass') {
+    const itemId = sanitizeItemId(url.searchParams.get('itemId') ?? '');
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const { project, transcript } = readDub(itemId);
+    if (!project) return sendJson(res, 404, { ok: false, error: 'Chưa có dự án dịch.' });
+    const w = transcript?.videoWidth || 1080;
+    const h = transcript?.videoHeight || 1920;
+    const beatsPath = resolve(dubDirFor(itemId), 'music_beats.json');
+    let music: DubMusicAnalysis | null = transcript?.musicAnalysis ?? null;
+    if (!music && existsSync(beatsPath)) {
+      try { music = JSON.parse(readFileSync(beatsPath, 'utf8')) as DubMusicAnalysis; } catch { /* ignore */ }
+    }
+    const timings = [...(project.segments ?? [])]
+      .sort((a, b) => a.start - b.start)
+      .map((seg) => ({ start: seg.start, end: seg.end, seg }));
+    const ass = buildEnhancedAss({ project, timings, width: w, height: h, band: project.band, music });
+    const buf = Buffer.from(ass, 'utf8');
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${dubIdFor(itemId)}.ass"`,
+      'Content-Length': buf.length,
+    });
+    res.end(buf);
+    return;
+  }
+
+  if (method === 'POST' && path === '/api/dub/beats') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const musicAnalysis = await ensureMusicBeats(itemId);
+    return sendJson(res, 200, { ok: Boolean(musicAnalysis), musicAnalysis });
+  }
+
+  if (method === 'POST' && path === '/api/dub/lyrics/search') {
+    const body = await readBody(req);
+    const query = String(body.query ?? '').trim();
+    if (!query) return sendJson(res, 400, { ok: false, error: 'Nhập tên bài hát / ca sĩ để tìm.' });
+    try {
+      const tracks = await searchLrcLib(query, 8);
+      return sendJson(res, 200, { ok: true, tracks });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, error: `LRCLIB lỗi: ${(err as Error).message}` });
+    }
+  }
+
+  if (method === 'POST' && path === '/api/dub/lyrics/apply') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    try {
+      const out = applyOfficialLyrics(itemId, {
+        plainLyrics: typeof body.plainLyrics === 'string' ? body.plainLyrics : undefined,
+        syncedLyrics: typeof body.syncedLyrics === 'string' ? body.syncedLyrics : undefined,
+        replaceTimings: body.replaceTimings === true,
+      });
+      const { transcript } = readDub(itemId);
+      return sendJson(res, 200, {
+        ok: true,
+        ...out,
+        staticAudit: auditDubProjectStatic(out.project, transcript),
+        errors: checkDubProject(itemId),
+        translatePrompt: buildTranslatePrompt(itemId, out.project.targetLang),
+      });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, error: (err as Error).message });
+    }
   }
 
   if (method === 'POST' && path === '/api/dub/project') {
@@ -2581,12 +3236,17 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const body = await readBody(req);
     const itemId = sanitizeItemId(String(body.itemId ?? ''));
     const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const newVersion = Boolean(body.newVersion);
+    const outFile = typeof body.outFile === 'string' && body.outFile.trim() ? body.outFile.trim() : '';
     const errors = checkDubProject(itemId);
     if (errors.length) return sendJson(res, 200, { ok: false, error: errors.join(' ') });
     const projPath = resolve(dubDirFor(itemId), 'dub_project.json');
-    const job = recordCliJob(dubIdFor(itemId), 'trends:inspect', `./scripts/env_node.sh npm run dub:render -- --project ${projPath}`);
-    if (opId) setProgress(opId, 'dub-render', 2, 'Đang khởi chạy lồng tiếng…', 'running');
-    const child = spawn('./scripts/env_node.sh', ['npm', 'run', 'dub:render', '--', '--project', projPath], { cwd: ROOT, env: process.env });
+    const dubArgs = ['npm', 'run', 'dub:render', '--', '--project', projPath];
+    if (newVersion) dubArgs.push('--new-version');
+    if (outFile) dubArgs.push('--out-file', outFile);
+    const job = recordCliJob(dubIdFor(itemId), 'trends:inspect', `./scripts/env_node.sh ${dubArgs.join(' ')}`);
+    if (opId) setProgress(opId, 'dub-render', 2, newVersion ? 'Đang khởi chạy render version mới…' : 'Đang khởi chạy lồng tiếng…', 'running');
+    const child = spawn('./scripts/env_node.sh', dubArgs, { cwd: ROOT, env: process.env });
     const tail: string[] = [];
     let buf = '';
     child.stderr.on('data', (c: Buffer) => {
@@ -2619,6 +3279,48 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const cancelled = itemId ? cancelRecapTask(itemId) : false;
     if (opId) setProgress(opId, 'recap-extract', 100, 'Đã hủy theo yêu cầu.', 'error');
     return sendJson(res, 200, { ok: true, cancelled });
+  }
+
+  if (method === 'POST' && path === '/api/recap/new-version') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const mode = body.mode === 'clone' ? 'clone' : 'fresh_extract';
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    const job = recordCliJob(recapIdFor(itemId), 'trends:inspect', `recap:new-version (${mode}) --id ${itemId}`);
+    if (opId) {
+      setProgress(
+        opId,
+        'recap-new-version',
+        3,
+        mode === 'clone' ? 'Đang nhân bản dự án Review sang bản mới (giữ nguyên bản cũ)…' : 'Đang tạo bản mới & phân tích lại v2 (giữ nguyên bản cũ)…',
+        'running',
+      );
+    }
+    try {
+      const targetLang = body.targetLang === 'en' ? 'en' : body.targetLang === 'vi' ? 'vi' : undefined;
+      const out = await createFreshRecapVersion({
+        sourceId: itemId,
+        mode,
+        sourceLang: typeof body.sourceLang === 'string' ? body.sourceLang : undefined,
+        targetLang,
+        onProgress: opId ? (p, m) => setProgress(opId, 'recap-new-version', p, m, 'running') : undefined,
+      });
+      if (opId) setProgress(opId, 'recap-new-version', 100, `Đã tạo xong bản mới ${out.newRecapId}!`, 'done');
+      job.status = 'done'; job.exitCode = 0; job.finishedAt = Date.now();
+      return sendJson(res, 200, {
+        ok: true,
+        ...out,
+        recapId: out.newRecapId,
+        voices: dubVoiceCatalog(),
+        fonts: listSubtitleFonts(),
+        agentPrompt: buildRecapAgentPrompt(out.newItemId),
+      });
+    } catch (err) {
+      if (opId) setProgress(opId, 'recap-new-version', 100, (err as Error).message, 'error');
+      job.status = 'failed'; job.exitCode = 1; job.finishedAt = Date.now();
+      return sendJson(res, 200, { ok: false, error: (err as Error).message });
+    }
   }
 
   if (method === 'POST' && path === '/api/recap/extract') {
@@ -2675,6 +3377,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       recapId: recapIdFor(itemId),
       errors: d.project ? checkRecapProject(itemId) : [],
       voices: dubVoiceCatalog(),
+      fonts: listSubtitleFonts(),
       agentPrompt: buildRecapAgentPrompt(itemId),
     });
   }
@@ -2744,8 +3447,62 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       engine: 'antigravity',
       fallbackCopy: true,
       promptText,
-      error: 'Đang ở chế độ Antigravity (chưa có Gemini API Key) — đã sao chép lệnh tạo kịch bản Review để dán vào chat Antigravity.',
+      error: 'Đang ở chế độ Antigravity (chưa có Gemini API Key) — đã sao chép lệnh tạo kịch bản Review v2 (đọc timeline_digest.txt siêu gọn) để dán vào chat Antigravity.',
     });
+  }
+
+  if (method === 'POST' && path === '/api/recap/polish') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    if (body.project && typeof body.project === 'object') {
+      try {
+        saveRecapProject(itemId, body.project as Partial<RecapProject>);
+      } catch {}
+    }
+    const settings = readTrendSettings();
+    const effectiveMode = parseAiMode(body.mode) ?? (settings.aiExecutionMode ?? 'antigravity');
+    const useGeminiWeb = effectiveMode === 'gemini_web' || effectiveMode === 'hybrid';
+    const hasGeminiApi = Boolean((settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim());
+    const engine: 'gemini_web' | 'gemini_api' | null = useGeminiWeb ? 'gemini_web' : hasGeminiApi ? 'gemini_api' : null;
+    if (!engine) {
+      return sendJson(res, 200, {
+        ok: false,
+        error: 'Hãy bật chế độ Gemini Web (0 token) hoặc gắn Gemini API Key trong Cài đặt để chạy nút Chuốt văn tự động.',
+      });
+    }
+    if (opId) setProgress(opId, 'recap-polish', 8, 'Biên tập viên bản xứ đang chuốt mượt toàn bài…', 'running');
+    const result = await polishRecapScript({
+      itemId,
+      engine,
+      onProgress: opId ? (p, m) => setProgress(opId, 'recap-polish', p, m, 'running') : undefined,
+    });
+    if (opId) setProgress(opId, 'recap-polish', 100, result.ok ? `Đã chuốt mượt ${result.fixedCount} đoạn!` : (result.error ?? 'Lỗi chuốt văn'), result.ok ? 'done' : 'error');
+    return sendJson(res, 200, { ...result, errors: result.ok ? checkRecapProject(itemId) : [] });
+  }
+
+  if (method === 'POST' && path === '/api/recap/resolve-clips') {
+    const body = await readBody(req);
+    const itemId = sanitizeItemId(String(body.itemId ?? ''));
+    if (!itemId) return sendJson(res, 400, { ok: false, error: 'Thiếu itemId' });
+    if (body.project && typeof body.project === 'object') {
+      try {
+        saveRecapProject(itemId, body.project as Partial<RecapProject>);
+      } catch {}
+    }
+    const { fusion, project } = readRecap(itemId);
+    if (!fusion || !project) {
+      return sendJson(res, 200, { ok: false, error: 'Chưa trích xuất timeline phim.' });
+    }
+    const { beats, report } = resolveRecapBeatsAndLint({
+      fusion,
+      config: project.config,
+      rawBeats: project.beats,
+      storyBible: project.storyBible,
+    });
+    const saved = saveRecapProject(itemId, { beats, linterReport: report });
+    return sendJson(res, 200, { ok: true, project: saved, report, errors: checkRecapProject(itemId) });
   }
 
   if (method === 'POST' && path === '/api/recap/render') {
@@ -2761,10 +3518,15 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     }
     const errors = checkRecapProject(itemId);
     if (errors.length) return sendJson(res, 200, { ok: false, error: errors.join(' ') });
+    const newVersion = Boolean(body.newVersion);
+    const outFile = typeof body.outFile === 'string' && body.outFile.trim() ? body.outFile.trim() : '';
     const projPath = resolve(recapDirFor(itemId), 'recap_project.json');
-    const job = recordCliJob(recapIdFor(itemId), 'trends:inspect', `./scripts/env_node.sh npm run recap:render -- --project ${projPath}`);
-    if (opId) setProgress(opId, 'recap-render', 2, 'Đang khởi chạy render video Review & Tóm tắt phim…', 'running');
-    const child = spawn('./scripts/env_node.sh', ['npm', 'run', 'recap:render', '--', '--project', projPath], { cwd: ROOT, env: process.env });
+    const recapArgs = ['npm', 'run', 'recap:render', '--', '--project', projPath];
+    if (newVersion) recapArgs.push('--new-version');
+    if (outFile) recapArgs.push('--out-file', outFile);
+    const job = recordCliJob(recapIdFor(itemId), 'trends:inspect', `./scripts/env_node.sh ${recapArgs.join(' ')}`);
+    if (opId) setProgress(opId, 'recap-render', 2, newVersion ? 'Đang khởi chạy render version mới…' : 'Đang khởi chạy render video Review & Tóm tắt phim…', 'running');
+    const child = spawn('./scripts/env_node.sh', recapArgs, { cwd: ROOT, env: process.env });
     const tail: string[] = [];
     let buf = '';
     child.stderr.on('data', (c: Buffer) => {
@@ -3179,6 +3941,170 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     return sendJson(res, 200, { ok: deleted, formats: listAllFormats() });
   }
 
+  // ── Viral Thumbnail Studio API (Tab 3 · 0-Token Frame Miner + ~200-Tok AI + Nano Banana 2) ──
+  const thumbMatch = /^\/api\/episodes\/([^/]+)\/thumbnail\/([a-z0-9_.-]+)$/i.exec(path);
+  if (thumbMatch) {
+    const epId = decodeURIComponent(thumbMatch[1]);
+    const action = decodeURIComponent(thumbMatch[2]);
+    if (!ID_RE.test(epId)) return sendJson(res, 400, { ok: false, error: 'ID tập không hợp lệ' });
+    const epDir = resolve(OUTPUT_DIR, epId);
+    if (!existsSync(epDir)) return sendJson(res, 404, { ok: false, error: 'Chưa có thư mục video đã render cho tập này.' });
+
+    const dubDirCandidate = resolve(DUB_DIR, epId);
+    const recapMetaFile = resolve(epDir, 'recap_meta.json');
+    const recapMetaParsed = readJson<{ itemId?: string }>(recapMetaFile);
+    const recapDirCandidate = resolve(RECAP_DIR, recapMetaParsed?.itemId ? recapIdFor(recapMetaParsed.itemId) : epId);
+    const dubDir = existsSync(dubDirCandidate) ? dubDirCandidate : null;
+    const recapDir = existsSync(recapDirCandidate) ? recapDirCandidate : null;
+
+    if (method === 'GET' && action === 'init') {
+      const settings = readTrendSettings();
+      const ctx = extractCompactVideoContext({ episodeDir: epDir, dubDir, recapDir, fallbackId: epId });
+      const versions = listVideoVersions(epDir);
+      const videoFile = url.searchParams.get('video') || versions[0]?.filename || 'final.mp4';
+      return sendJson(res, 200, {
+        ok: true,
+        episodeId: epId,
+        videoFile,
+        versions,
+        context: ctx,
+        platforms: PLATFORM_PRESETS,
+        fonts: listSubtitleFonts(),
+        savedThumbnails: listSavedThumbnails(epId, epDir),
+        savedState: readSavedProjectState(epDir),
+        hasGeminiApiKey: Boolean((settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim()),
+        geminiModel: (settings.geminiVisionModel || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite',
+        geminiWebConnected: Boolean(getGeminiWebStatus().loggedIn),
+      });
+    }
+
+    if (method === 'POST' && action === 'mine') {
+      const body = await readBody(req);
+      const versions = listVideoVersions(epDir);
+      const videoFile = String(body.videoFile || versions[0]?.filename || 'final.mp4').replace(/[/\\]/g, '');
+      const count = Number(body.count) || 10;
+      const force = Boolean(body.force);
+      const mined = mineVideoCandidates({ episodeId: epId, episodeDir: epDir, videoFile, count, force });
+      return sendJson(res, 200, mined);
+    }
+
+    if (method === 'POST' && action === 'grab') {
+      const body = await readBody(req);
+      const versions = listVideoVersions(epDir);
+      const videoFile = String(body.videoFile || versions[0]?.filename || 'final.mp4').replace(/[/\\]/g, '');
+      const timeSec = Math.max(0, Number(body.timeSec) || 0);
+      const candidate = grabVideoFrameAt({ episodeId: epId, episodeDir: epDir, videoFile, timeSec });
+      return sendJson(res, 200, { ok: true, candidate });
+    }
+
+    if (method === 'POST' && action === 'upload') {
+      const body = await readBody(req, 14 * 1024 * 1024);
+      const dataUrl = String(body.dataUrl || '');
+      const candidate = saveUploadedFrame({ episodeId: epId, episodeDir: epDir, dataUrl });
+      return sendJson(res, 200, { ok: true, candidate });
+    }
+
+    if (method === 'POST' && action === 'cutout') {
+      const body = await readBody(req);
+      const sourceRelFile = String(body.sourceRelFile || '');
+      const out = runSubjectCutout({
+        episodeId: epId,
+        episodeDir: epDir,
+        sourceRelFile,
+        focalX: Number(body.focalX) || 0.5,
+        focalY: Number(body.focalY) || 0.45,
+      });
+      return sendJson(res, 200, out);
+    }
+
+    if (method === 'POST' && action === 'inpaint') {
+      const body = await readBody(req);
+      const sourceRelFile = String(body.sourceRelFile || '');
+      const region = (String(body.region || 'top_right') as 'top_right' | 'top_left' | 'bottom_sub' | 'custom');
+      const box = typeof body.box === 'string' ? body.box : undefined;
+      const out = runLocalInpaint({ episodeId: epId, episodeDir: epDir, sourceRelFile, region, box });
+      return sendJson(res, 200, out);
+    }
+
+    if (method === 'POST' && action === 'suggest') {
+      const body = await readBody(req);
+      const candidates = (Array.isArray(body.candidates) ? body.candidates : []) as FrameCandidate[];
+      const platformId = (String(body.platformId || 'youtube_16x9') as ThumbnailPlatformId);
+      const provider = (String(body.provider || 'auto') as 'auto' | 'gemini_api' | 'gemini_web' | 'offline');
+      const customHint = typeof body.customHint === 'string' ? body.customHint : undefined;
+      const forceRefresh = Boolean(body.forceRefresh);
+      const result = await suggestThumbnailBets({
+        episodeDir: epDir,
+        dubDir,
+        recapDir,
+        episodeId: epId,
+        candidates,
+        platformId,
+        provider,
+        customHint,
+        forceRefresh,
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && action === 'remaster') {
+      const body = await readBody(req);
+      const sourceRelFile = String(body.sourceRelFile || '');
+      const absSource = resolve(epDir, 'thumbnails', sourceRelFile);
+      if (!absSource.startsWith(resolve(epDir, 'thumbnails')) || !existsSync(absSource)) {
+        return sendJson(res, 404, { ok: false, error: 'Không tìm thấy khung hình nguồn để remaster.' });
+      }
+      const platformId = (String(body.platformId || 'youtube_16x9') as ThumbnailPlatformId);
+      const provider = (String(body.provider || 'gemini_web') as RemasterProvider);
+      const styleMode = (String(body.styleMode || 'clean_cinematic') as RemasterStyleMode);
+      const opId = typeof body.opId === 'string' ? body.opId : '';
+      const result = await remasterThumbnailWithNanoBanana({
+        episodeId: epId,
+        episodeDir: epDir,
+        sourceImagePath: absSource,
+        platformId,
+        customWidth: Number(body.customWidth) || undefined,
+        customHeight: Number(body.customHeight) || undefined,
+        provider,
+        styleMode,
+        customPrompt: typeof body.customPrompt === 'string' ? body.customPrompt : undefined,
+        forceRefresh: Boolean(body.forceRefresh),
+        onProgress: opId ? (pct, msg) => setProgress(opId, 'thumb-remaster', pct, msg, pct >= 100 ? 'done' : 'running') : undefined,
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && action === 'lint') {
+      const body = await readBody(req);
+      const state = body.state as ThumbnailLayerState;
+      const videoTitle = typeof body.videoTitle === 'string' ? body.videoTitle : '';
+      const candidate = (body.candidate as FrameCandidate | null) ?? null;
+      return sendJson(res, 200, { ok: true, ...lintThumbnailCtr({ state, videoTitle, candidate }) });
+    }
+
+    if (method === 'POST' && action === 'save') {
+      const body = await readBody(req, 14 * 1024 * 1024);
+      const item = saveExportedThumbnail({
+        episodeId: epId,
+        episodeDir: epDir,
+        platformId: (String(body.platformId || 'youtube_16x9') as ThumbnailPlatformId),
+        width: Number(body.width) || 1280,
+        height: Number(body.height) || 720,
+        dataUrl: String(body.dataUrl || ''),
+        caption: String(body.caption || ''),
+        ctrScore: Number(body.ctrScore) || 0,
+        state: body.state as ThumbnailLayerState | undefined,
+        customStem: typeof body.customStem === 'string' ? body.customStem : undefined,
+      });
+      return sendJson(res, 200, { ok: true, item, savedThumbnails: listSavedThumbnails(epId, epDir) });
+    }
+
+    if (method === 'DELETE') {
+      const remaining = deleteSavedThumbnail(epId, epDir, action);
+      return sendJson(res, 200, { ok: true, savedThumbnails: remaining });
+    }
+  }
+
   const revealMatch = /^\/api\/episodes\/([^/]+)\/reveal$/.exec(path);
   if (method === 'POST' && revealMatch) {
     const id = decodeURIComponent(revealMatch[1]);
@@ -3216,9 +4142,14 @@ const server = createServer((req, res) => {
   let target: string | null = null;
   if (path === '/' || path === '/index.html' || path === '/monitor' || path === '/monitor.html') {
     target = resolve(STUDIO_DIR, 'index.html');
-  } else if (path === '/styles.css' || path === '/app.js' || path === '/trends.js' || path === '/agent_graph.js' || path === '/i18n.js' || path === '/progress.js' || path === '/dub.js' || path === '/recap.js' || path === '/voice_preview.js') {
-    target = resolve(STUDIO_DIR, path.slice(1));
-  } else if (path.startsWith('/motion/')) target = safeJoin(MOTION_DIR, path.slice('/motion/'.length));
+  } else if (path === '/styles.css' || /^\/[a-z0-9_-]+\.js$/i.test(path)) {
+    target = safeJoin(STUDIO_DIR, path.slice(1));
+  } else if (path.startsWith('/vendor/jassub/')) target = safeJoin(resolve(STUDIO_DIR, 'vendor/jassub'), path.slice('/vendor/jassub/'.length));
+  else if (path.startsWith('/media/fonts/')) {
+    const fname = decodeURIComponent(path.slice('/media/fonts/'.length));
+    target = resolveFontFilePath(fname);
+  }
+  else if (path.startsWith('/motion/')) target = safeJoin(MOTION_DIR, path.slice('/motion/'.length));
   else if (path.startsWith('/compositions/')) target = safeJoin(resolve(MOTION_DIR, 'compositions'), path.slice('/compositions/'.length));
   else if (path.startsWith('/media/output/')) target = safeJoin(OUTPUT_DIR, path.slice('/media/output/'.length));
   else if (path.startsWith('/media/trends/')) target = safeJoin(TRENDS_DIR, path.slice('/media/trends/'.length));

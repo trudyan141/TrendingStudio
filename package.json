@@ -27,10 +27,13 @@
     "validate": "tsx core/analyze/validate_script.ts",
     "qa:gate": "tsx core/qa/qa_gate.ts",
     "dub:render": "tsx engines/postprocess/dub_pipeline.ts",
-    "recap:render": "tsx engines/postprocess/recap_pipeline.ts"
+    "recap:render": "tsx engines/postprocess/recap_pipeline.ts",
+    "recap:resolve-clips": "tsx core/recap/recap_matcher.ts",
+    "check:parity": "tsx scripts/check_engine_parity.ts"
   },
   "dependencies": {
     "@types/three": "^0.187.0",
+    "jassub": "^2.5.38",
     "n8ao": "^2.1.0",
     "playwright-core": "^1.65.1",
     "postprocessing": "^6.39.6",

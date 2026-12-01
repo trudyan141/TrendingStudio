@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { sanitizeItemId } from '../trends/radar.js';
 import { evaluateRecapMonetization, STYLE_DEFAULTS } from './monetization.js';
 import type { CharacterAlias, RecapBeat, RecapConfig, RecapProject, TimelineFusion } from './types.js';
+import { listVideoVersions, type VideoVersionInfo } from '../media/video_versions.js';
 
 const activeRecapProcs = new Map<string, ChildProcess>();
 
@@ -54,12 +55,45 @@ export function lookupCachedTranslatedTitle(
   return sumHit || undefined;
 }
 
+export function recapItemIdOf(idOrItem: string): string {
+  const clean = sanitizeItemId(idOrItem);
+  return clean.startsWith('recap_') ? clean.slice(6) : clean;
+}
+
 export function recapIdFor(itemId: string): string {
-  return `recap_${sanitizeItemId(itemId)}`.slice(0, 64);
+  return `recap_${recapItemIdOf(itemId)}`.slice(0, 64);
 }
 
 export function recapDirFor(itemId: string): string {
   return resolve(RECAP_DIR, recapIdFor(itemId));
+}
+
+export function nextRecapForkItemId(baseItemId: string): string {
+  const bare = recapItemIdOf(baseItemId);
+  const root = bare.replace(/_v\d+$/i, '').slice(0, 52) || 'recap';
+  let n = 2;
+  while (n < 999) {
+    const candidateItem = `${root}_v${n}`;
+    const candidateId = recapIdFor(candidateItem);
+    const inRecap = existsSync(resolve(RECAP_DIR, candidateId));
+    const inOut = existsSync(resolve(ROOT, 'workspace/output', candidateId));
+    if (!inRecap && !inOut) return candidateItem;
+    n++;
+  }
+  return `${root}_v${Date.now() % 10000}`;
+}
+
+export function resolveRecapInspectedItemId(itemId: string, project?: RecapProject | null): string {
+  if (project?.sourceItemId?.trim()) return sanitizeItemId(project.sourceItemId);
+  if (project?.video) {
+    const abs = resolve(ROOT, project.video);
+    const rel = relative(INSPECTED_DIR, abs);
+    if (rel && !rel.startsWith('..')) {
+      const seg = rel.split(/[\\/]/)[0];
+      if (seg) return sanitizeItemId(seg);
+    }
+  }
+  return recapItemIdOf(itemId);
 }
 
 function readJson<T>(p: string): T | null {
@@ -101,9 +135,12 @@ export function defaultRecapConfig(durationSec: number, targetLang: 'vi' | 'en' 
     aliasCharacters: true,
     aspect: durationPreset === 'shorts_60' || durationPreset === 'short_3m' ? '9:16' : '16:9',
     subMode: 'clean_pill',
+    subFont: 'Be Vietnam Pro',
     band: { yPct: 0.78, hPct: 0.14 },
     voiceEngine: targetLang === 'vi' && vieneu ? 'vieneu' : 'edge',
     voiceId: targetLang === 'vi' ? (vieneu ? 'Minh Đức' : 'vi-VN-NamMinhNeural') : 'en-US-AndrewNeural',
+    generationMode: 'pro',
+    enableSfx: true,
   };
 }
 
@@ -111,6 +148,7 @@ export function readRecap(itemId: string): {
   fusion: TimelineFusion | null;
   project: RecapProject | null;
   hasFinal: boolean;
+  versions: VideoVersionInfo[];
 } {
   const dir = recapDirFor(itemId);
   const fusion = readJson<TimelineFusion>(join(dir, 'timeline_fusion.json'));
@@ -131,8 +169,9 @@ export function readRecap(itemId: string): {
       project = { ...project, showOpeningTitle: true };
     }
   }
-  const hasFinal = existsSync(resolve(ROOT, 'workspace/output', recapIdFor(itemId), 'final.mp4'));
-  return { fusion, project, hasFinal };
+  const versions: VideoVersionInfo[] = listVideoVersions(resolve(ROOT, 'workspace/output', recapIdFor(itemId)));
+  const hasFinal = versions.length > 0;
+  return { fusion, project, hasFinal, versions };
 }
 
 export function sanitizeRecapConfig(incoming: Partial<RecapConfig>, fallback: RecapConfig): RecapConfig {
@@ -159,6 +198,18 @@ export function sanitizeRecapConfig(incoming: Partial<RecapConfig>, fallback: Re
   const subMode = subModes.includes(incoming.subMode as (typeof subModes)[number]) ? (incoming.subMode as RecapConfig['subMode']) : fallback.subMode;
   const voiceEngine = incoming.voiceEngine === 'vieneu' || incoming.voiceEngine === 'edge' ? incoming.voiceEngine : fallback.voiceEngine;
   const voiceId = typeof incoming.voiceId === 'string' && incoming.voiceId.trim() ? incoming.voiceId.trim().slice(0, 80) : fallback.voiceId;
+  const generationMode =
+    incoming.generationMode === 'fast' || incoming.generationMode === 'pro'
+      ? incoming.generationMode
+      : (fallback.generationMode ?? 'pro');
+  const subFont =
+    typeof incoming.subFont === 'string' && incoming.subFont.trim()
+      ? incoming.subFont.trim().slice(0, 80)
+      : (fallback.subFont ?? 'Be Vietnam Pro');
+  const customAngle =
+    typeof incoming.customAngle === 'string'
+      ? incoming.customAngle.trim().slice(0, 500) || undefined
+      : fallback.customAngle;
 
   return {
     targetLang,
@@ -172,6 +223,7 @@ export function sanitizeRecapConfig(incoming: Partial<RecapConfig>, fallback: Re
     aliasCharacters: typeof incoming.aliasCharacters === 'boolean' ? incoming.aliasCharacters : fallback.aliasCharacters,
     aspect,
     subMode,
+    subFont,
     band:
       incoming.band && Number.isFinite(incoming.band.yPct) && Number.isFinite(incoming.band.hPct)
         ? {
@@ -182,6 +234,9 @@ export function sanitizeRecapConfig(incoming: Partial<RecapConfig>, fallback: Re
     voiceEngine,
     voiceId,
     bgmTrack: typeof incoming.bgmTrack === 'string' && incoming.bgmTrack.trim() ? incoming.bgmTrack.trim().slice(0, 120) : fallback.bgmTrack,
+    ...(customAngle ? { customAngle } : {}),
+    generationMode,
+    enableSfx: typeof incoming.enableSfx === 'boolean' ? incoming.enableSfx : (fallback.enableSfx ?? true),
   };
 }
 
@@ -192,6 +247,9 @@ export function saveRecapProject(itemId: string, incoming: Partial<RecapProject>
 
   const config = sanitizeRecapConfig(incoming.config ?? {}, prev.config);
   const owners = ['narration', 'original_dialogue', 'action_sound'] as const;
+  const acts = ['hook', 'setup', 'rising', 'twist', 'climax', 'verdict'] as const;
+  const deliveries = ['punchy', 'tense', 'warm', 'sarcastic', 'calm', 'normal'] as const;
+  const sfxs = ['none', 'whoosh', 'slam', 'ding', 'pop'] as const;
 
   const beats: RecapBeat[] = Array.isArray(incoming.beats)
     ? incoming.beats
@@ -200,14 +258,40 @@ export function saveRecapProject(itemId: string, incoming: Partial<RecapProject>
           const clipEnd = Math.max(clipStart + 0.6, Math.min(prev.sourceDurationSec || 99999, Number(b.clipEnd) || clipStart + 3));
           const audioOwner = owners.includes(b.audioOwner as (typeof owners)[number]) ? b.audioOwner : 'narration';
           const speed = Number.isFinite(Number(b.speed)) ? Math.max(0.75, Math.min(1.35, Number(b.speed))) : 1.0;
+          const clips = Array.isArray(b.clips)
+            ? b.clips
+                .map((c) => {
+                  const cs = Math.max(0, Number(c.start) || 0);
+                  const ce = Math.max(cs + 0.6, Math.min(prev.sourceDurationSec || 99999, Number(c.end) || cs + 3));
+                  return { start: Number(cs.toFixed(2)), end: Number(ce.toFixed(2)) };
+                })
+                .filter((c) => c.end > c.start + 0.4)
+            : undefined;
+          const act = acts.includes(b.act as (typeof acts)[number]) ? b.act : undefined;
+          const delivery = deliveries.includes(b.delivery as (typeof deliveries)[number]) ? b.delivery : undefined;
+          const sfxCue = sfxs.includes(b.sfxCue as (typeof sfxs)[number]) ? b.sfxCue : undefined;
+          const pauseAfterSec =
+            Number.isFinite(Number(b.pauseAfterSec))
+              ? Number(Math.max(0.05, Math.min(0.85, Number(b.pauseAfterSec))).toFixed(2))
+              : undefined;
           return {
             id: idx + 1,
             clipStart: Number(clipStart.toFixed(2)),
             clipEnd: Number(clipEnd.toFixed(2)),
+            ...(clips?.length ? { clips } : {}),
+            ...(Number.isFinite(Number(b.anchorBlock)) ? { anchorBlock: Number(b.anchorBlock) } : {}),
+            ...(Array.isArray(b.anchorBlocks) && b.anchorBlocks.length
+              ? { anchorBlocks: b.anchorBlocks.map(Number).filter(Number.isFinite) }
+              : {}),
+            ...(b.quoteHint ? { quoteHint: String(b.quoteHint).trim().slice(0, 120) } : {}),
             audioOwner,
-            narrationText: String(b.narrationText ?? '').trim().slice(0, 900),
+            narrationText: String(b.narrationText ?? '').trim().slice(0, 1200),
             originalQuote: b.originalQuote ? String(b.originalQuote).trim().slice(0, 300) : undefined,
             commentaryNote: b.commentaryNote ? String(b.commentaryNote).trim().slice(0, 300) : undefined,
+            ...(act ? { act } : {}),
+            ...(delivery ? { delivery } : {}),
+            ...(pauseAfterSec !== undefined ? { pauseAfterSec } : {}),
+            ...(sfxCue ? { sfxCue } : {}),
             speed,
           };
         })
@@ -235,8 +319,19 @@ export function saveRecapProject(itemId: string, incoming: Partial<RecapProject>
     showOpeningTitle: typeof incoming.showOpeningTitle === 'boolean' ? incoming.showOpeningTitle : (prev.showOpeningTitle ?? true),
     ratingScore: typeof incoming.ratingScore === 'string' ? incoming.ratingScore.trim().slice(0, 40) : prev.ratingScore,
     config,
+    ...(incoming.storyBible !== undefined ? { storyBible: incoming.storyBible } : prev.storyBible ? { storyBible: prev.storyBible } : {}),
     characterAliases,
     beats,
+    ...(incoming.linterReport !== undefined
+      ? { linterReport: incoming.linterReport }
+      : prev.linterReport
+        ? { linterReport: prev.linterReport }
+        : {}),
+    ...(incoming.lastGenStats !== undefined
+      ? { lastGenStats: incoming.lastGenStats }
+      : prev.lastGenStats
+        ? { lastGenStats: prev.lastGenStats }
+        : {}),
     monetization: evaluateRecapMonetization(config),
     updatedAt: new Date().toISOString(),
   };
@@ -469,13 +564,18 @@ async function downloadRecapSourceVideo(params: {
 export async function extractRecap(params: {
   itemId: string;
   url?: string;
+  videoPath?: string;
+  sourceItemId?: string;
+  parentId?: string;
+  sourceTitle?: string;
+  sourcePlatform?: string;
   translatedTitle?: string;
   sourceLang?: string;
   targetLang?: 'vi' | 'en';
   force?: boolean;
   onProgress?: (pct: number, msg: string) => void;
 }): Promise<{ fusion: TimelineFusion; project: RecapProject }> {
-  const safe = sanitizeItemId(params.itemId);
+  const safe = recapItemIdOf(params.itemId);
   const dir = recapDirFor(params.itemId);
   mkdirSync(dir, { recursive: true });
 
@@ -494,13 +594,27 @@ export async function extractRecap(params: {
     return { fusion: existing.fusion, project: existing.project };
   }
 
-  const videoAbs = resolve(INSPECTED_DIR, safe, 'source.mp4');
-  const inspPath = resolve(INSPECTED_DIR, safe, 'inspection.json');
+  const origSourceItemId = params.sourceItemId
+    ? sanitizeItemId(params.sourceItemId)
+    : resolveRecapInspectedItemId(params.itemId, existing.project);
+  let videoAbs = resolve(INSPECTED_DIR, origSourceItemId, 'source.mp4');
+  if (params.videoPath && existsSync(resolve(ROOT, params.videoPath))) {
+    videoAbs = resolve(ROOT, params.videoPath);
+  } else if (!existsSync(videoAbs) && existing.project?.video && existsSync(resolve(ROOT, existing.project.video))) {
+    videoAbs = resolve(ROOT, existing.project.video);
+  } else if (!existsSync(videoAbs)) {
+    const fallbackAbs = resolve(INSPECTED_DIR, safe, 'source.mp4');
+    if (existsSync(fallbackAbs)) {
+      videoAbs = fallbackAbs;
+    }
+  }
+  const inspDir = dirname(videoAbs).startsWith(INSPECTED_DIR) ? dirname(videoAbs) : resolve(INSPECTED_DIR, origSourceItemId || safe);
+  const inspPath = resolve(inspDir, 'inspection.json');
   if (!existsSync(videoAbs)) {
     if (!params.url) throw new Error('Chưa tải video nguồn và thiếu URL để tải.');
     params.onProgress?.(3, 'Đang tải video nguồn bằng yt-dlp…');
     await downloadRecapSourceVideo({
-      safeId: safe,
+      safeId: origSourceItemId || safe,
       url: params.url,
       videoAbs,
       inspPath,
@@ -512,6 +626,7 @@ export async function extractRecap(params: {
 
   const inspection = readJson<Record<string, unknown>>(inspPath) ?? {};
   const py = existsSync(resolve(ROOT, '.venv/bin/python')) ? resolve(ROOT, '.venv/bin/python') : 'python3';
+  const rawHintTitle = String(inspection.title ?? params.sourceTitle ?? params.translatedTitle ?? '').trim().slice(0, 160);
 
   await new Promise<void>((ok, fail) => {
     const args = [
@@ -522,6 +637,7 @@ export async function extractRecap(params: {
       '--ffprobe', ffprobePath,
       '--id', recapIdFor(params.itemId),
       '--lang', params.sourceLang || 'auto',
+      ...(rawHintTitle ? ['--title', rawHintTitle] : []),
       '--separate-full',
     ];
     const child = spawn(py, args, { cwd: ROOT, env: process.env });
@@ -555,34 +671,45 @@ export async function extractRecap(params: {
 
   const prevProject = readJson<RecapProject>(join(dir, 'recap_project.json'));
   const targetLang = params.targetLang ?? prevProject?.config?.targetLang ?? 'vi';
-  const cfg = prevProject?.config ?? defaultRecapConfig(fusion.durationSec, targetLang);
-  const rawSrcTitle = String(inspection.title ?? prevProject?.sourceTitle ?? '');
+  const baseCfg = prevProject?.config
+    ? sanitizeRecapConfig({ ...prevProject.config, targetLang }, defaultRecapConfig(fusion.durationSec, targetLang))
+    : defaultRecapConfig(fusion.durationSec, targetLang);
+  const cfg = fusion.detectedBand
+    ? { ...baseCfg, band: fusion.detectedBand }
+    : baseCfg;
+  const rawSrcTitle = String(inspection.title ?? params.sourceTitle ?? prevProject?.sourceTitle ?? '');
+  const resolvedSourceItem = basename(inspDir) || origSourceItemId || safe;
   const resolvedTranslated =
     params.translatedTitle?.trim() ||
     prevProject?.translatedTitle?.trim() ||
-    (rawSrcTitle ? lookupCachedTranslatedTitle(rawSrcTitle, safe, targetLang) : undefined);
+    (rawSrcTitle ? lookupCachedTranslatedTitle(rawSrcTitle, resolvedSourceItem, targetLang) : undefined);
 
   const project: RecapProject = prevProject
     ? {
         ...prevProject,
+        ...(params.parentId ? { parentId: params.parentId } : {}),
+        sourceItemId: prevProject.sourceItemId || resolvedSourceItem,
         translatedTitle: resolvedTranslated || prevProject.translatedTitle,
         hookTitle: prevProject.hookTitle || resolvedTranslated?.slice(0, 140),
         showOpeningTitle: prevProject.showOpeningTitle ?? true,
         sourceDurationSec: fusion.durationSec,
         video: relative(ROOT, videoAbs),
+        config: cfg,
         monetization: evaluateRecapMonetization(cfg),
         updatedAt: new Date().toISOString(),
       }
     : {
         id: recapIdFor(params.itemId),
         itemId: safe,
-        title: (resolvedTranslated || String(inspection.title ?? safe)).slice(0, 120),
+        ...(params.parentId ? { parentId: params.parentId } : {}),
+        sourceItemId: resolvedSourceItem,
+        title: (resolvedTranslated || rawSrcTitle || safe).slice(0, 120),
         ...(resolvedTranslated ? { translatedTitle: resolvedTranslated.slice(0, 180) } : {}),
         ...(resolvedTranslated ? { hookTitle: resolvedTranslated.slice(0, 140) } : {}),
         showOpeningTitle: true,
         sourceUrl: params.url || String(inspection.url ?? ''),
         sourceTitle: rawSrcTitle,
-        sourcePlatform: String(inspection.platform ?? ''),
+        sourcePlatform: params.sourcePlatform || String(inspection.platform ?? ''),
         sourceDurationSec: fusion.durationSec,
         video: relative(ROOT, videoAbs),
         config: cfg,
@@ -594,6 +721,92 @@ export async function extractRecap(params: {
 
   writeFileSync(join(dir, 'recap_project.json'), JSON.stringify(project, null, 2));
   return { fusion, project };
+}
+
+/**
+ * Create a completely independent new version (_v2, _v3…) from an existing Movie Recap episode
+ * so the original episode's timeline, script, storyboard, and rendered MP4s remain 100% untouched.
+ */
+export async function createFreshRecapVersion(params: {
+  sourceId: string;
+  mode?: 'fresh_extract' | 'clone';
+  sourceLang?: string;
+  targetLang?: 'vi' | 'en';
+  onProgress?: (pct: number, msg: string) => void;
+}): Promise<{
+  newItemId: string;
+  newRecapId: string;
+  fusion: TimelineFusion | null;
+  project: RecapProject;
+}> {
+  const srcItem = recapItemIdOf(params.sourceId);
+  const srcRecapId = recapIdFor(srcItem);
+  const srcDir = recapDirFor(srcItem);
+  const { fusion: srcFusion, project: srcProj } = readRecap(srcItem);
+  if (!srcProj) {
+    throw new Error('Không tìm thấy dự án Review gốc để tạo bản mới.');
+  }
+  const origSourceItemId = resolveRecapInspectedItemId(srcItem, srcProj);
+  const newItemId = nextRecapForkItemId(srcItem);
+  const newRecapId = recapIdFor(newItemId);
+  const newDir = recapDirFor(newItemId);
+  const mode = params.mode === 'clone' ? 'clone' : 'fresh_extract';
+
+  if (mode === 'clone') {
+    params.onProgress?.(20, `Đang nhân bản dữ liệu sang ${newRecapId} (giữ nguyên bản cũ)…`);
+    mkdirSync(newDir, { recursive: true });
+    const clonedCfg = sanitizeRecapConfig(
+      { ...srcProj.config, ...(params.targetLang ? { targetLang: params.targetLang } : {}) },
+      defaultRecapConfig(srcProj.sourceDurationSec, params.targetLang ?? srcProj.config.targetLang),
+    );
+    const clonedProj: RecapProject = {
+      ...structuredClone(srcProj),
+      id: newRecapId,
+      itemId: newItemId,
+      parentId: srcRecapId,
+      sourceItemId: origSourceItemId,
+      config: clonedCfg,
+      monetization: evaluateRecapMonetization(clonedCfg),
+      updatedAt: new Date().toISOString(),
+    };
+    writeFileSync(join(newDir, 'recap_project.json'), JSON.stringify(clonedProj, null, 2));
+    if (existsSync(srcDir)) {
+      for (const fn of readdirSync(srcDir)) {
+        if (fn === 'recap_project.json') continue;
+        if (/^(timeline_fusion\.json|timeline_digest\.txt|contact_\d+\.jpg|vocals_only\.wav|bgm_only\.wav)$/i.test(fn)) {
+          copyFileSync(join(srcDir, fn), join(newDir, fn));
+        }
+      }
+    }
+    params.onProgress?.(100, `Đã tạo bản mới ${newRecapId}!`);
+    return {
+      newItemId,
+      newRecapId,
+      fusion: srcFusion,
+      project: clonedProj,
+    };
+  }
+
+  params.onProgress?.(5, `Khởi tạo bản mới ${newRecapId} & phân tích v2 (giữ nguyên ${srcRecapId})…`);
+  const out = await extractRecap({
+    itemId: newItemId,
+    url: srcProj.sourceUrl || undefined,
+    videoPath: srcProj.video || undefined,
+    sourceItemId: origSourceItemId,
+    parentId: srcRecapId,
+    sourceTitle: srcProj.sourceTitle || undefined,
+    sourcePlatform: srcProj.sourcePlatform || undefined,
+    translatedTitle: srcProj.translatedTitle || undefined,
+    sourceLang: params.sourceLang || srcFusion?.sourceLang || 'auto',
+    targetLang: params.targetLang ?? srcProj.config?.targetLang ?? 'vi',
+    force: true,
+    onProgress: params.onProgress,
+  });
+  return {
+    newItemId,
+    newRecapId,
+    ...out,
+  };
 }
 
 export function checkRecapProject(itemId: string): string[] {
@@ -609,5 +822,5 @@ export function checkRecapProject(itemId: string): string[] {
 
 export function buildRecapAgentPrompt(itemId: string): string {
   const dir = relative(ROOT, recapDirFor(itemId));
-  return `Hãy đọc skill .agents/skills/movie-recap/SKILL.md cùng 2 file ${dir}/timeline_fusion.json và ${dir}/recap_project.json, sau đó viết kịch bản Review/Tóm tắt phim đúng theo config (độ dài, style, tỉ lệ bình luận, đổi tên nhân vật, Audio Ownership) rồi ghi kết quả (hookTitle, ratingScore, characterAliases, beats[]) vào ${dir}/recap_project.json.`;
+  return `Hãy đọc skill .agents/skills/movie-recap/SKILL.md cùng ${dir}/timeline_digest.txt (bản nén 6x — không cần đọc timeline_fusion.json nặng), ${dir}/contact_01.jpg và ${dir}/recap_project.json. Lập Story Bible, viết & tự chuốt kịch bản Review/Tóm tắt theo đúng Style Bible + Custom Angle (chỉ gắn anchorBlock, không cần tính clipStart/clipEnd), ghi vào ${dir}/recap_project.json rồi chạy ./scripts/env_node.sh npm run recap:resolve-clips -- --project ${dir}/recap_project.json (0 token) để tự động ghép multi-clip và lint chuẩn xác.`;
 }
