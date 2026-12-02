@@ -22,6 +22,13 @@ import {
 } from '/progress.js';
 import { mountDubPanel } from '/dub.js';
 import { mountEpisodeEditor } from '/episode_editor.js';
+import {
+  enqueueQueueJob,
+  getEpisodeQueueJob,
+  highlightQueueJob,
+  initQueueStudio,
+  renderQueueDashboard,
+} from '/queue.js';
 import { getRecapStyleLabel, mountRecapPanel } from '/recap.js';
 import { openThumbnailStudio } from '/thumbnail.js';
 import { attachVoicePlayButton, wrapVoiceSelectWithPlay } from '/voice_preview.js';
@@ -33,6 +40,11 @@ const STARTERS = {
   'hyperframes-remotion': ['Vì sao lạm phát làm tiền tiết kiệm mất giá', 'Quy tắc 72: nhân đôi tiền trong 3 giây', 'So sánh lãi suất ngân hàng và trái phiếu'],
   'threejs-2d3d': ['Một nghịch lý thống kê đời thường', 'Câu chuyện hiệu ứng ngược trong kinh doanh', 'Vì sao thiết kế quen thuộc lại tồn tại'],
   'ai-video': ['Thành phố dưới biển sâu sẽ trông như thế nào vào năm 2090', 'Hành trình 1 giọt nước từ đại dương đến đám mây trong 60 giây', 'Nếu Trái Đất ngừng quay trong 5 giây điều gì xảy ra'],
+  'shadiao-bear': [
+    'Tông môn phế vật nhưng ký chủ điểm danh 10 năm đạt Đại Đế, bị sư huynh ép quỳ liền mở trận pháp Long Dương Cổ Giới',
+    'Mạt thế Zombie: Đồng đội phản bội đẩy main ra làm mồi, ai ngờ main thức tỉnh hệ thống kho súng vô hạn',
+    'Huyền huyễn: Kiểm tra thiên phú ra cấp F bị cười nhạo, quay lưng triệu hồi Vạn Kiếm Quy Tông chấn động đấu trường',
+  ],
 };
 
 const STARTERS_EN = {
@@ -40,6 +52,10 @@ const STARTERS_EN = {
   'hyperframes-remotion': ['Why a 2% annual fee eats 40% of your retirement', 'The Rule of 72: double your money in 3 seconds', 'Compound interest vs inflation over 20 years'],
   'threejs-2d3d': ['A counterintuitive everyday statistics paradox', 'Why a tiny design change doubled waiting room satisfaction', 'The unintended consequence that backfired on a whole town'],
   'ai-video': ['What a deep-ocean city could look like in 2090', 'The 60-second journey of one raindrop from ocean to cloud', 'What happens if Earth stops spinning for 5 seconds'],
+  'shadiao-bear': [
+    'Trash-ranked sect disciple secretly reached Great Emperor via 10-year check-in system and unleashes Dark Domain',
+    'Zombie apocalypse: betrayed by teammates, MC unlocks infinite tactical arsenal system',
+  ],
 };
 
 const FLOW_TIER_LABELS = {
@@ -210,7 +226,7 @@ function applySavedUiState(saved) {
     if (saved.language === 'en' || saved.language === 'vi') {
       setLanguage(saved.language);
     }
-    if (saved.engine && ['threejs-2d3d', 'hyperframes-remotion', 'ai-video'].includes(saved.engine)) {
+    if (saved.engine && ['threejs-2d3d', 'hyperframes-remotion', 'ai-video', 'shadiao-bear'].includes(saved.engine)) {
       state.selectedFormatId = saved.selectedFormatId || saved.engine;
       const fEng = $('#f-engine');
       if (fEng) fEng.value = saved.engine;
@@ -550,7 +566,7 @@ function selectFormat(fmt) {
     $('#f-duration').value = String(state.targetDurationSec);
   }
   $('#f-engine').value = eng;
-  onEngineFieldChange();
+  onEngineFieldChange(true);
   suggestId();
   renderFormatCards();
   renderDnaBanner();
@@ -565,13 +581,15 @@ function setEngine(engine) {
   $('#ai-picker').hidden = engine !== 'ai-video';
   if (engine === 'hyperframes-remotion') {
     showMonitor('frame', `${t('previewSamplePrefix')} ${getTemplateInfo()[state.template]?.[0] ?? state.template}`);
-  } else if (engine === 'threejs-2d3d') {
-    const firstSample = state.overview?.episodes?.find((e) => e.engine === 'threejs-2d3d' && e.hasFinalMp4);
+  } else if (engine === 'threejs-2d3d' || engine === 'shadiao-bear') {
+    const firstSample = state.overview?.episodes?.find((e) => e.engine === engine && e.hasFinalMp4);
     if (firstSample) {
       monitorVideo.src = `/media/output/${firstSample.id}/${encodeURIComponent(firstSample.latestVideoFile || 'final.mp4')}?t=${firstSample.mtimeMs}`;
       showMonitor('video', firstSample.title);
     } else {
-      showMonitor('video', isUiLangEn() ? 'Pick a sample episode to preview' : 'Chọn một tập mẫu để xem lại');
+      showMonitor('video', engine === 'shadiao-bear'
+        ? (isUiLangEn() ? '🐼 Shadiao Bear 2D Story Engine ready — create & preview' : '🐼 Engine Hoạt hình Gấu đã sẵn sàng — tạo tập để xem trước')
+        : (isUiLangEn() ? 'Pick a sample episode to preview' : 'Chọn một tập mẫu để xem lại'));
     }
   } else {
     renderAiPreview();
@@ -1346,7 +1364,7 @@ function setBriefMode(mode) {
 
 function suggestId() {
   const eng = $('#f-engine').value;
-  const prefix = eng === 'hyperframes-remotion' ? 'motion' : eng === 'ai-video' ? 'ai' : 'demo';
+  const prefix = eng === 'hyperframes-remotion' ? 'motion' : eng === 'ai-video' ? 'ai' : eng === 'shadiao-bear' ? 'shadiao' : 'demo';
   const ids = state.overview.episodes.map((e) => e.id);
   let n = 1;
   const re = new RegExp(`^${prefix}_(\\d+)$`);
@@ -1381,13 +1399,83 @@ function syncFormAiModels(preferred) {
   $('#f-ai-plan').closest('label').hidden = prov !== 'google-flow';
 }
 
-function onEngineFieldChange() {
+let _shadiaoPhase2Mounted = false;
+function ensureShadiaoPhase2CreateMounted() {
+  if (_shadiaoPhase2Mounted) return;
+  const ocrSlot = $('#shadiao-comic-ocr-slot');
+  const seriesSlot = $('#shadiao-series-slot');
+  if (!ocrSlot && !seriesSlot) return;
+  _shadiaoPhase2Mounted = true;
+  import('/series_manager.js')
+    .then(({ mountShadiaoPhase2CreateTools }) => {
+      mountShadiaoPhase2CreateTools({
+        ocrSlot,
+        seriesSlot,
+        onApplyComicText: (digest) => {
+          const topicEl = $('#f-topic');
+          if (topicEl) topicEl.value = digest;
+          const modeEl = $('#f-shadiao-input-mode');
+          if (modeEl) modeEl.value = 'comic_ocr';
+          applyBridgeText();
+        },
+        onStartNextEpisode: (bible, selectivePrompt) => {
+          const nextNum = (bible.episodes?.length || 0) + 1;
+          if ($('#f-id')) $('#f-id').value = `${bible.seriesId}_ep${String(nextNum).padStart(2, '0')}`;
+          if ($('#f-shadiao-series')) $('#f-shadiao-series').value = bible.seriesId;
+          if ($('#f-shadiao-genre')) $('#f-shadiao-genre').value = bible.genre || 'xianxia';
+          if ($('#f-shadiao-aspect')) $('#f-shadiao-aspect').value = bible.aspectRatio || '16:9';
+          if ($('#f-shadiao-face')) $('#f-shadiao-face').value = bible.defaultFaceStyle || 'hybrid_flip';
+          if ($('#f-shadiao-input-mode')) $('#f-shadiao-input-mode').value = 'series_continue';
+          if ($('#f-topic')) {
+            $('#f-topic').value = `Tiếp nối Tập ${nextNum} của Series "${bible.title}":\n${selectivePrompt}`;
+          }
+          applyBridgeText();
+        },
+      });
+    })
+    .catch((err) => console.warn('[shadiao phase2 create tools]', err));
+}
+
+async function maybeAutoSwitchShadiaoHybrid() {
+  const curMode = state.overview?.llm?.aiExecutionMode;
+  if (!state.overview?.llm || curMode === 'hybrid') return;
+  try {
+    const res = await post('/api/llm/config', { aiExecutionMode: 'hybrid' });
+    if (res.ok && state.overview) {
+      state.overview.llm = {
+        aiExecutionMode: res.aiExecutionMode,
+        geminiWebAutoPipeline: res.geminiWebAutoPipeline,
+        geminiWebEnhanced: res.geminiWebEnhanced,
+        geminiWebKeepOpen: res.geminiWebKeepOpen,
+        geminiWebStatus: res.geminiWebStatus,
+      };
+      applyBridgeText();
+      toast(
+        '🔀 Đã tự chuyển sang chế độ Hybrid tối ưu cho Hoạt hình Gấu: Antigravity dùng 2 Skill viết kịch bản (~5K tok) → Gemini Web Free (0 tok AGY) vẽ ảnh & QA!',
+        'ok',
+      );
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+function onEngineFieldChange(isUserSelection = false) {
   const eng = $('#f-engine').value;
   $('#motion-fields').hidden = eng !== 'hyperframes-remotion';
   $('#ai-fields').hidden = eng !== 'ai-video';
+  if ($('#shadiao-fields')) $('#shadiao-fields').hidden = eng !== 'shadiao-bear';
+  const guidedLbl = $('#f-guided-steps')?.closest('label');
+  const pauseLbl = $('#f-pause-stills')?.closest('label');
+  if (guidedLbl) guidedLbl.hidden = eng !== 'shadiao-bear';
+  if (pauseLbl) pauseLbl.hidden = eng === 'shadiao-bear';
+  if (eng === 'shadiao-bear') {
+    ensureShadiaoPhase2CreateMounted();
+    if (isUserSelection) void maybeAutoSwitchShadiaoHybrid();
+  }
   $('#auto-p3-row').hidden = !(state.briefMode === 'auto' && eng === 'ai-video');
   setEngine(eng);
-  if (state.selectedFormatId === 'threejs-2d3d' || state.selectedFormatId === 'hyperframes-remotion' || state.selectedFormatId === 'ai-video') {
+  if (['threejs-2d3d', 'hyperframes-remotion', 'ai-video', 'shadiao-bear'].includes(state.selectedFormatId)) {
     state.selectedFormatId = eng;
     renderFormatCards();
   }
@@ -1483,6 +1571,15 @@ function collectBrief() {
       styleBible: $('#f-ai-bible').value.trim(),
       aspectRatio: '9:16',
     };
+  } else if (engine === 'shadiao-bear') {
+    brief.shadiao = {
+      genre: $('#f-shadiao-genre')?.value || 'xianxia',
+      aspectRatio: $('#f-shadiao-aspect')?.value || '16:9',
+      faceStyle: $('#f-shadiao-face')?.value || 'full_chibi',
+      motionStyle: $('#f-shadiao-motion')?.value || 'anime_cinematic',
+      inputMode: $('#f-shadiao-input-mode')?.value || 'idea',
+      seriesId: $('#f-shadiao-series')?.value?.trim() || undefined,
+    };
   }
   return brief;
 }
@@ -1515,7 +1612,9 @@ function localPrompt(brief) {
       ? 'Hoạt hình 2D trong cảnh 3D (engine: "threejs-2d3d")'
       : brief.engine === 'ai-video'
         ? `Video AI điện ảnh (engine: "ai-video", provider: "${aiProv}")`
-        : 'Đồ họa chuyển động & Số liệu (engine: "hyperframes-remotion")';
+        : brief.engine === 'shadiao-bear'
+          ? 'Hoạt hình Gấu / Truyện 2D (engine: "shadiao-bear")'
+          : 'Đồ họa chuyển động & Số liệu (engine: "hyperframes-remotion")';
     const topicPart = brief.topic
       ? ` về chủ đề "${brief.topic}"`
       : ' (tự đề xuất 1 chủ đề mới hấp dẫn, không trùng các tập cũ trong STUDIO_MEMORY.md)';
@@ -1525,6 +1624,13 @@ function localPrompt(brief) {
     const bgmPart = brief.allowDownloadBgm !== false
       ? 'nếu kho nhạc hiện tại chưa có track thật khớp cảm xúc, tự chạy "./scripts/env_node.sh npm run bgm:fetch -- --query \\"<mood tiếng Anh>\\"" để tải nhạc nền CC0 mới vào workspace/assets/bgm/'
       : 'chọn nhạc nền hợp nhất trong workspace/assets/bgm/';
+    if (brief.engine === 'shadiao-bear') {
+      const llmMode = state.overview?.llm?.aiExecutionMode || 'antigravity';
+      if (llmMode === 'hybrid') {
+        return `Đọc DUY NHẤT workspace/output/${id}/WRITER_PACK.md. Chế độ HYBRID 1-SHOT WRITER cho tập Hoạt hình Gấu "${id}"${topicPart} (${durPart}): chỉ xuất SHADIAO-DSL chuẩn vào workspace/output/${id}/story.dsl rồi kết thúc ngay trong 1–2 lượt. TUYỆT ĐỐI CẤM đọc file .ts/.js/.py/script.json, CẤM chạy compile/paint/render/QA subagent, CẤM sửa code engine (Local Queue tự động chạy toàn bộ phần sau ở 0 AGY token).`;
+      }
+      return `Đọc workspace/STUDIO_MEMORY.md, engines/shadiao-bear/SHADIAO_QUICKREF.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập Hoạt hình Gấu ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Đọc 2 Skill (.agents/skills/webnovel-storyteller/SKILL.md + .agents/skills/combat-vfx-choreographer/SKILL.md) xuất SHADIAO-DSL vào workspace/output/${id}/story.dsl, biên dịch 0-token ("./scripts/env_node.sh npm run shadiao:compile"), audio:preview, vẽ ảnh Gemini Web ("npm run shadiao:paint -- --provider gemini_web"), render:shadiao + Master -14 LUFS rồi cập nhật workspace/STUDIO_MEMORY.md.`;
+    }
     if (brief.engine === 'ai-video') {
       return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Thiết kế mạch chuyện liền mạch kèm 1–3 Master Anchors (ai.anchors) và gán continuityMode (ingredients / chain_last_frame / first_last_frame) cho từng cảnh, viết kịch bản + prompt tiếng Anh chuẩn điện ảnh, qua Audio Gate (audio:preview), chạy "npm run render:ai -- --timeline workspace/output/${id}/timeline.json --dry-run" và "--stills-only" để xuất Google Flow Prompt Pack (flow_prompts.md) / báo giá. Nếu dùng Google Flow credit hãy dừng gửi bảng prompt (kèm Bước 0 ảnh neo) & hướng dẫn nạp vào tab Quản lý & Render trước khi ghép final.mp4 (-14 LUFS).`;
     }
@@ -1532,6 +1638,11 @@ function localPrompt(brief) {
   }
   if (brief.engine === 'ai-video') {
     return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (Video AI điện ảnh, provider "${aiProv}", mục tiêu ${dur} giây, ${minW}–${maxW} từ). ${langRule}${dnaPart} Viết script.json có ai.anchors (1–3 ảnh neo đồng nhất) + continuityMode cho từng cảnh + aiShot.prompt tiếng Anh, chạy audio:preview + render:ai --dry-run + --stills-only rồi gửi tao duyệt prompt & chi phí/credit trước khi tạo clip.`;
+  }
+  if (brief.engine === 'shadiao-bear') {
+    const sg = brief.shadiao || {};
+    const seriesNote = sg.seriesId ? `, thuộc Series "${sg.seriesId}" (nạp SERIES_BIBLE.json & xuất DELTA cuối DSL)` : '';
+    return `Đọc workspace/STUDIO_MEMORY.md, engines/shadiao-bear/SHADIAO_QUICKREF.md và workspace/STUDIO_BRIEF.json rồi làm tập Hoạt hình Gấu "${id}" (thể loại: ${sg.genre || 'xianxia'}, khung hình: ${sg.aspectRatio || '16:9'}, gu mặt: ${sg.faceStyle || 'hybrid_flip'}, chuyển động: ${sg.motionStyle || 'anime_cinematic'}${seriesNote}, mục tiêu ${dur} giây). ${langRule} Chế độ HYBRID 2 CHẶNG: Đọc 2 Skill (.agents/skills/webnovel-storyteller/SKILL.md + .agents/skills/combat-vfx-choreographer/SKILL.md) để xuất SHADIAO-DSL siêu gọn (có |EN:<mô tả tiếng Anh chuẩn thể loại> ở mọi CHAR/BG và TARGET:<char_id> ở cảnh chiến đấu >=3 nhân vật) vào workspace/output/${id}/story.dsl, biên dịch bằng "./scripts/env_node.sh npm run shadiao:compile -- --dsl workspace/output/${id}/story.dsl --out workspace/output/${id}/script.json", qua Audio Gate (audio:preview) rồi dừng để mình vẽ ảnh miễn phí bằng Gemini Web & duyệt ở Pre-Render Casting Deck (Tab 3)!`;
   }
   return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (thời lượng mục tiêu ${dur} giây, khoảng ${minW}–${maxW} từ, ghi targetDurationSec=${dur} vào script.json). ${langRule}${dnaPart} Viết kịch bản, qua Audio Gate (audio:preview) và gửi tao duyệt trước khi dựng.`;
 }
@@ -1789,7 +1900,7 @@ function setupForm() {
   form.addEventListener('blur', (e) => syncFieldAria(e.target, true), true);
   form.addEventListener('input', (e) => { if (e.target.hasAttribute('aria-invalid')) syncFieldAria(e.target); });
   form.addEventListener('invalid', (e) => { announcedFields.add(e.target); syncFieldAria(e.target); }, true);
-  $('#f-engine').addEventListener('change', () => { onEngineFieldChange(); suggestId(); updateFormDurationEstimate(); updatePrompt(); });
+  $('#f-engine').addEventListener('change', () => { onEngineFieldChange(true); suggestId(); updateFormDurationEstimate(); updatePrompt(); });
   $('#f-language').addEventListener('change', () => setLanguage($('#f-language').value));
   $('#ep-search')?.addEventListener('input', (ev) => { epFilter.q = ev.target.value; scheduleSaveUiState(); renderEpisodes(); });
   $('#ep-filter-engine')?.addEventListener('change', (ev) => {
@@ -1907,74 +2018,113 @@ function setupForm() {
     const brief = validBrief();
     if (!brief) return;
     const isGw = willUseGeminiWebForBrief(brief.engine);
-    const opId = isGw ? `epgw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : '';
-    const loadingText = isGw ? 'Đang chạy Gemini Web…' : 'Đang gửi Antigravity…';
+    const pauseAtStillsQa = Boolean($('#f-pause-stills')?.checked);
+    const guidedSteps = $('#f-guided-steps') ? Boolean($('#f-guided-steps').checked) : true;
+    const loadingText = isGw ? 'Đang đưa vào hàng đợi…' : 'Đang gửi Antigravity…';
     withButtonLoading($('#send-ag'), loadingText, async () => {
-      const task = startGlobalTask({
-        title: isGw ? 'Đang tạo tập bằng Gemini Web (0 token AGY)' : 'Đang gửi brief sang Antigravity',
-        detail: brief.episodeId || 'new episode',
-        indeterminate: !isGw,
+      const r = await post('/api/antigravity/start', {
+        ...brief,
+        pauseAtStillsQa,
+        guidedSteps,
+        asyncQueue: true,
       });
-      let stopPoll = null;
-      if (isGw && opId) {
-        stopPoll = pollServerProgress(opId, (pr) => {
-          task.update?.({ pct: pr.pct, detail: pr.message });
-          if (pr.status !== 'running') { stopPoll?.(); stopPoll = null; }
+      if (r.ok && r.queued && r.engine === 'gemini_web') {
+        state.activeCreateJobId = r.jobId;
+        const isShadiaoGuided = brief.engine === 'shadiao-bear' && guidedSteps;
+        setBriefReceipt({
+          status: 'ok',
+          title: `🚀 Đang tạo tập "${r.episodeId}" (Gemini Web · 0 token AGY)`,
+          detail: isShadiaoGuided
+            ? 'Quy trình 3 bước: Bước 1 Tạo Nội dung & Giọng đọc → Bước 2 AI Tạo & Duyệt Nhân vật/Bối cảnh/Chiêu thức → Bước 3 Duyệt & Render MP4.'
+            : pauseAtStillsQa
+              ? 'Đang chạy nền — sẽ tự tạm dừng sau Stills QA để bạn duyệt ảnh trước khi render MP4.'
+              : 'Đang chạy tự động trọn gói: Kịch bản → Audio → Ảnh → Render MP4 → Master (-14 LUFS).',
+          nextStep: 'Đã chuyển sang Tab Tiến trình để bạn theo dõi trực tiếp từng bước (cửa sổ Gemini Web sẽ tự thu gọn sau khi viết xong).',
+          openQueueJobId: r.jobId,
+          allowNextVideo: true,
         });
-      }
-      try {
-        const r = await post('/api/antigravity/start', isGw ? { ...brief, opId } : brief);
-        if (r.ok && r.engine === 'gemini_web') {
-          await loadOverview();
-          state.selectedEpisode = r.episodeId || brief.episodeId;
-          renderEpisodes();
-          const stepsSummary = (r.pipelineSteps || [])
-            .map((s) => `${s.ok ? '✅' : '⚠'} ${s.step}: ${s.summary}`)
-            .join(' · ');
-          setBriefReceipt({
-            status: 'ok',
-            title: `✅ Đã tạo tập ${r.episodeId} bằng Gemini Web (${((r.elapsedMs || 0) / 1000).toFixed(1)}s · 0 token AGY)`,
-            detail: stepsSummary || `Đã lưu ${r.scriptPath}`,
-            nextStep: 'Chuyển sang Tab "Quản lý & Render" để xem Stills QA, chấm QA bằng Gemini Web hoặc Render MP4.',
-            openMonitor: false,
-          });
-          selectTab($('#tab-manage'));
-          toast(`Đã tạo tập ${r.episodeId} bằng Gemini Web!`);
-        } else if (r.ok) {
-          if (r.conversationId) state.telemetry?.pinSession(r.conversationId);
-          setBriefReceipt({
-            status: 'ok',
-            title: '✅ Đã gửi sang Antigravity',
-            detail: `Phiên: ${r.conversationId ? r.conversationId.slice(0, 12) : 'Đã khởi tạo'}`,
-            nextStep: 'Chuyển sang Tab "Agent & Token Live" để theo dõi tiến độ từng Subagent.',
-            openMonitor: true,
-          });
-          selectTab($('#tab-monitor'));
-          toast(`Đã mở cuộc trò chuyện mới trong Antigravity${r.conversationId ? ` (${r.conversationId.slice(0, 8)})` : ''} — đang theo dõi trực tiếp.`);
-        } else {
-          const ok = await copyText(r.promptText);
-          setBriefReceipt({
-            status: 'error',
-            title: isGw ? '⚠ Gemini Web chưa chạy được' : '⚠ Chưa gọi được cầu nối Antigravity',
-            detail: `${r.reason ?? 'Đang chạy ngoài IDE.'}${ok ? ' (Đã tự sao chép lệnh vào clipboard)' : ''}`,
-            nextStep: isGw
-              ? 'Bấm "⚙️ Cài đặt" trên header → bấm "🔑 Mở Chrome đăng nhập Gemini Web" rồi thử lại.'
-              : (ok ? 'Mở chat Antigravity và dán (Cmd+V) lệnh vừa sao chép.' : 'Sao chép lệnh trong khung bên dưới.'),
-          });
-          toast(`${r.reason ?? 'Chưa gửi được.'}${ok ? ' Lệnh đã được sao chép.' : ''}`, 'error', {
-            actionLabel: '⚙️ Mở Cài đặt kết nối',
-            onAction: openAiConnectionSettings,
-          });
-        }
-      } finally {
-        stopPoll?.();
-        task.done();
+        toast(`🚀 Đã bắt đầu tạo "${r.episodeId}" — đang mở Tiến trình trực tiếp!`, 'ok', {
+          actionLabel: '⚡ Xem tiến trình',
+          onAction: () => openQueueSubtab(r.jobId),
+        });
+        // Auto-bump episodeId so user can immediately create the next video without overwriting!
+        suggestId();
+        updatePrompt();
+        openQueueSubtab(r.jobId);
+      } else if (r.ok && r.engine === 'gemini_web') {
+        await loadOverview();
+        state.selectedEpisode = r.episodeId || brief.episodeId;
+        renderEpisodes();
+        const stepsSummary = (r.pipelineSteps || [])
+          .map((s) => `${s.ok ? '✅' : '⚠'} ${s.step}: ${s.summary}`)
+          .join(' · ');
+        setBriefReceipt({
+          status: 'ok',
+          title: `✅ Đã tạo tập ${r.episodeId} bằng Gemini Web (${((r.elapsedMs || 0) / 1000).toFixed(1)}s · 0 token AGY)`,
+          detail: stepsSummary || `Đã lưu ${r.scriptPath}`,
+          nextStep: 'Chuyển sang Tab "Quản lý & Render" để xem Stills QA, chấm QA bằng Gemini Web hoặc Render MP4.',
+          openMonitor: false,
+        });
+        selectTab($('#tab-manage'));
+        toast(`Đã tạo tập ${r.episodeId} bằng Gemini Web!`);
+      } else if (r.ok) {
+        if (r.conversationId) state.telemetry?.pinSession(r.conversationId);
+        setBriefReceipt({
+          status: 'ok',
+          title: `✅ Đã mở phiên Antigravity RIÊNG cho "${brief.episodeId}" (không dùng chung context)`,
+          detail: `Phiên mới: ${r.conversationId ? r.conversationId.slice(0, 12) : 'Đã khởi tạo'} · Đã gắn thẻ theo dõi 0-token trong Tab Tiến trình.`,
+          nextStep: 'Bạn có thể tạo tiếp video khác ngay bây giờ, hoặc bấm Xem tiến trình / Agent Live.',
+          openMonitor: true,
+          openQueueJobId: r.jobId || null,
+          allowNextVideo: true,
+        });
+        toast(`✅ Đã mở phiên Antigravity riêng cho "${brief.episodeId}" — đang theo dõi ở Tab Tiến trình!`, 'ok', {
+          actionLabel: '⚡ Xem tiến trình',
+          onAction: () => openQueueSubtab(r.jobId || null),
+        });
+        suggestId();
+        updatePrompt();
+      } else {
+        const ok = await copyText(r.promptText);
+        setBriefReceipt({
+          status: 'error',
+          title: isGw ? '⚠ Gemini Web chưa chạy được' : '⚠ Chưa gọi được cầu nối Antigravity',
+          detail: `${r.reason ?? 'Đang chạy ngoài IDE.'}${ok ? ' (Đã tự sao chép lệnh vào clipboard)' : ''}`,
+          nextStep: isGw
+            ? 'Bấm "⚙️ Cài đặt" trên header → bấm "🔑 Mở Chrome đăng nhập Gemini Web" rồi thử lại.'
+            : (ok ? 'Mở chat Antigravity và dán (Cmd+V) lệnh vừa sao chép.' : 'Sao chép lệnh trong khung bên dưới.'),
+        });
+        toast(`${r.reason ?? 'Chưa gửi được.'}${ok ? ' Lệnh đã được sao chép.' : ''}`, 'error', {
+          actionLabel: '⚙️ Mở Cài đặt kết nối',
+          onAction: openAiConnectionSettings,
+        });
       }
     });
   });
 }
 
-function setBriefReceipt({ status = 'ok', title, detail, nextStep, openMonitor = false }) {
+function openQueueSubtab(focusJobId = null) {
+  selectTab($('#tab-manage'));
+  switchManageSubtab('queue', focusJobId);
+}
+
+function switchManageSubtab(which = 'library', focusJobId = null) {
+  const isQueue = which === 'queue';
+  const libBtn = $('#manage-subtab-library');
+  const qBtn = $('#manage-subtab-queue');
+  const libView = $('#manage-library-view');
+  const qView = $('#manage-queue-view');
+  if (libBtn) libBtn.setAttribute('aria-selected', String(!isQueue));
+  if (qBtn) qBtn.setAttribute('aria-selected', String(isQueue));
+  if (libView) libView.hidden = isQueue;
+  if (qView) qView.hidden = !isQueue;
+  if (isQueue) {
+    renderQueueDashboard();
+    if (focusJobId) highlightQueueJob(focusJobId);
+  }
+}
+
+function setBriefReceipt({ status = 'ok', title, detail, nextStep, openMonitor = false, openQueueJobId = null, allowNextVideo = false }) {
   const box = $('#brief-action-receipt');
   if (!box) return;
   box.hidden = false;
@@ -2005,14 +2155,42 @@ function setBriefReceipt({ status = 'ok', title, detail, nextStep, openMonitor =
     np.textContent = `👉 ${nextStep}`;
     card.append(np);
   }
+  const actionRow = document.createElement('div');
+  actionRow.className = 'receipt-actions';
+  if (openQueueJobId) {
+    const qBtn = document.createElement('button');
+    qBtn.type = 'button';
+    qBtn.className = 'btn btn-sm primary';
+    qBtn.textContent = '⚡ Xem tiến trình & Hàng đợi →';
+    qBtn.addEventListener('click', () => openQueueSubtab(openQueueJobId));
+    actionRow.append(qBtn);
+  }
+  if (allowNextVideo) {
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'btn btn-sm';
+    nextBtn.textContent = '➕ Chuẩn bị tạo video tiếp theo';
+    nextBtn.addEventListener('click', () => {
+      const topicEl = $('#f-topic');
+      if (topicEl) {
+        topicEl.value = '';
+        topicEl.focus();
+      }
+      suggestId();
+      updatePrompt();
+      toast('✨ Form đã sẵn sàng cho video tiếp theo (video cũ vẫn chạy nền đa luồng)!', 'ok');
+    });
+    actionRow.append(nextBtn);
+  }
   if (openMonitor) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn btn-sm';
     btn.textContent = 'Mở Tab Agent & Token Live →';
     btn.addEventListener('click', () => selectTab($('#tab-monitor')));
-    card.append(btn);
+    actionRow.append(btn);
   }
+  if (actionRow.childElementCount > 0) card.append(actionRow);
   box.append(card);
 }
 
@@ -2620,6 +2798,7 @@ function engineFilterLabel(code) {
   if (code === 'threejs-2d3d') return en ? '🎨 2D/3D Animation' : '🎨 Hoạt hình 2D/3D';
   if (code === 'hyperframes-remotion') return en ? '📊 Motion / Data / Doc' : '📊 Đồ họa / Số liệu / Tài liệu';
   if (code === 'ai-video') return en ? '🎬 AI Video (Veo / Flow / Kling)' : '🎬 Video AI (Veo / Flow / Kling)';
+  if (code === 'shadiao-bear') return en ? '🐼 Bear / Shadiao 2D Story' : '🐼 Hoạt hình Gấu / Truyện 2D';
   if (code === 'localized-dub') return en ? '🌐 Sub & Dubbing' : '🌐 Dịch & Lồng tiếng';
   if (code === 'movie-recap') return en ? '🍿 Movie Review & Recap' : '🍿 Review & Tóm tắt phim';
   const customFmt = (state.overview?.formats ?? []).find((f) => f.id === code || f.baseEngine === code);
@@ -2864,13 +3043,33 @@ function renderEpisodes() {
       ? `<span class="badge ok">${verCount > 1 ? (isUiLangEn() ? `${verCount} versions` : `${verCount} bản`) : t('hasFinal')}</span>`
       : `<span class="badge">${t('notRendered')}</span>`;
     const langTag = `<span class="badge">${e.productionKind === 'localized_dub' ? `${String(e.sourceLang || '?').toUpperCase()}→` : ''}${String(e.language || 'vi').toUpperCase()}</span>`;
-    b.innerHTML = `<strong></strong><span class="ep-meta"><span class="badge"></span>${langTag}<span></span>${qa}${fin}${yppBadgeHtml(e)}</span>`;
+    const qj = getEpisodeQueueJob(e.id);
+    let qBadge = '';
+    if (qj) {
+      const qLabel =
+        qj.status === 'running'
+          ? `⚡ ${qj.overallPct}%`
+          : qj.status === 'queued'
+            ? '🕒 Chờ'
+            : qj.status === 'awaiting_review'
+              ? '👀 Duyệt'
+              : qj.status === 'failed'
+                ? '⚠ Lỗi'
+                : '⏸ Dừng';
+      const qCls = qj.status === 'failed' ? 'bad' : qj.status === 'running' ? 'live' : 'warn';
+      qBadge = `<span class="badge q-ep-pill is-${qCls}" data-qjob-id="${qj.id}">${qLabel}</span>`;
+    }
+    b.innerHTML = `<strong></strong><span class="ep-meta"><span class="badge"></span>${langTag}<span></span>${qa}${fin}${yppBadgeHtml(e)}${qBadge}</span>`;
     b.firstChild.textContent = `${e.id} · ${e.title}`;
     b.querySelector('.badge').textContent = getEngineLabel(e.engine);
     const durStr = e.totalDurationSec
       ? (e.targetDurationSec ? ` · ${e.totalDurationSec.toFixed(0)}/${e.targetDurationSec} ${t('secUnit')}` : ` · ${e.totalDurationSec.toFixed(0)} ${t('secUnit')}`)
       : (e.targetDurationSec ? ` · ${e.targetDurationSec} ${t('secUnit')}` : '');
     b.querySelector('.ep-meta > span:nth-child(3)').textContent = `${e.shots} ${t('shotsUnit')}${durStr}`;
+    b.querySelector('.q-ep-pill')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openQueueSubtab(qj?.id || null);
+    });
     b.addEventListener('click', () => { state.selectedEpisode = e.id; scheduleSaveUiState(); renderEpisodes(); });
     li.append(b);
     ul.append(li);
@@ -3992,6 +4191,39 @@ function renderStage() {
     ? `${doneCount}/5 steps completed · Format: ${getEngineLabel(e.engine)}`
     : `Hoàn tất ${doneCount}/5 bước · Dạng: ${getEngineLabel(e.engine)}`;
 
+  const qBar = $('#stepper-queue-bar');
+  const enqBtn = $('#btn-enqueue-pipeline');
+  const pauseChk = $('#chk-pipeline-pause-stills');
+  const openQBtn = $('#btn-open-queue-from-stepper');
+  if (qBar && enqBtn) {
+    const isScriptEp = e.productionKind !== 'localized_dub' && e.productionKind !== 'movie_recap' && e.hasScript;
+    qBar.hidden = !isScriptEp;
+    if (isScriptEp) {
+      const activeQ = getEpisodeQueueJob(e.id);
+      if (openQBtn) {
+        openQBtn.hidden = !activeQ;
+        openQBtn.textContent = activeQ
+          ? `⚡ Đang ở hàng đợi (${activeQ.overallPct}%) — Xem tiến trình →`
+          : '⚡ Xem tiến trình →';
+        openQBtn.onclick = () => openQueueSubtab(activeQ?.id || null);
+      }
+      enqBtn.disabled = Boolean(activeQ && (activeQ.status === 'running' || activeQ.status === 'queued'));
+      enqBtn.onclick = async () => {
+        await enqueueQueueJob({
+          episodeId: e.id,
+          title: e.title || e.id,
+          engine: e.engine,
+          kind: 'episode_pipeline',
+          pauseAtStillsQa: Boolean(pauseChk?.checked),
+          payload: {
+            skipAudio: Boolean(e.hasAudioPreview && e.hasTimeline),
+            skipStills: Boolean(e.hasStillsQa),
+          },
+        });
+      };
+    }
+  }
+
   steps.forEach((step) => {
     const li = document.createElement('li');
     li.className = `step-item${step.done ? ' is-done' : step.isNext ? ' is-next' : ' is-pending'}`;
@@ -4954,20 +5186,20 @@ function renderJobResultCard({ ok, episodeId, label, elapsedSec, output, exitCod
   box.append(card);
 }
 
+const runningActionPollers = new Map();
+
 async function runAction(episodeId, action, label, extra = {}) {
   const { onDone, ...postExtra } = extra || {};
   const jobStartTime = Date.now();
-  const task = startGlobalTask({ title: `Đang chạy: ${label}`, detail: episodeId, indeterminate: true });
-  activeJobTask?.done();
-  activeJobTask = task;
 
   const resultBox = $('#job-result-card');
-  if (resultBox) { resultBox.hidden = true; resultBox.replaceChildren(); }
+  if (resultBox && state.selectedEpisode === episodeId) {
+    resultBox.hidden = true;
+    resultBox.replaceChildren();
+  }
 
   const r = await post('/api/run', { episodeId, action, ...postExtra });
   if (!r.ok) {
-    task.fail();
-    activeJobTask = null;
     renderJobResultCard({
       ok: false,
       episodeId,
@@ -4979,80 +5211,62 @@ async function runAction(episodeId, action, label, extra = {}) {
     toast(r.error ?? 'Không chạy được lệnh', 'error');
     return;
   }
+
   state.telemetry?.refreshNow();
-  document.querySelectorAll('#stepper-panel button, #ai-workbench button').forEach((b) => {
-    b.disabled = true;
-    if (b.dataset.action === action) b.classList.add('is-loading');
+  toast(`⚡ Đã đưa "${episodeId}" (${label}) vào Hàng đợi đa luồng!`, 'ok', {
+    actionLabel: '⚡ Xem tiến trình',
+    onAction: () => openQueueSubtab(r.jobId),
   });
 
-  const slot = $('#job-progress-card');
-  if (slot) {
-    activeJobSlotProg?.remove();
-    slot.replaceChildren();
-    slot.hidden = false;
-    activeJobSlotProg = createInlineProgress({
-      title: `Đang chạy: ${label}`,
-      detail: r.command,
-      pct: null,
-      indeterminate: true,
-    });
-    slot.append(activeJobSlotProg.el);
+  if (state.selectedEpisode === episodeId) {
+    $('#log').firstElementChild.textContent = `$ ${r.command}\n`;
   }
-  task.update({ detail: r.command });
 
-  $('#log').firstElementChild.textContent = `$ ${r.command}\n`;
-  toast(`Đang chạy: ${label}`);
-  clearInterval(state.jobTimer);
-  state.jobTimer = setInterval(async () => {
-    const res = await fetch(`/api/jobs/${r.jobId}`).then((x) => x.json());
-    if (!res.ok) return;
-    const j = res.job;
-    const code = $('#log').firstElementChild;
-    code.textContent = `$ ${j.command}\n${j.output}`;
-    $('#log').scrollTop = $('#log').scrollHeight;
+  // Per-episode non-blocking poller (multiple episodes run & complete independently!)
+  const prevTimer = runningActionPollers.get(episodeId);
+  if (prevTimer) clearInterval(prevTimer);
 
-    const parsed = parseJobProgress(j.output);
-    const liveDetail = parsed.lastLine || j.command;
-    if (activeJobSlotProg) {
-      activeJobSlotProg.update({
-        detail: liveDetail,
-        pct: parsed.pct,
-        indeterminate: parsed.pct == null,
-      });
-    }
-    task.update({
-      detail: liveDetail,
-      pct: parsed.pct,
-      indeterminate: parsed.pct == null,
-    });
-
-    if (j.status !== 'running') {
-      clearInterval(state.jobTimer);
-      activeJobSlotProg?.remove();
-      activeJobSlotProg = null;
-      if (slot) slot.hidden = true;
-      task.done();
-      activeJobTask = null;
-      document.querySelectorAll('#stepper-panel button, #ai-workbench button').forEach((b) => b.classList.remove('is-loading'));
-      const logDet = $('#log-collapse');
-      if (logDet && j.status !== 'done') logDet.open = true;
-      toast(j.status === 'done' ? `Xong: ${label}` : `Lỗi khi chạy: ${label} (mã ${j.exitCode})`, j.status === 'done' ? 'ok' : 'error');
-      await loadOverview();
-      renderEpisodes();
-      renderJobResultCard({
-        ok: j.status === 'done',
-        episodeId,
-        label,
-        elapsedSec: Math.max(1, Math.round((Date.now() - jobStartTime) / 1000)),
-        output: j.output,
-        exitCode: j.exitCode,
-      });
-      state.telemetry?.refreshNow();
-      if (j.status === 'done' && typeof onDone === 'function') {
-        onDone();
+  const timer = setInterval(async () => {
+    try {
+      const res = await fetch(`/api/jobs/${r.jobId}`).then((x) => x.json());
+      if (!res.ok) return;
+      const j = res.job;
+      const isViewing = state.selectedEpisode === episodeId;
+      if (isViewing) {
+        const code = $('#log').firstElementChild;
+        if (code) {
+          code.textContent = `$ ${j.command}\n${j.output}`;
+          $('#log').scrollTop = $('#log').scrollHeight;
+        }
       }
+
+      if (j.status !== 'running') {
+        clearInterval(timer);
+        runningActionPollers.delete(episodeId);
+        await loadOverview();
+        renderEpisodes();
+        if (state.selectedEpisode === episodeId) {
+          const logDet = $('#log-collapse');
+          if (logDet && j.status !== 'done') logDet.open = true;
+          renderJobResultCard({
+            ok: j.status === 'done',
+            episodeId,
+            label,
+            elapsedSec: Math.max(1, Math.round((Date.now() - jobStartTime) / 1000)),
+            output: j.output,
+            exitCode: j.exitCode,
+          });
+        }
+        state.telemetry?.refreshNow();
+        if (j.status === 'done' && typeof onDone === 'function') {
+          onDone();
+        }
+      }
+    } catch {
+      // ignore transient network poll
     }
-  }, 1000);
+  }, 1200);
+  runningActionPollers.set(episodeId, timer);
 }
 
 /* ---------- Tauri v2 Desktop Progressive Enhancement ---------- */
@@ -5078,7 +5292,7 @@ function setupDesktopHooks() {
 function willUseGeminiWebForBrief(engine) {
   const mode = state.overview?.llm?.aiExecutionMode || 'antigravity';
   if (mode === 'gemini_web') return true;
-  if (mode === 'hybrid') return engine !== 'threejs-2d3d';
+  if (mode === 'hybrid') return engine !== 'shadiao-bear';
   return false;
 }
 
@@ -5147,15 +5361,26 @@ function applyBridgeText() {
           : `Đang bật 🌐 Gemini Web${enhTag} (đã đăng nhập sẵn) — Studio sẽ gửi sang Chrome rồi tự chạy validate/audio/stills CLI.`)
       : 'Đang định tuyến sang Gemini Web nhưng chưa đăng nhập — hãy bấm "⚙️ Cài đặt" trên header và bấm "🔑 Mở Chrome đăng nhập Gemini Web".';
   } else {
-    if (hSend) hSend.textContent = mode === 'hybrid' ? 'Gửi cho Hybrid → Antigravity (3D)' : t('hSend');
-    if (sendBtn) {
-      sendBtn.textContent = mode === 'hybrid'
-        ? (getUiLang() === 'en' ? '⚡ Send 3D to Antigravity (Hybrid)' : '⚡ Gửi Antigravity dựng 3D (Hybrid)')
-        : t('btnSendAg');
+    const isShadiaoHybrid = mode === 'hybrid' && curEngine === 'shadiao-bear';
+    if (hSend) {
+      hSend.textContent = isShadiaoHybrid
+        ? 'Gửi cho Hybrid (Antigravity Skill → Gemini Web vẽ ảnh)'
+        : mode === 'hybrid'
+          ? 'Gửi cho Hybrid → Antigravity (3D)'
+          : t('hSend');
     }
-    $('#send-hint').textContent = mode === 'hybrid'
-      ? 'Đang bật 🔀 Hybrid: Video 3D (threejs-2d3d) được giữ lại cho Antigravity để đảm bảo chất lượng dựng cảnh & QA cao nhất.'
-      : (on ? t('sendOnlineHint') : t('sendOfflineHint'));
+    if (sendBtn) {
+      sendBtn.textContent = isShadiaoHybrid
+        ? (getUiLang() === 'en' ? '🔀 Hybrid: 1-Shot Flash Writer → Local 0-Tok Pipeline' : '🔀 Hybrid: 1-Shot Flash viết DSL → Local tự chạy 0-Token')
+        : mode === 'hybrid'
+          ? (getUiLang() === 'en' ? '⚡ Send 3D to Antigravity (Hybrid)' : '⚡ Gửi Antigravity dựng 3D (Hybrid)')
+          : t('btnSendAg');
+    }
+    $('#send-hint').textContent = isShadiaoHybrid
+      ? 'Đang bật 🔀 Hybrid 1-Shot tối ưu >300× token: Antigravity Flash chỉ đọc WRITER_PACK.md & viết story.dsl (1–2 turns) → Local Queue tự chạy 0-token toàn bộ (compile → audio → Gemini Web paint → QA → Render MP4 → STUDIO_MEMORY).'
+      : mode === 'hybrid'
+        ? 'Đang bật 🔀 Hybrid: mọi engine còn lại + 5 Subagent chạy mặc định qua Local 0-Token + Gemini Web / Flash-Lite API; chỉ dùng Antigravity Subagent khi chọn mode Antigravity thủ công.'
+        : (on ? t('sendOnlineHint') : t('sendOfflineHint'));
   }
 }
 
@@ -5299,6 +5524,130 @@ async function boot() {
     if (sel === '#ep-filter-reset') el.addEventListener('click', () => setTimeout(() => scheduleSaveUiState(), 0));
   });
 
+  $('#manage-subtab-library')?.addEventListener('click', () => switchManageSubtab('library'));
+  $('#manage-subtab-queue')?.addEventListener('click', () => switchManageSubtab('queue'));
+  window.addEventListener('studio:open-queue', (ev) => {
+    openQueueSubtab(ev?.detail?.jobId || null);
+  });
+  window.addEventListener('studio:shadiao-approved', (ev) => {
+    const jid = ev?.detail?.jobId || null;
+    if (jid) openQueueSubtab(jid);
+  });
+
+  initQueueStudio({
+    toast,
+    onOpenQueueTab: (jobId = null) => openQueueSubtab(jobId),
+    onOpenEpisode: (epId, opts = {}) => {
+      const openEditor = Boolean(opts?.openEditor || opts?.focusSection);
+      const focusSection = opts?.focusSection || '';
+      selectTab($('#tab-manage'));
+      switchManageSubtab('library');
+      if (epId) {
+        const afterFocus = () => {
+          if (focusSection === 'assets') {
+            setTimeout(() => {
+              document.getElementById('ep-casting-deck-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 350);
+          }
+        };
+        loadOverview()
+          .then(() => {
+            focusEpisode(epId, { openEditor });
+            afterFocus();
+          })
+          .catch(() => {
+            focusEpisode(epId, { openEditor });
+            afterFocus();
+          });
+      }
+    },
+    onOpenMonitorSession: (cid) => {
+      if (cid) state.telemetry?.pinSession(cid);
+      selectTab($('#tab-monitor'));
+    },
+    onJobsChanged: (snap, episodeStateChanged) => {
+      if (state.activeCreateJobId && snap?.jobs) {
+        const activeJob = snap.jobs.find((j) => j.id === state.activeCreateJobId);
+        if (activeJob) {
+          const isDone = activeJob.status === 'done';
+          const isReview = activeJob.status === 'awaiting_review';
+          const isErr = activeJob.status === 'failed' || activeJob.status === 'stopped' || activeJob.status === 'interrupted';
+          const prevDone = isReview ? activeJob.steps[Math.max(0, (activeJob.currentStepIndex || 1) - 1)] : null;
+          const rk = prevDone?.reviewKind;
+          setBriefReceipt({
+            status: isErr ? 'error' : 'ok',
+            title: isDone
+              ? `✅ Đã tạo xong video "${activeJob.episodeId}" (100%)`
+              : isReview
+                ? rk === 'content'
+                  ? `📝 "${activeJob.episodeId}" xong Bước 1 (Nội dung & Giọng đọc) — chờ bấm Tạo Nhân vật/Bối cảnh`
+                  : rk === 'assets'
+                    ? `🎭 "${activeJob.episodeId}" xong Bước 2 (Assets & Chiêu thức) — mở duyệt trước khi Render MP4`
+                    : `👀 "${activeJob.episodeId}" đã xong Stills QA (${activeJob.overallPct}%) — chờ bấm Tiếp tục`
+                : `⚡ Đang tạo "${activeJob.episodeId}" (${activeJob.overallPct}%)`,
+            detail: activeJob.error || activeJob.detail || '',
+            nextStep: isDone
+              ? 'Video hoàn chỉnh (final.mp4 · -14 LUFS) đã sẵn sàng trong Tab Quản lý & Render.'
+              : isReview
+                ? rk === 'assets'
+                  ? 'Mở Tab Quản lý & Render → kéo tới Pre-Render Casting Deck để xem lý do AI Tái dùng/Tạo mới & bấm "✅ Duyệt Assets & Tạo Video".'
+                  : 'Vào Tab Tiến trình hoặc mở Tab Quản lý & Render để kiểm tra rồi bấm "▶ Tiếp tục".'
+                : 'Cửa sổ Gemini Web tự thu gọn sau khi viết xong kịch bản; Studio đang chạy tiếp các bước còn lại.',
+            openQueueJobId: activeJob.id,
+            allowNextVideo: true,
+          });
+        }
+      }
+      if (episodeStateChanged) {
+        loadOverview().then(() => renderEpisodes()).catch(() => {});
+      } else if (state.overview?.episodes?.length) {
+        // Lightweight refresh of episode queue badges when viewing Tab 3.1
+        const managePanel = $('#panel-manage');
+        const libView = $('#manage-library-view');
+        if (managePanel && !managePanel.hidden && libView && !libView.hidden) {
+          document.querySelectorAll('#episode-list .ep-item button').forEach((btn, idx) => {
+            const ep = state.overview.episodes.filter(episodeMatchesFilter)[idx];
+            if (!ep) return;
+            const qj = getEpisodeQueueJob(ep.id);
+            const meta = btn.querySelector('.ep-meta');
+            if (!meta) return;
+            const existing = meta.querySelector('.q-ep-pill');
+            if (!qj) {
+              existing?.remove();
+              return;
+            }
+            const qLabel =
+              qj.status === 'running'
+                ? `⚡ ${qj.overallPct}%`
+                : qj.status === 'queued'
+                  ? '🕒 Chờ'
+                  : qj.status === 'awaiting_review'
+                    ? '👀 Duyệt'
+                    : qj.status === 'failed'
+                      ? '⚠ Lỗi'
+                      : '⏸ Dừng';
+            const qCls = qj.status === 'failed' ? 'bad' : qj.status === 'running' ? 'live' : 'warn';
+            if (existing) {
+              existing.textContent = qLabel;
+              existing.className = `badge q-ep-pill is-${qCls}`;
+              existing.dataset.qjobId = qj.id;
+            } else {
+              const sp = document.createElement('span');
+              sp.className = `badge q-ep-pill is-${qCls}`;
+              sp.dataset.qjobId = qj.id;
+              sp.textContent = qLabel;
+              sp.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                openQueueSubtab(qj.id);
+              });
+              meta.append(sp);
+            }
+          });
+        }
+      }
+    },
+  });
+
   try {
     const { initTrendsTab } = await import('/trends.js');
     state.trends = initTrendsTab({
@@ -5326,7 +5675,7 @@ async function boot() {
         }
         state.selectedFormatId = customFormatId || engine;
         $('#f-engine').value = engine;
-        onEngineFieldChange();
+        onEngineFieldChange(true);
         suggestId();
         if (topic) $('#f-topic').value = topic;
         if (durationSec) {

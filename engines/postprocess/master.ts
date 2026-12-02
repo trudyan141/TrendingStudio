@@ -101,11 +101,18 @@ function resolveBgmTrack(bgmArg: string | undefined, timelineBgm: string | undef
 }
 
 function resolveSfxPath(name: string): string | null {
-  const clean = name.replace(/\.(wav|mp3)$/i, '');
-  const sfxDir = resolve('workspace/assets/sfx');
-  for (const ext of ['.wav', '.mp3']) {
-    const candidate = join(sfxDir, `${clean}${ext}`);
-    if (existsSync(candidate)) return candidate;
+  const clean = name.replace(/\.(wav|mp3|ogg)$/i, '');
+  const searchDirs = [
+    resolve('workspace/assets/sfx'),
+    resolve('workspace/assets/shadiao_vault/sfx'),
+    resolve('workspace/assets/shadiao_vault/sfx/impact'),
+    resolve('workspace/assets/shadiao_vault/sfx/rpg'),
+  ];
+  for (const dir of searchDirs) {
+    for (const ext of ['.wav', '.ogg', '.mp3']) {
+      const candidate = join(dir, `${clean}${ext}`);
+      if (existsSync(candidate)) return candidate;
+    }
   }
   return null;
 }
@@ -218,7 +225,7 @@ function mixVoiceBgmAndSfx(opts: {
       const ev = resolvedSfx[i];
       args.push('-i', ev.file);
       const delayMs = Math.max(0, Math.round(ev.atSec * 1000));
-      const vol = Math.min(0.26, (ev.volume ?? 0.22) * 0.82);
+      const vol = Math.min(0.42, (ev.volume ?? 0.24) * 0.92);
       filterParts.push(
         `[${inputIdx}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${vol.toFixed(3)},adelay=${delayMs}|${delayMs}[sfx_${i}]`
       );

@@ -1,7 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { getActiveVideoEncoderLabel, getVideoEncodeArgs } from '../../core/media/video_encoder.js';
 import type {
   RecapBeat,
   RecapClipSlice,
@@ -363,9 +365,7 @@ function renderMultiSliceNarrationBeat(params: {
     '-map', '[vout]',
     '-map', `${audioInputIdx}:a:0`,
     '-t', segDur.toFixed(3),
-    '-c:v', 'libx264',
-    '-preset', 'veryfast',
-    '-crf', '22',
+    ...getVideoEncodeArgs({ quality: 'fast', crf: 22, preset: 'veryfast' }),
     '-c:a', 'aac',
     '-b:a', '192k',
     '-ar', '44100',
@@ -376,7 +376,7 @@ function renderMultiSliceNarrationBeat(params: {
 
 export async function renderRecapProject(
   projectPath: string,
-  renderOpts?: { newVersion?: boolean; outFile?: string },
+  renderOpts?: { newVersion?: boolean; outFile?: string; resume?: boolean },
 ): Promise<RecapRenderResult & { outputFile?: string }> {
   const absProj = resolve(projectPath);
   const recapDir = dirname(absProj);
@@ -389,6 +389,18 @@ export async function renderRecapProject(
   const tmpDir = join(outDir, '_recap_tmp');
   mkdirSync(tmpDir, { recursive: true });
 
+  const ckptPath = join(tmpDir, 'checkpoint.json');
+  const beatCkpt: Record<string, { hash: string; segDur: number; voiceDur?: number; subText?: string; isQuote?: boolean }> =
+    renderOpts?.resume && existsSync(ckptPath)
+      ? (() => {
+          try {
+            return JSON.parse(readFileSync(ckptPath, 'utf8'));
+          } catch {
+            return {};
+          }
+        })()
+      : {};
+
   const warnings: string[] = [];
   const cfg = project.config;
   const isVertical = cfg.aspect === '9:16';
@@ -400,17 +412,14 @@ export async function renderRecapProject(
   const subEntries: Array<{ start: number; end: number; text: string; isQuote: boolean }> = [];
   const sfxEvents: Array<{ atSec: number; path: string }> = [];
   let cursorSec = 0;
+  let skippedBeats = 0;
 
-  progress(5, `Đang xử lý ${project.beats.length} đoạn review & sinh giọng đọc (TTS-First Multi-Clip)…`);
+  const encLabel = getActiveVideoEncoderLabel();
+  progress(5, `Đang xử lý ${project.beats.length} đoạn review (${encLabel}${renderOpts?.resume ? ' · Resume' : ''})…`);
 
   for (let i = 0; i < project.beats.length; i++) {
     const b = project.beats[i];
     const pct = 5 + Math.round((i / Math.max(1, project.beats.length)) * 65);
-    progress(
-      pct,
-      `Đoạn ${i + 1}/${project.beats.length} (${b.audioOwner === 'narration' ? `Lời bình · ${b.clips?.length || 1} shot` : 'Thoại/Âm gốc'})…`,
-    );
-
     const clipOut = join(tmpDir, `beat_${String(i + 1).padStart(3, '0')}.mp4`);
     const audioWav = join(tmpDir, `beat_${String(i + 1).padStart(3, '0')}.wav`);
     const rawClipStart = Math.max(0, b.clipStart);
@@ -423,6 +432,48 @@ export async function renderRecapProject(
         sfxEvents.push({ atSec: Number(cursorSec.toFixed(3)), path: sfxPath });
       }
     }
+
+    const beatHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          b,
+          aspect: cfg.aspect,
+          style: cfg.style,
+          voiceEngine: cfg.voiceEngine,
+          voiceId: cfg.voiceId,
+          removeOriginalMusic: cfg.removeOriginalMusic,
+          maxContinuousClipSec: cfg.maxContinuousClipSec,
+        }),
+      )
+      .digest('hex')
+      .slice(0, 16);
+
+    const cachedBeat = renderOpts?.resume ? beatCkpt[String(i)] : undefined;
+    if (cachedBeat && cachedBeat.hash === beatHash && existsSync(clipOut) && statSync(clipOut).size > 4096) {
+      skippedBeats++;
+      segDur = cachedBeat.segDur;
+      if (cachedBeat.subText) {
+        subEntries.push({
+          start: cursorSec,
+          end: cursorSec + Math.max(0.8, cachedBeat.voiceDur ?? segDur),
+          text: cachedBeat.subText,
+          isQuote: Boolean(cachedBeat.isQuote),
+        });
+      }
+      progress(pct, `Resume: bỏ qua đoạn ${i + 1}/${project.beats.length} đã lưu checkpoint…`);
+      beatClips.push(clipOut);
+      cursorSec += segDur;
+      continue;
+    }
+
+    progress(
+      pct,
+      `Đoạn ${i + 1}/${project.beats.length} (${b.audioOwner === 'narration' ? `Lời bình · ${b.clips?.length || 1} shot` : 'Thoại/Âm gốc'}${skippedBeats ? ` · bỏ qua ${skippedBeats}` : ''})…`,
+    );
+
+    let subTextForCkpt: string | undefined;
+    let voiceDurForCkpt: number | undefined;
+    let isQuoteForCkpt = false;
 
     if (b.audioOwner === 'narration' && b.narrationText.trim()) {
       const tts = await synthesizeBeatTts(b, project, audioWav);
@@ -444,10 +495,12 @@ export async function renderRecapProject(
         clipOut,
       });
 
+      subTextForCkpt = b.narrationText.trim();
+      voiceDurForCkpt = tts.voiceDur;
       subEntries.push({
         start: cursorSec,
         end: cursorSec + Math.max(0.8, tts.voiceDur),
-        text: b.narrationText.trim(),
+        text: subTextForCkpt,
         isQuote: false,
       });
     } else {
@@ -479,9 +532,7 @@ export async function renderRecapProject(
           '-map', '[vout]',
           '-map', '[aout]',
           '-t', segDur.toFixed(3),
-          '-c:v', 'libx264',
-          '-preset', 'veryfast',
-          '-crf', '22',
+          ...getVideoEncodeArgs({ quality: 'fast', crf: 22, preset: 'veryfast' }),
           '-c:a', 'aac',
           '-b:a', '192k',
           '-ar', '44100',
@@ -497,9 +548,7 @@ export async function renderRecapProject(
           '-map', '[vout]',
           '-map', '[aout]',
           '-t', segDur.toFixed(3),
-          '-c:v', 'libx264',
-          '-preset', 'veryfast',
-          '-crf', '22',
+          ...getVideoEncodeArgs({ quality: 'fast', crf: 22, preset: 'veryfast' }),
           '-c:a', 'aac',
           '-b:a', '192k',
           '-ar', '44100',
@@ -509,13 +558,29 @@ export async function renderRecapProject(
       }
 
       if (b.originalQuote?.trim()) {
+        subTextForCkpt = `“${b.originalQuote.trim()}”`;
+        voiceDurForCkpt = segDur;
+        isQuoteForCkpt = true;
         subEntries.push({
           start: cursorSec,
           end: cursorSec + segDur,
-          text: `“${b.originalQuote.trim()}”`,
+          text: subTextForCkpt,
           isQuote: true,
         });
       }
+    }
+
+    beatCkpt[String(i)] = {
+      hash: beatHash,
+      segDur,
+      voiceDur: voiceDurForCkpt,
+      subText: subTextForCkpt,
+      isQuote: isQuoteForCkpt,
+    };
+    try {
+      writeFileSync(ckptPath, JSON.stringify(beatCkpt, null, 2), 'utf8');
+    } catch {
+      // non-fatal
     }
 
     beatClips.push(clipOut);
@@ -630,9 +695,7 @@ export async function renderRecapProject(
     '-filter_complex', filterGraph.join(';'),
     '-map', vFilters.length ? '[vfinal]' : '0:v:0',
     '-map', '[afinal]',
-    '-c:v', 'libx264',
-    '-preset', 'medium',
-    '-crf', '20',
+    ...getVideoEncodeArgs({ quality: 'medium', crf: 20, preset: 'medium' }),
     '-c:a', 'aac',
     '-b:a', '192k',
     '-movflags', '+faststart',
@@ -707,9 +770,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(1);
   }
   const newVersion = process.argv.includes('--new-version');
+  const resume = process.argv.includes('--resume');
   const outIdx = process.argv.indexOf('--out-file');
   const outFile = outIdx !== -1 && process.argv[outIdx + 1] ? process.argv[outIdx + 1] : undefined;
-  renderRecapProject(proj, { newVersion, outFile })
+  renderRecapProject(proj, { newVersion, outFile, resume })
     .then((res) => {
       console.log(JSON.stringify(res, null, 2));
     })

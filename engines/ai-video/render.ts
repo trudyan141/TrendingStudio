@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
+import { getActiveVideoEncoderLabel, getVideoEncodeArgs } from '../../core/media/video_encoder.js';
 import type { Timeline } from '../postprocess/tts_pipeline.js';
 import { defaultChainFrameRelPath, extractLastFrame } from './anchors.js';
 import { probeVideoMeta } from './cache.js';
@@ -75,14 +76,7 @@ function conformClipToDuration(opts: {
     opts.targetSec.toFixed(4),
     '-vf',
     filters.join(','),
-    '-c:v',
-    'libx264',
-    '-preset',
-    'fast',
-    '-crf',
-    '18',
-    '-pix_fmt',
-    'yuv420p',
+    ...getVideoEncodeArgs({ quality: 'high', crf: 18, preset: 'fast' }),
     '-an',
     opts.outSegment
   );
@@ -280,6 +274,7 @@ async function main() {
         }
       }
 
+      process.stderr.write(`PROGRESS:${Math.min(82, Math.round(((i + 1) / Math.max(1, estimate.shots.length)) * 80))}:Đang ghép shot ${i + 1}/${estimate.shots.length} (${getActiveVideoEncoderLabel()})…\n`);
       const segPath = join(tmpDir, `seg_${String(shot.sceneId).padStart(2, '0')}.mp4`);
       conformClipToDuration({
         sourceClip: clipPath,
@@ -324,6 +319,7 @@ async function main() {
         mergedNoSub,
       ]);
 
+      process.stderr.write(`PROGRESS:88:Đang đốt phụ đề & xuất video_raw.mp4 (${getActiveVideoEncoderLabel()})…\n`);
       execFileSync(ffmpegPath, [
         '-hide_banner',
         '-loglevel',
@@ -333,14 +329,7 @@ async function main() {
         mergedNoSub,
         '-vf',
         `ass='${escapeAssFilterPath(assPath)}'`,
-        '-c:v',
-        'libx264',
-        '-preset',
-        'fast',
-        '-crf',
-        '18',
-        '-pix_fmt',
-        'yuv420p',
+        ...getVideoEncodeArgs({ quality: 'high', crf: 18, preset: 'fast' }),
         outMp4,
       ]);
     } else {

@@ -106,36 +106,38 @@ export function buildFullThumbnailPrompt(input: ThumbnailAiPromptInput): string 
   const sections: string[] = [];
 
   sections.push(
-    `Create ONE ultra-clickable ${orientationWord} ${aspectLabel} (${preset.width}x${preset.height}) viral thumbnail image for ${preset.label}.` +
+    `Generate an image: ONE ultra-clickable ${orientationWord} ${aspectLabel} (${preset.width}x${preset.height}) viral thumbnail for ${preset.label}.` +
       (input.videoTitle.trim()
-        ? ` Video title (${langObj.englishName}): ${quoteForPrompt(input.videoTitle)}. Create strong visual curiosity and emotional stakes without copying the full title verbatim.`
+        ? ` Video topic (${langObj.englishName}): ${quoteForPrompt(input.videoTitle)}. Build strong visual curiosity without copying the full title.`
         : ''),
   );
 
   if (input.contentSummary.trim()) {
-    sections.push(`Video story & real context: ${input.contentSummary.trim().slice(0, 900)}`);
+    const summaryLimit = input.visualConcept?.trim() ? 180 : 320;
+    const compactSummary = input.contentSummary.trim().slice(0, summaryLimit);
+    sections.push(`Scene context: ${compactSummary}`);
   }
 
   if (input.visualConcept?.trim()) {
-    sections.push(`Core scene concept to depict: ${input.visualConcept.trim()}`);
+    sections.push(`Core scene to depict: ${input.visualConcept.trim()}`);
   } else {
     sections.push(
-      `Core scene concept: Capture the single most dramatic, appetizing/intriguing hero moment directly from the video context and reference frames.`,
+      `Core scene to depict: Capture the single most dramatic, appetizing/intriguing hero moment directly from the video context and reference frames.`,
     );
   }
 
-  // Strict Visual Grounding in Attached Clip References
+  // Strict Visual Grounding in Attached Clip References (avoid "exact likeness/facial features" phrasing that trips Gemini safety filters)
   const imageRoles: string[] = [];
   let idx = 1;
   if (input.hasClipGrid) {
     imageRoles.push(
-      `- Image ${idx} (Clip Storyboard Grid): Shows real scenes, people/characters, outfits, key objects/dishes, visual style, and locations across the video. Output ONE single clean full-bleed hero frame (NEVER output a multi-panel grid), and completely remove all burned-in subtitles, timestamps, and corner watermarks.`,
+      `- Image ${idx} (Clip Storyboard Grid): Shows the scenes, subjects, outfits, key dishes/objects, visual style, and locations from the video. Output ONE single clean full-bleed frame (never a multi-panel grid), with zero burned-in subtitles, timestamps, or corner watermarks.`,
     );
     idx++;
   }
   if (input.hasHeroFrame) {
     imageRoles.push(
-      `- Image ${idx} (High-Res Clip Hero Frame): Direct frame from the video showing authentic real-world appearance. Preserve the exact likeness, facial features, hair, clothing colors, visual medium (real-life / 2D / 3D / cinema), and authentic props/setting shown here while upgrading framing, lighting, expression energy, and sharpness.`,
+      `- Image ${idx} (Clip Hero Frame): Key frame from the video showing the authentic visual look. Match the visual medium (real-life / 2D / 3D / cinema), character styling, outfit colors, hairstyle, and authentic props/setting shown here while upgrading framing, lighting, expression energy, and sharpness.`,
     );
     idx++;
   }
@@ -147,10 +149,10 @@ export function buildFullThumbnailPrompt(input: ThumbnailAiPromptInput): string 
   if (imageRoles.length > 0) {
     sections.push(
       [
-        'Attached reference images & STRICT CLIP FIDELITY RULES (MANDATORY):',
+        'Reference images & visual consistency rules:',
         ...imageRoles,
-        '- DO NOT invent unrelated generic studio stock models, random strangers, or wrong objects. Base the character(s), their face/hair/clothing, the hero object/dish/vehicle, AND the recognizable background environment directly on the attached video images above.',
-        '- Keep the authentic video setting recognizable behind the subject (using natural depth-of-field bokeh and rich contrast so subjects and text pop) instead of replacing the real world with a generic plain black void.',
+        '- Base the subjects, styling, hero dish/object, AND recognizable background environment directly on the attached reference frames rather than inventing unrelated generic stock models or a plain black void.',
+        '- Keep the authentic video setting recognizable behind the subject using natural depth-of-field bokeh and rich contrast.',
       ].join('\n'),
     );
   }
@@ -237,7 +239,7 @@ export function buildConversationalEditPrompt(params: {
       (params.caption?.trim() ? ` Active short hook text reference: ${quoteForPrompt(params.caption)}.` : ''),
     params.videoTitle?.trim() ? `Video title: ${quoteForPrompt(params.videoTitle)}` : '',
     params.contentSummary?.trim() ? `Video story context: ${params.contentSummary.trim().slice(0, 420)}` : '',
-    `Rules: Preserve what works in Image 1 unless asked to change it, and whenever asked to match the clip, pull real faces/characters/clothing/props/setting directly from Image 2/3 rather than inventing generic stock people. Keep surfaces free of tiny subtitles or watermarks. ${safeZoneGuidance(params.platformId)}`,
+    `Rules: Preserve what works in Image 1 unless asked to change it, and whenever asked to match the clip, pull the subject styling, outfits, props, and setting directly from Image 2/3 rather than inventing generic stock scenes. Keep surfaces free of tiny subtitles or watermarks. ${safeZoneGuidance(params.platformId)}`,
   ]
     .filter(Boolean)
     .join('\n\n');

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { AiShotSpec, AiVideoConfig } from '../ai-video/schema.js';
 import type { MotionConfig, MotionTransitionId, MotionVisualSpec } from '../hyperframes-remotion/schema.js';
+import { resolveShadiaoDimensions, type ShadiaoConfig, type ShadiaoShotSpec } from '../../core/shadiao/types.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -37,7 +38,7 @@ interface SceneCue {
 }
 
 export interface SfxEvent {
-  sfx: 'whoosh' | 'pop' | 'ding' | 'slam' | 'tick';
+  sfx: string;
   atSec: number;
   volume?: number;
 }
@@ -55,13 +56,14 @@ interface ScriptScene {
   transition?: MotionTransitionId | string;
   visual?: MotionVisualSpec;
   aiShot?: AiShotSpec;
-  sfx?: 'whoosh' | 'pop' | 'ding' | 'slam' | 'tick';
+  shadiaoShot?: ShadiaoShotSpec;
+  sfx?: string;
   actors?: ActorPlacement[];
   cues?: SceneCue[];
   narration: string;
 }
 
-export type VideoEngine = 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video';
+export type VideoEngine = 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video' | 'shadiao-bear';
 
 interface ScriptFile {
   title: string;
@@ -69,6 +71,7 @@ interface ScriptFile {
   world?: string;
   motion?: MotionConfig;
   ai?: AiVideoConfig;
+  shadiao?: ShadiaoConfig;
   targetDurationSec?: number;
   maxDurationSec?: number;
   language: string;
@@ -101,6 +104,7 @@ export interface Timeline {
   world?: string;
   motion?: MotionConfig;
   ai?: AiVideoConfig;
+  shadiao?: ShadiaoConfig;
   targetDurationSec?: number;
   maxDurationSec?: number;
   ttsEngine: 'edge' | 'vieneu';
@@ -213,10 +217,84 @@ function buildSceneSegments(
   ];
 }
 
-function pickAutoSfxForScene(scene: ScriptScene, startSec: number, idx: number, dialogueAtSec?: number): SfxEvent[] {
+function extractAudioEnvelope30fps(mp3Path: string, fps = 30): number[] {
+  try {
+    const sampleRate = 9000; // exact integer multiple of 30fps -> 300 samples/frame
+    const samplesPerFrame = Math.floor(sampleRate / fps);
+    const raw = execFileSync(
+      ffmpegPath,
+      ['-hide_banner', '-loglevel', 'error', '-i', mp3Path, '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1'],
+      { maxBuffer: 64 * 1024 * 1024 },
+    );
+    const floatCount = Math.floor(raw.byteLength / 4);
+    if (floatCount <= 0) return [];
+    const floats = new Float32Array(raw.buffer, raw.byteOffset, floatCount);
+    const frameCount = Math.ceil(floatCount / samplesPerFrame);
+    const rmsArr: number[] = new Array(frameCount);
+    let peakRms = 0.01;
+    for (let f = 0; f < frameCount; f++) {
+      const start = f * samplesPerFrame;
+      const end = Math.min(floatCount, start + samplesPerFrame);
+      let sumSq = 0;
+      for (let i = start; i < end; i++) {
+        sumSq += floats[i] * floats[i];
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+      rmsArr[f] = rms;
+      if (rms > peakRms) peakRms = rms;
+    }
+    // Use 92nd percentile peak so 1 loud shout doesn't crush normal speech mouth openings
+    const sorted = rmsArr.filter((v) => v > 0.003).sort((a, b) => a - b);
+    const refPeak = sorted.length > 10 ? sorted[Math.floor(sorted.length * 0.92)] : peakRms;
+    const denom = Math.max(0.015, refPeak);
+    return rmsArr.map((rms) => {
+      const norm = Math.min(1, rms / denom);
+      // Noise gate for pauses/breaths -> crisp closed mouth between words!
+      if (norm < 0.09) return 0;
+      return Number(Math.pow(norm, 0.82).toFixed(3));
+    });
+  } catch {
+    return [];
+  }
+}
+
+const IMPACT_SYNCED_SFX = new Set([
+  'explosion_heavy',
+  'domain_boom',
+  'sword_slash',
+  'sword_clash_metal',
+  'gun_burst',
+  'lightning_strike',
+  'impact_punch',
+  'slap_face_vamat',
+  'zombie_growl',
+  'power_up_aura',
+  'teleport_blink',
+]);
+
+function pickAutoSfxForScene(
+  scene: ScriptScene,
+  startSec: number,
+  idx: number,
+  dialogueAtSec?: number,
+  sceneDurSec = 3.0,
+): SfxEvent[] {
   const events: SfxEvent[] = [];
   if (scene.sfx) {
-    events.push({ sfx: scene.sfx, atSec: Number((startSec + 0.05).toFixed(3)), volume: 0.28 });
+    const shotMeta = (scene as unknown as { shadiaoShot?: { hitStopAtRatio?: number; isCombat?: boolean } }).shadiaoShot;
+    const isImpactSfx = IMPACT_SYNCED_SFX.has(scene.sfx) || Boolean(shotMeta?.isCombat);
+    const ratio =
+      typeof shotMeta?.hitStopAtRatio === 'number'
+        ? shotMeta.hitStopAtRatio
+        : isImpactSfx
+          ? 0.36
+          : 0;
+    const offsetSec = isImpactSfx && ratio > 0 ? Math.max(0.12, Math.min(sceneDurSec - 0.15, sceneDurSec * ratio)) : 0.05;
+    events.push({
+      sfx: scene.sfx,
+      atSec: Number((startSec + offsetSec).toFixed(3)),
+      volume: isImpactSfx ? 0.42 : 0.28,
+    });
     return events;
   }
   if (idx > 0) {
@@ -345,6 +423,7 @@ async function main() {
         });
       }
 
+      const audioEnvelope = extractAudioEnvelope30fps(mp3Path, 30);
       const timeline = {
         title: script.title,
         engine: script.engine ?? 'threejs-2d3d',
@@ -360,7 +439,10 @@ async function main() {
         cast: script.cast,
         motion: script.motion,
         ai: script.ai,
+        shadiao: (script as unknown as { shadiao?: unknown }).shadiao,
         totalDurationSec: Number(finalDur.toFixed(4)),
+        audioEnvelopeFps: 30,
+        audioEnvelope,
         scenes: timelineScenes,
         subtitleChunks,
         sfxEvents,
@@ -534,7 +616,7 @@ async function main() {
     if (dialogueAtSec === undefined && scene.dialogueStartWordIndex !== undefined) {
       dialogueAtSec = sceneWords[scene.dialogueStartWordIndex]?.start;
     }
-    sfxEvents.push(...pickAutoSfxForScene(scene, startSec, i, dialogueAtSec));
+    sfxEvents.push(...pickAutoSfxForScene(scene, startSec, i, dialogueAtSec, Math.max(0.2, endSec - startSec)));
 
     timelineScenes.push({
       ...scene,
@@ -546,6 +628,16 @@ async function main() {
     });
   }
 
+  const resolvedDims =
+    script.engine === 'shadiao-bear'
+      ? resolveShadiaoDimensions(script.shadiao?.aspectRatio ?? '9:16')
+      : (script as { aspectRatio?: string }).aspectRatio === '16:9'
+        ? { width: 1920, height: 1080 }
+        : {
+            width: Number((script as { width?: number }).width) || 1080,
+            height: Number((script as { height?: number }).height) || 1920,
+          };
+
   const timeline: Timeline = {
     title: script.title,
     engine: script.engine ?? 'threejs-2d3d',
@@ -553,13 +645,14 @@ async function main() {
     world: script.world,
     motion: script.motion,
     ai: script.ai,
+    shadiao: script.shadiao,
     targetDurationSec: script.targetDurationSec,
     maxDurationSec: script.maxDurationSec,
     ttsEngine: engine,
     bgm: script.bgm,
     fps: 30,
-    width: 1080,
-    height: 1920,
+    width: resolvedDims.width,
+    height: resolvedDims.height,
     totalDurationSec: Number(cursorSec.toFixed(4)),
     cast: script.cast,
     scenes: timelineScenes,
@@ -632,7 +725,16 @@ async function main() {
       // ignore cleanup
     }
   }
-  const timelineWithMeta = { ...timeline, ttsEngine: engine, ttsModelUsed, ttsFallbackNote: ttsFallbackNote || undefined, voiceFx: voiceFxId };
+  const audioEnvelope = extractAudioEnvelope30fps(mp3Path, 30);
+  const timelineWithMeta = {
+    ...timeline,
+    ttsEngine: engine,
+    ttsModelUsed,
+    ttsFallbackNote: ttsFallbackNote || undefined,
+    voiceFx: voiceFxId,
+    audioEnvelopeFps: 30,
+    audioEnvelope,
+  };
   writeFileSync(timelinePath, JSON.stringify(timelineWithMeta, null, 2));
 
   console.log(

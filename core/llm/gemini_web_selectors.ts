@@ -88,3 +88,22 @@ export const ATTACHMENT_LOADING_SELECTORS = [
   '.uploader-file-preview-container mat-progress-spinner',
   '[data-test-id="uploading-spinner"]',
 ];
+
+export const TOOLS_BUTTON_SELECTORS = [
+  'button[aria-label*="Tools" i]',
+  'button[aria-label*="Công cụ" i]',
+  'button:has-text("Tools")',
+  'button:has-text("Công cụ")',
+  'toolbox-drawer button',
+];
+
+export const CREATE_IMAGE_TOOL_SELECTORS = [
+  '[role="menuitem"]:has-text("Create images")',
+  '[role="menuitem"]:has-text("Tạo hình ảnh")',
+  '[role="menuitem"]:has-text("Generate images")',
+  '[role="menuitem"]:has-text("Imagen")',
+  'button:has-text("Create images")',
+  'button:has-text("Tạo hình ảnh")',
+  'button:has-text("Create image")',
+  'button:has-text("Tạo ảnh")',
+];

@@ -13,6 +13,15 @@
       <span class="brand-sub" data-i18n="topbarSub">Săn Trend · Giải mã DNA · Sản xuất Video AI</span>
     </div>
     <div class="topbar-right">
+      <div class="topbar-queue-wrap">
+        <button type="button" id="topbar-queue-badge" class="topbar-queue-pill" data-state="idle" title="Xem các video đang trong luồng tạo & hàng đợi (Tab 3.2)">
+          <span class="qbadge-dot" aria-hidden="true"></span>
+          <span class="qbadge-text">Tiến trình (0)</span>
+          <span class="qbadge-warn" hidden></span>
+        </button>
+        <button type="button" id="topbar-queue-popbtn" class="topbar-queue-chevron" hidden title="Xem nhanh & Dừng ngay tại chỗ" aria-label="Xem nhanh tiến trình">▾</button>
+        <div id="topbar-queue-popover" class="topbar-queue-popover" hidden></div>
+      </div>
       <div class="ui-lang-switch" id="ui-lang-switch" role="group" aria-label="Interface language">
         <button type="button" data-ui-lang="vi" aria-pressed="true">VI</button>
         <button type="button" data-ui-lang="en" aria-pressed="false">EN</button>
@@ -361,6 +370,7 @@
                   <option value="threejs-2d3d" data-i18n="optEngine1">Hoạt hình 2D trong cảnh 3D</option>
                   <option value="hyperframes-remotion" data-i18n="optEngine2">Đồ họa chuyển động &amp; Số liệu</option>
                   <option value="ai-video" data-i18n="optEngine3">Video AI điện ảnh (Flow / Veo / Kling)</option>
+                  <option value="shadiao-bear">🐼 Hoạt hình Gấu / Truyện 2D (Tiên hiệp · Huyền huyễn · Zombie · Hài)</option>
                 </select>
               </label>
               <label for="f-language" class="wide"><span data-i18n="lblFormLang">Ngôn ngữ (Âm thanh &amp; Phụ đề)</span>
@@ -457,6 +467,52 @@
                   </label>
                 </fieldset>
 
+                <fieldset class="wide" id="shadiao-fields" hidden>
+                  <legend>🐼 Tuỳ chọn Hoạt hình Gấu / Truyện 2D (10x Tối ưu Token + Kho Tài Nguyên Chung)</legend>
+                  <label for="f-shadiao-genre"><span>Thể loại truyện</span>
+                    <select id="f-shadiao-genre" name="shadiaoGenre">
+                      <option value="xianxia">Tiên Hiệp / Tu Tiên (Hệ Thống · Trận Pháp)</option>
+                      <option value="xuanhuan">Huyền Huyễn / Dị Năng (Thức Tỉnh · Ma Pháp)</option>
+                      <option value="zombie">Mạt Thế Zombie / Sinh Tồn (Súng · Biến Dị)</option>
+                      <option value="modern">Đô Thị Hài / Tổng Tài (Vả Mặt · Công Sở)</option>
+                    </select>
+                  </label>
+                  <label for="f-shadiao-aspect"><span>Tỷ lệ khung hình</span>
+                    <select id="f-shadiao-aspect" name="shadiaoAspect">
+                      <option value="9:16">9:16 Dọc (TikTok / Shorts / Reels)</option>
+                      <option value="16:9">16:9 Ngang (YouTube / Bilibili / Phim dài)</option>
+                      <option value="9:16-letterbox">9:16 Letterbox 16:9 (Kiểu @凡十三)</option>
+                    </select>
+                  </label>
+                  <label for="f-shadiao-face"><span>Gu gương mặt nhân vật</span>
+                    <select id="f-shadiao-face" name="shadiaoFace">
+                      <option value="full_chibi" selected>100% Chibi Anime (Mặt AI sắc nét + Lip-sync mượt · Khuyên dùng)</option>
+                      <option value="hybrid_flip">Hybrid Lật Mặt (Anime + Lật mặt Gấu khi twist hài)</option>
+                      <option value="full_bear">100% Mặt Gấu / 熊猫头 (Tối đa tấu hài)</option>
+                    </select>
+                  </label>
+                  <label for="f-shadiao-motion"><span>Phong cách chuyển động 2D</span>
+                    <select id="f-shadiao-motion" name="shadiaoMotion">
+                      <option value="anime_cinematic" selected>2B Anime Nghiêm Túc / Điện Ảnh (Khuyên dùng)</option>
+                      <option value="comedy_bouncy">2A Nhún Bật Tấu Hài (沙雕 Comedy)</option>
+                    </select>
+                  </label>
+                  <label for="f-shadiao-input-mode"><span>Chế độ đầu vào</span>
+                    <select id="f-shadiao-input-mode" name="shadiaoInputMode">
+                      <option value="idea">Từ ý tưởng ngắn → AI tự viết truyện &amp; SHADIAO-DSL</option>
+                      <option value="paste_novel">Paste chương truyện / mô tả nhân vật có sẵn</option>
+                      <option value="paste_script">Paste kịch bản đối thoại sẵn (Tên: Thoại · 0-Token)</option>
+                      <option value="comic_ocr">📖 Đọc Chương Truyện Tranh (Upload ảnh Manga/Manhua OCR)</option>
+                      <option value="series_continue">📚 Tiếp nối Series Nhiều Tập (Tập N+1)</option>
+                    </select>
+                  </label>
+                  <label for="f-shadiao-series" class="wide"><span>Mã Series nhiều tập (tuỳ chọn — để trống nếu làm tập lẻ)</span>
+                    <input id="f-shadiao-series" name="shadiaoSeries" type="text" placeholder="Ví dụ: tong_mon_lao_luc">
+                  </label>
+                  <div class="wide" id="shadiao-comic-ocr-slot"></div>
+                  <div class="wide" id="shadiao-series-slot"></div>
+                </fieldset>
+
                 <div class="wide field-block">
                   <label for="f-voice"><span data-i18n="lblVoice">Giọng đọc chính</span> <span class="hint" id="voice-count-hint"></span></label>
                   <div class="bgm-cat-row" id="voice-cat-row" role="group" aria-label="Lọc giọng đọc theo thể loại"></div>
@@ -513,6 +569,14 @@
             <div class="send-panel" aria-labelledby="h-send">
               <h2 id="h-send" data-i18n="hSend">Gửi cho Antigravity</h2>
               <p class="hint" id="send-hint"></p>
+              <label class="q-check send-pause-check" title="Khi tạo Hoạt hình Gấu (Shadiao) bằng Gemini Web: chia rõ 3 bước (1. Tạo Nội dung -> dừng duyệt -> 2. AI tạo Nhân vật & Bối cảnh + Stills QA -> dừng ở màn hình Assets -> 3. Duyệt & Render MP4). Bỏ tích để chạy thẳng 1 mạch.">
+                <input type="checkbox" id="f-guided-steps" checked>
+                <span>🧭 Chia 3 bước có màn hình Duyệt (Nội dung → Assets &amp; Chiêu thức → Video)</span>
+              </label>
+              <label class="q-check send-pause-check" title="Khi tạo tự động (Gemini Web), tự tạm dừng ngay sau bước Stills QA để bạn duyệt ảnh trước khi render MP4. Bỏ tích để tự động render trọn gói ra final.mp4.">
+                <input type="checkbox" id="f-pause-stills">
+                <span>👀 Tạm dừng sau Stills QA để duyệt ảnh <small style="opacity:.72">(các định dạng khác)</small></span>
+              </label>
               <div class="btn-col">
                 <button type="button" class="btn primary" id="send-ag" data-i18n="btnSendAg">Gửi thẳng sang Antigravity</button>
                 <button type="button" class="btn" id="save-brief" data-i18n="btnSaveBrief">Lưu brief</button>
@@ -529,6 +593,17 @@
       <!-- Tab 3: Manage & Render (5-Step Guided Stepper) -->
       <div role="tabpanel" aria-labelledby="tab-manage" id="panel-manage" hidden="until-found">
         <div class="panel-body manage-shell">
+          <div class="manage-subtabs" role="tablist" aria-label="Chế độ Quản lý & Tiến trình Render">
+            <button type="button" id="manage-subtab-library" class="manage-subtab" role="tab" aria-selected="true">
+              📁 Thư viện &amp; Chỉnh sửa
+            </button>
+            <button type="button" id="manage-subtab-queue" class="manage-subtab" role="tab" aria-selected="false">
+              ⚡ Tiến trình &amp; Hàng đợi
+              <span id="manage-subtab-queue-count" class="queue-pill-count" hidden>0</span>
+            </button>
+          </div>
+
+          <div id="manage-library-view">
           <section class="ep-toolbar" id="ep-filters" aria-label="Tìm kiếm và lọc tập">
             <input id="ep-search" type="search" data-i18n-placeholder="epSearchPh" placeholder="Tìm mã tập, tiêu đề, ngôn ngữ, loại video…" aria-label="Tìm tập">
             <select id="ep-filter-engine" aria-label="Loại video / Engine">
@@ -597,6 +672,14 @@
               <div class="stepper-head">
                 <h3 data-i18n="hStepperTitle">Quy trình thực hiện từng bước</h3>
                 <span class="hint" id="stepper-summary"></span>
+              </div>
+              <div class="stepper-queue-bar" id="stepper-queue-bar">
+                <button type="button" class="btn btn-sm primary" id="btn-enqueue-pipeline">🚀 Chạy trọn gói vào hàng đợi (A–Z)</button>
+                <label class="q-check">
+                  <input type="checkbox" id="chk-pipeline-pause-stills">
+                  <span>👀 Tạm dừng sau Stills QA để duyệt ảnh</span>
+                </label>
+                <button type="button" class="btn btn-sm" id="btn-open-queue-from-stepper" hidden>⚡ Xem tiến trình đang chạy →</button>
               </div>
               <ol class="stepper-list" id="stepper-list"></ol>
               <details class="advanced-actions" id="advanced-actions">
@@ -669,6 +752,8 @@
             </details>
           </section>
           </div>
+          </div>
+          <div id="manage-queue-view" class="manage-queue-view" hidden></div>
         </div>
       </div>
 

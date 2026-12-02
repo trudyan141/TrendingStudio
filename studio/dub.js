@@ -1426,6 +1426,26 @@ export function mountDubPanel(host, item, ctx = {}) {
       }
       const out = await api('/api/dub/render', payload);
       if (!out.ok) { toast(out.error || 'Không render được', 'error'); status.textContent = out.error || ''; return; }
+      if (out.queued && out.jobId) {
+        status.textContent = '🚀 Đã đưa vào Hàng đợi đa luồng — bạn có thể làm tiếp video khác!';
+        toast('🚀 Đã đưa video Lồng tiếng vào Hàng đợi đa luồng!', 'ok', {
+          actionLabel: '⚡ Xem tiến trình',
+          onAction: () => window.dispatchEvent(new CustomEvent('studio:open-queue', { detail: { jobId: out.jobId } })),
+        });
+        const stop = pollServerProgress(opId, (pr) => {
+          if (status.isConnected) status.textContent = `${pr.message} (${pr.pct}%)`;
+          if (pr.status !== 'running') {
+            stop();
+            if (newVersion) state.selectedVersion = null;
+            if (pr.status === 'done') {
+              void refresh(true);
+              if (manageMode && onRendered) void onRendered({ newVersion });
+              else window.dispatchEvent(new CustomEvent('studio:episodes-changed'));
+            }
+          }
+        });
+        return;
+      }
       await new Promise((resolve) => {
         const stop = pollServerProgress(opId, (pr) => {
           status.textContent = `${pr.message} (${pr.pct}%)`;

@@ -36,7 +36,7 @@ interface VisualSpec {
 interface Script {
   title: string;
   language?: string;
-  engine?: 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video';
+  engine?: 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video' | 'shadiao-bear';
   ttsEngine?: 'edge' | 'vieneu';
   targetDurationSec?: number;
   maxDurationSec?: number;
@@ -210,7 +210,8 @@ for (const s of script.scenes) {
         s.actors?.length ?? 0,
         ...(s.cues?.map((c) => c.actors?.length ?? 0) ?? [0])
       );
-      const hasCrowdFlag = Boolean((s as { crowdHint?: boolean }).crowdHint);
+      const shadiaoCrowd = (s as { shadiaoShot?: { crowd?: string } }).shadiaoShot?.crowd;
+      const hasCrowdFlag = Boolean((s as { crowdHint?: boolean }).crowdHint) || Boolean(shadiaoCrowd && shadiaoCrowd !== 'none');
       if (maxActorsInBeat < 5 && !hasCrowdFlag) {
         warnings.push(
           `Shot ${s.id}: narration implies a crowd ("${s.narration.match(crowdRegex)?.[0]}") with only ${maxActorsInBeat} actors — ensure world renders extra background crowd or set "crowdHint": true`

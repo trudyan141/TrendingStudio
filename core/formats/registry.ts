@@ -115,6 +115,30 @@ export const BUILT_IN_FORMATS: StudioFormatSpec[] = [
     },
     defaults: { targetDurationSec: 40, language: 'vi', visualStyle: 'cinematic_doc' },
   },
+  {
+    id: 'shadiao-bear',
+    name: 'Hoạt hình Gấu / Truyện 2D (Tiên hiệp · Huyền huyễn · Zombie · Hài)',
+    nameEn: 'Bear / Shadiao 2D Story Animation',
+    description: 'Nhân vật Chibi Paper-Doll + Mặt Gấu lật mặt, VFX chiến đấu (kiếm khí, trận pháp, súng), hỗ trợ 9:16 & 16:9, Kho tài nguyên tái dùng.',
+    descriptionEn: 'Chibi Paper-Doll + Bear Meme faces, anime combat VFX (sword qi, arrays, gunfire), 9:16 & 16:9, reusable Asset Vault.',
+    builtIn: true,
+    baseEngine: 'shadiao-bear',
+    costLabel: 'Chi phí API: 0đ (10x tối ưu token)',
+    costLabelEn: '$0 API cost (10x token-optimized)',
+    createdAt: '2026-12-02T00:00:00.000Z',
+    matchSignals: {
+      keywords: [
+        'tu tiên', 'tiên hiệp', 'tông môn', 'hệ thống', 'hoạt hình gấu', 'trận pháp', 'kiếm khí', 'đại đế', 'lão lục',
+        'huyền huyễn', 'dị năng', 'mạt thế', 'zombie', 'tang thi', 'tổng tài', 'vả mặt', 'xuyên không',
+        'shadiao', 'xianxia', 'cultivation', 'donghua', 'chibi', 'apocalypse', '沙雕动画', '修仙', '熊猫头',
+      ],
+      hashtags: ['hoathinhgau', 'tutien', 'tienhiep', 'hoathinhtrungquoc', 'shadiao', 'matthe', 'zombie', 'truyentranh'],
+      visualStyleTags: ['shadiao_bear', 'chibi_2d', 'anime_donghua', 'combat_vfx', 'system_hud'],
+      narrativeArchetypes: ['xianxia_face_slap', 'system_progression', 'zombie_survival', 'comedy_skit'],
+      durationRange: [30, 600],
+    },
+    defaults: { targetDurationSec: 60, language: 'vi' },
+  },
 ];
 
 function ensureFormatsDir(): void {

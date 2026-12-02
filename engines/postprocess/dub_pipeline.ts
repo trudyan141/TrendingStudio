@@ -1,7 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { getActiveVideoEncoderLabel, getVideoEncodeArgs } from '../../core/media/video_encoder.js';
 import { synthesizeWithCache } from '../../core/tts/edge-tts.js';
 import { getAudioDurationSec, synthesizeWithVieNeuCache } from '../../core/tts/vieneu-tts.js';
 import { buildEnhancedAss } from '../../core/subtitles/ass_generator.js';
@@ -294,7 +296,7 @@ export function validateProject(p: DubProject): string[] {
 export async function renderDub(
   project: DubProject,
   projectDir: string,
-  renderOpts?: { newVersion?: boolean; outFile?: string },
+  renderOpts?: { newVersion?: boolean; outFile?: string; resume?: boolean },
 ): Promise<DubResult & { outputFile?: string }> {
   const errs = validateProject(project);
   if (errs.length) throw new Error(errs.join(' '));
@@ -309,6 +311,18 @@ export async function renderDub(
   mkdirSync(segDir, { recursive: true });
   mkdirSync(cacheDir, { recursive: true });
 
+  const segCkptPath = join(segDir, 'checkpoint.json');
+  const segCkpt: Record<string, { hash: string; finalDur: number; tempo: number; trimmed: boolean }> =
+    renderOpts?.resume && existsSync(segCkptPath)
+      ? (() => {
+          try {
+            return JSON.parse(readFileSync(segCkptPath, 'utf8'));
+          } catch {
+            return {};
+          }
+        })()
+      : {};
+
   const segs = [...project.segments].sort((a, b) => a.start - b.start);
   const total = info.dur || (segs.at(-1)?.end ?? 0) + 1;
   const timings: Array<{ start: number; end: number; seg: DubSegment }> = [];
@@ -318,20 +332,35 @@ export async function renderDub(
     segs.forEach((seg) => timings.push({ start: seg.start, end: seg.end, seg }));
     progress(60, 'Chế độ giữ âm thanh gốc — chỉ ghép phụ đề mới');
   } else {
+    let skippedSegs = 0;
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i];
-      progress(8 + (50 * i) / segs.length, `Đang lồng tiếng câu ${i + 1}/${segs.length} (${seg.speaker})…`);
-      const mp3 = join(segDir, `seg_${seg.id}.mp3`);
-      await synthSegment(seg, project.cast[seg.speaker], cacheDir, mp3);
-      const dur = getAudioDurationSec(mp3);
       const nextStart = segs[i + 1]?.start ?? total;
+      const fitFile = join(segDir, `seg_${seg.id}_fit.wav`);
+      const voice = project.cast[seg.speaker];
+      const segHash = createHash('sha256')
+        .update(JSON.stringify({ t: seg.translated, v: voice, s: seg.start, e: seg.end, n: nextStart }))
+        .digest('hex')
+        .slice(0, 16);
+      const cached = renderOpts?.resume ? segCkpt[String(seg.id)] : undefined;
+      if (cached && cached.hash === segHash && existsSync(fitFile) && statSync(fitFile).size > 512) {
+        skippedSegs++;
+        progress(8 + (50 * (i + 1)) / segs.length, `Resume: giữ lại câu ${i + 1}/${segs.length} đã lồng tiếng…`);
+        fitted.push({ file: fitFile, startMs: Math.round(seg.start * 1000) });
+        timings.push({ start: seg.start, end: Math.min(nextStart - 0.02, seg.start + cached.finalDur + 0.15), seg });
+        continue;
+      }
+
+      progress(8 + (50 * i) / segs.length, `Đang lồng tiếng câu ${i + 1}/${segs.length} (${seg.speaker}${skippedSegs ? ` · bỏ qua ${skippedSegs}` : ''})…`);
+      const mp3 = join(segDir, `seg_${seg.id}.mp3`);
+      await synthSegment(seg, voice, cacheDir, mp3);
+      const dur = getAudioDurationSec(mp3);
       const gap = Math.max(0, nextStart - seg.end);
       const slot = seg.end - seg.start + Math.min(gap * 0.7, 1.2);
       const hardMax = Math.max(0.3, nextStart - seg.start - 0.04);
       let tempo = 1;
       if (dur > slot) tempo = Math.min(MAX_TEMPO, dur / Math.max(slot, 0.2));
       let finalDur = dur / tempo;
-      const fitFile = join(segDir, `seg_${seg.id}_fit.wav`);
       const af = [tempo > 1.001 ? `atempo=${tempo.toFixed(4)}` : null];
       let trimmed = false;
       if (finalDur > hardMax) {
@@ -340,6 +369,12 @@ export async function renderDub(
         finalDur = hardMax;
       }
       ff(['-i', mp3, '-af', af.filter(Boolean).join(',') || 'anull', '-t', finalDur.toFixed(3), '-ar', '48000', '-ac', '1', fitFile]);
+      segCkpt[String(seg.id)] = { hash: segHash, finalDur, tempo, trimmed };
+      try {
+        writeFileSync(segCkptPath, JSON.stringify(segCkpt, null, 2), 'utf8');
+      } catch {
+        // non-fatal
+      }
       if (tempo >= 1.15) warnings.push(`Câu #${seg.id}: phải tăng tốc ${tempo.toFixed(2)}x — nên rút gọn bản dịch cho tự nhiên.`);
       if (trimmed) warnings.push(`Câu #${seg.id}: bản dịch quá dài (${dur.toFixed(1)}s) so với khung ${hardMax.toFixed(1)}s — đã bị cắt đuôi, hãy rút gọn.`);
       fitted.push({ file: fitFile, startMs: Math.round(seg.start * 1000) });
@@ -451,7 +486,7 @@ export async function renderDub(
       onProgress: (pct, msg) => progress(76 + Math.round(pct * 0.17), msg),
     });
   } else {
-    progress(80, 'Đang che phụ đề cũ & đốt phụ đề ASS (libass siêu tốc)…');
+    progress(80, `Đang che phụ đề cũ & đốt phụ đề ASS (${getActiveVideoEncoderLabel()})…`);
     if (project.subMode !== 'none') {
       const escapedFontsDir = FONTS_DIR.replace(/:/g, '\\:').replace(/'/g, "\\'");
       chain.push(`[${cur}]ass=dub.ass:fontsdir=${escapedFontsDir}[vout]`);
@@ -465,7 +500,7 @@ export async function renderDub(
         ...audioInputs,
         ...videoArgs,
         ...audioMap,
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
+        ...getVideoEncodeArgs({ quality: 'medium', crf: 20, preset: 'veryfast' }),
         '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
         '-t', total.toFixed(3),
         finalMp4,
@@ -524,9 +559,10 @@ async function main(): Promise<void> {
     process.exit(errs.length ? 1 : 0);
   }
   const newVersion = process.argv.includes('--new-version');
+  const resume = process.argv.includes('--resume');
   const outIdx = process.argv.indexOf('--out-file');
   const outFile = outIdx !== -1 && process.argv[outIdx + 1] ? process.argv[outIdx + 1] : undefined;
-  const res = await renderDub(project, dirname(projPath), { newVersion, outFile });
+  const res = await renderDub(project, dirname(projPath), { newVersion, outFile, resume });
   console.log(JSON.stringify(res));
 }
 

@@ -1287,9 +1287,10 @@ export function mountRecapPanel(container, item, ctx = {}) {
         const runRecapRender = async (btnEl, { newVersion = false } = {}) => {
           const opId = `recap-ren-${Date.now()}`;
           try {
+            let queuedJobId = null;
             await runTrackedStep({
               btn: btnEl,
-              busyText: 'Đang render video…',
+              busyText: 'Đang đưa vào hàng đợi…',
               progWrap,
               title: newVersion ? 'Render bản mới Review & Tóm tắt (0 token)' : 'Render Video Review & Tóm tắt (0 token)',
               detail: proj.title || item.id,
@@ -1306,6 +1307,14 @@ export function mountRecapPanel(container, item, ctx = {}) {
                   body: JSON.stringify(payload),
                 }).then((r) => r.json());
                 if (!out.ok) throw new Error(out.error || 'Lỗi khởi chạy render');
+                if (out.queued && out.jobId) {
+                  queuedJobId = out.jobId;
+                  toast('🚀 Đã đưa video Review vào Hàng đợi đa luồng — bạn có thể làm tiếp video khác!', 'ok', {
+                    actionLabel: '⚡ Xem tiến trình',
+                    onAction: () => window.dispatchEvent(new CustomEvent('studio:open-queue', { detail: { jobId: out.jobId } })),
+                  });
+                  return;
+                }
                 await new Promise((resolveDone, rejectDone) => {
                   const iv = setInterval(async () => {
                     const p = await fetch(`/api/progress?id=${encodeURIComponent(opId)}`).then((r) => r.json()).catch(() => null);
@@ -1321,6 +1330,7 @@ export function mountRecapPanel(container, item, ctx = {}) {
                 });
               },
             });
+            if (queuedJobId) return;
             if (newVersion) state.selectedVersion = null;
             toast(
               newVersion

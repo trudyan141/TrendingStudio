@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
+import { getVideoEncodeArgs } from '../media/video_encoder.js';
 import type { DubMusicAnalysis, DubProject } from '../../engines/postprocess/dub_pipeline.js';
 import type { AssTimedSegment } from './ass_generator.js';
 import { listSubtitleFonts } from './fonts.js';
@@ -162,10 +163,7 @@ window.__renderFrame = (t) => {
       '-filter_complex', filterParts.join(';'),
       '-map', '[vout]',
       ...audioMap,
-      '-c:v', 'libx264',
-      '-preset', 'veryfast',
-      '-crf', '19',
-      '-pix_fmt', 'yuv420p',
+      ...getVideoEncodeArgs({ quality: 'high', crf: 19, preset: 'veryfast' }),
       '-c:a', 'aac',
       '-b:a', '192k',
       '-movflags', '+faststart',

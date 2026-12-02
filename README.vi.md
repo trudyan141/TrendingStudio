@@ -56,6 +56,24 @@ source .venv/bin/activate
 pip install --upgrade pip yt-dlp faster-whisper numpy
 ```
 
+### Tải Thư Viện Asset CC0 & Runtime *(Bắt buộc khi clone mới)*
+Các file nặng như kho model 3D `.glb`, Effekseer WebGL, gói VFX CC0 và index tìm kiếm ONNX (~365 MB) **không đẩy lên GitHub** để repo gọn nhẹ. Chạy 1 lệnh sau để tự động tải về và lập chỉ mục khi triển khai:
+```bash
+./scripts/env_node.sh npm run setup
+```
+Hoặc tải riêng từng kho nếu cần:
+```bash
+# Kho 1.170+ model 3D .glb CC0 + ONNX index -> workspace/assets/3d_vault/
+./scripts/env_node.sh npm run 3d:setup-assets
+
+# EffekseerForWebGL + VFX/Particles/Sakuga CC0 + AnimeFace cascade + ONNX index -> workspace/assets/shadiao_vault/
+./scripts/env_node.sh npm run shadiao:setup-assets
+```
+*(Tuỳ chọn)* Vẽ nhân vật / bối cảnh Shadiao tuỳ chỉnh khi cần:
+```bash
+./scripts/env_node.sh npm run shadiao:paint -- --provider gemini_web
+```
+
 Chạy Web Studio tại `http://127.0.0.1:3333`:
 ```bash
 ./scripts/env_node.sh npm run studio

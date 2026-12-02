@@ -1,7 +1,9 @@
 // Universal Schema-Driven Episode Editor for Tab 3 (Manage & Render).
 // Driven directly by `core/llm/engine_contracts.ts` (`overview.engineContracts`) so
-// `threejs-2d3d`, `hyperframes-remotion`, `ai-video`, AND any future engine/format
+// `threejs-2d3d`, `hyperframes-remotion`, `ai-video`, `shadiao-bear`, AND any future engine/format
 // automatically inherit full editing + non-destructive `_v2` cloning + AI upgrade parity.
+import { mountCastingDeck } from '/casting_deck.js';
+import { mountShadiaoSeriesPanel } from '/series_manager.js';
 
 function getNested(obj, dotPath) {
   if (!obj || typeof obj !== 'object') return undefined;
@@ -278,6 +280,25 @@ export async function mountEpisodeEditor(container, episode, opts = {}) {
   });
   cfgDet.append(cfgGrid);
   root.append(cfgDet);
+
+  // 1.5 Pre-Render Asset Casting Deck + Phase 2 Series Bible & Compilation Builder for Shadiao Bear episodes
+  if (episode.engine === 'shadiao-bear') {
+    const deckHost = document.createElement('div');
+    root.append(deckHost);
+    mountCastingDeck(deckHost, episode, {
+      api,
+      post,
+      toast,
+      overview,
+      onMutated: () => onEpisodeUpdated?.(episode.id),
+    });
+
+    const seriesHost = document.createElement('div');
+    root.append(seriesHost);
+    mountShadiaoSeriesPanel(seriesHost, episode, {
+      onChanged: () => onEpisodeUpdated?.(episode.id),
+    });
+  }
 
   // 2. Optional Cast Editor (3D / character-based formats)
   let castRowsState = [];

@@ -306,11 +306,50 @@
 
     window.initTimeline = async (tl) => {
       timelineData = tl;
+      const targetW = Number(tl.width) || 1080;
+      const targetH = Number(tl.height) || 1920;
+      if (targetW !== 1080 || targetH !== 1920) {
+        document.documentElement.style.width = `${targetW}px`;
+        document.documentElement.style.height = `${targetH}px`;
+        document.body.style.width = `${targetW}px`;
+        document.body.style.height = `${targetH}px`;
+        const stageEl = document.getElementById('stage');
+        if (stageEl) {
+          stageEl.style.width = `${targetW}px`;
+          stageEl.style.height = `${targetH}px`;
+        }
+        glCanvas.width = targetW;
+        glCanvas.height = targetH;
+        glCanvas.style.width = `${targetW}px`;
+        glCanvas.style.height = `${targetH}px`;
+        hudCanvas.width = targetW;
+        hudCanvas.height = targetH;
+        hudCanvas.style.width = `${targetW}px`;
+        hudCanvas.style.height = `${targetH}px`;
+        compCanvas.width = targetW;
+        compCanvas.height = targetH;
+        renderer.setSize(targetW, targetH, false);
+        camera.aspect = targetW / targetH;
+        camera.updateProjectionMatrix();
+        if (typeof pipeline?.setSize === 'function') pipeline.setSize(targetW, targetH);
+      }
+
       for (const [id, spec] of Object.entries(tl.cast || {})) {
         rigs[id] = createCharacterRig(scene, spec);
         rigs[id].setVisible(false);
       }
-      if (tl.world && tl.world !== 'cafe') {
+      if (tl.world === 'declarative' || tl.worldPlan) {
+        cafeWorldObjects.forEach((obj) => (obj.visible = false));
+        let plan = tl.worldPlan || null;
+        if (!plan) {
+          const resp = await fetch('/ep/world_plan.json');
+          if (!resp.ok) throw new Error('Missing /ep/world_plan.json for declarative 3D world');
+          plan = await resp.json();
+        }
+        const { createDeclarativeWorld } = await import('/declarative_world.js');
+        customWorld = await createDeclarativeWorld(scene, keyLight, cinemaContext, plan);
+        enableShadowsRecursive(scene, { cast: true, receive: true });
+      } else if (tl.world && tl.world !== 'cafe') {
         cafeWorldObjects.forEach((obj) => (obj.visible = false));
         const mod = await import(`/worlds/${tl.world}.js`);
         const factory = mod.createWorld || mod.createNakedStreetWorld;
@@ -335,14 +374,16 @@
     }
 
     function drawHud(chunkText) {
-      hudCtx.clearRect(0, 0, 1080, 1920);
+      const w = hudCanvas.width;
+      const h = hudCanvas.height;
+      hudCtx.clearRect(0, 0, w, h);
       if (!chunkText) return;
 
       hudCtx.save();
-      hudCtx.font = '900 50px "Arial Black", "Helvetica Neue", sans-serif';
+      hudCtx.font = w > h ? '900 44px "Arial Black", "Helvetica Neue", sans-serif' : '900 50px "Arial Black", "Helvetica Neue", sans-serif';
       hudCtx.textAlign = 'center';
       hudCtx.textBaseline = 'middle';
-      const y = 1920 * 0.79;
+      const y = h * (w > h ? 0.87 : 0.79);
 
       hudCtx.shadowColor = 'rgba(0,0,0,0.85)';
       hudCtx.shadowBlur = 10;
@@ -350,11 +391,11 @@
       hudCtx.strokeStyle = '#000000';
       hudCtx.lineWidth = 12;
       hudCtx.lineJoin = 'round';
-      hudCtx.strokeText(chunkText, 540, y);
+      hudCtx.strokeText(chunkText, w / 2, y);
 
       hudCtx.shadowColor = 'transparent';
       hudCtx.fillStyle = '#ffffff';
-      hudCtx.fillText(chunkText, 540, y);
+      hudCtx.fillText(chunkText, w / 2, y);
       hudCtx.restore();
     }
 

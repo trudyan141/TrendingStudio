@@ -12,6 +12,9 @@ workspace/.cache/
 workspace/cache/
 workspace/.browser_profiles/
 workspace/.studio_ui_state.json
+workspace/.antigravity_bridge.json
+workspace/SHADIAO_AUDIT_REPORT.md
+workspace/queue/
 workspace/output/
 workspace/references/
 workspace/dub/
@@ -25,6 +28,12 @@ workspace/trends/settings.json
 workspace/trends/niches.json
 workspace/trends/*_cache.json
 workspace/STUDIO_BRIEF.json
+
+# Downloaded CC0 / MIT asset vaults & vendor runtimes (re-created via `npm run setup`)
+workspace/assets/3d_vault/
+workspace/assets/shadiao_vault/
+engines/shadiao-bear/vendor/
+core/shadiao/models/
 
 *.mp3
 *.mp4

@@ -94,25 +94,27 @@ const COMMON_SCRIPT_CONFIG_FIELDS: EngineEditorFieldSpec[] = [
 const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
   'threejs-2d3d': {
     id: 'threejs-2d3d',
-    version: '2.0-cinema',
-    displayName: 'Hoạt hình 2D trong cảnh 3D (Cinema Engine v2)',
-    displayNameEn: '2D-in-3D Animation (Cinema Engine v2)',
+    version: '3.0-declarative',
+    displayName: 'Hoạt hình 2D trong cảnh 3D (Cinema Engine v3 · WORLD-DSL)',
+    displayNameEn: '2D-in-3D Animation (Cinema Engine v3 · WORLD-DSL)',
     icon: '🎨',
     renderNpmScript: 'render:2d3d',
-    quickRefPath: 'engines/threejs-2d3d/CINEMA_V2_QUICKREF.md',
+    quickRefPath: 'engines/threejs-2d3d/WORLD_DSL_QUICKREF.md',
     supportFiles: [
+      'engines/threejs-2d3d/WORLD_DSL_QUICKREF.md',
+      '.agents/skills/cinematography-director/SKILL.md',
       'engines/threejs-2d3d/CINEMA_V2_QUICKREF.md',
       'engines/threejs-2d3d/prefabs.js',
     ],
     worldsDir: 'engines/threejs-2d3d/worlds',
     preferredReferenceWorlds: ['solar_death_ray.js', 'dimple_golf_lab.js', 'rat_bounty_town.js'],
-    hybridTarget: 'antigravity',
+    hybridTarget: 'gemini_web',
     promptRules: [
-      'THREE.JS CINEMA ENGINE V2.1 (MANDATORY): Follow engines/threejs-2d3d/CINEMA_V2_QUICKREF.md and .agents/skills/cinematography-director/SKILL.md.',
-      'Use PBR materials (MeshStandardMaterial / MeshPhysicalMaterial + /pbr_textures.js + RoundedBoxGeometry via addOutlinedBox) — NEVER MeshLambertMaterial or 1px black EdgesGeometry box wireframes.',
-      'Use cinemaContext.lightingRig.applyMood(...) (8 MOOD_PRESETS + Physical Sky + 2048px soft shadows), enableShadowsRecursive(root), and createLandscapeBackdrop(...) for outdoor horizons.',
-      'CONTENT-DRIVEN CINEMATOGRAPHY: Choose the camera archetype from /camera_director.js (18 SHOT_PRESETS + logDolly) that fits each beat\'s story function (far_to_macro_dive for mechanism/cause, macro_to_landscape_reveal for mystery hook/grand payoff, diorama_tilt_shift for crowds, ots_dialogue/crash_zoom_punch for comedy, low_angle_hero/vertical_crane for giant scale, beam_fly_through for rays/motion, dolly_zoom_vertigo for twists). Keep Steadicam smoothness (default handheld: 0, rollDeg: 0, calm sineInOut drifts; reserve impacts[] shake ONLY for real physical collisions/explosions — NEVER on dialogue or calm shots); use macro_insert/prop_focus when narration focuses on an object rather than people.',
-      'Tag solid colliders with userData.qaKind = "furniture" | "vehicle" | "prop" | "building" and keep all actors grounded (y >= 0) within 9:16 safe bounds during hero_framing cuts.',
+      'THREE.JS CINEMA ENGINE V3 (20-35x TOKEN-OPTIMIZED DECLARATIVE WORLD-DSL): Follow engines/threejs-2d3d/WORLD_DSL_QUICKREF.md and .agents/skills/cinematography-director/SKILL.md.',
+      'NEVER write 1,200-line procedural Three.js worlds/*.js files per episode! Emit compact 35-70 line pipe-delimited WORLD-DSL (`world.dsl`) using Hybrid 3-Tier props (Tier 1: 1,172 CC0 .glb Vault models via Local ONNX + 25 Parametric Gadgets; Tier 2: $0 Gemini Web 2.5D sprite cutouts; Tier 3 Escape Hatch: <=50-line JS prop ONLY for unique 3D mechanics) and compile at 0 tokens via `npm run 3d:compile`.',
+      'Use 0-token Spatial Constraints (GROUND, ON_TOP, BEHIND, LEFT_OF, RIGHT_OF, LANE_FLOW, CROWD_ARC) so spatial_solver guarantees zero Box3 penetration, grounded y>=0, and frustum-safe 9:16 or 16:9 framing.',
+      'CONTENT-DRIVEN CINEMATOGRAPHY: Choose varied camera presets from /camera_director.js (18 SHOT_PRESETS + multi-cut A+B@target) matching each beat intent; keep Steadicam smoothness (handheld: 0, rollDeg: 0).',
+      'Legacy v2 worlds/*.js remain 100% backward-compatible with Cinema v2.1 PBR + soft shadows + 180m LandscapeBackdrop.',
     ],
     codeContractLines: [
       'CONTRACT (CINEMA V2.1): Export "export function createWorld(scene, keyLight, cinemaContext = null)" returning { update(t, activeScene, p, liveActors), applyCamera(camType, p, t, camera, activePipeline) } (return applyDirectedCamera(...) telemetry so QA knows shotIntent!).',
@@ -136,13 +138,23 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
       configFields: [
         ...COMMON_SCRIPT_CONFIG_FIELDS,
         {
+          path: 'aspectRatio',
+          labelVi: 'Tỷ lệ khung hình',
+          labelEn: 'Aspect Ratio',
+          type: 'select',
+          options: [
+            { value: '9:16', labelVi: '9:16 Dọc (Shorts / TikTok)', labelEn: '9:16 Vertical' },
+            { value: '16:9', labelVi: '16:9 Ngang (YouTube)', labelEn: '16:9 Landscape' },
+          ],
+        },
+        {
           path: 'world',
           labelVi: 'Bối cảnh 3D (World)',
           labelEn: '3D World Module',
           type: 'select',
           catalogKey: 'worlds',
-          hintVi: 'File tương ứng trong engines/threejs-2d3d/worlds/*.js',
-          hintEn: 'Module under engines/threejs-2d3d/worlds/*.js',
+          hintVi: 'declarative (WORLD-DSL v3) hoặc file v2 trong engines/threejs-2d3d/worlds/*.js',
+          hintEn: 'declarative (WORLD-DSL v3) or legacy module under engines/threejs-2d3d/worlds/*.js',
         },
       ],
       sceneFields: [
@@ -158,15 +170,17 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
   },
   'hyperframes-remotion': {
     id: 'hyperframes-remotion',
-    version: '1.0',
-    displayName: 'Đồ họa chuyển động & Số liệu',
-    displayNameEn: 'Motion Graphics & Data',
+    version: '2.0-dsl',
+    displayName: 'Đồ họa chuyển động & Số liệu (v2 · MOTION-DSL)',
+    displayNameEn: 'Motion Graphics & Data (v2 · MOTION-DSL)',
     icon: '📊',
     renderNpmScript: 'render:motion',
+    quickRefPath: 'engines/hyperframes-remotion/MOTION_DSL_QUICKREF.md',
+    supportFiles: ['engines/hyperframes-remotion/MOTION_DSL_QUICKREF.md'],
     hybridTarget: 'gemini_web',
     promptRules: [
-      'MOTION GRAPHICS ENGINE: Use the 8 built-in templates (hook_stat, bar_chart, line_chart, comparison_split, timeline_steps, news_card, pie_donut, takeaway_cta) + 5 themes (editorial_dark, clean_finance, cyber_terminal, newsroom_crimson, emerald_wealth).',
-      'All custom motion animations must be pure deterministic functions of (t, p) — no CSS @keyframes or transitions.',
+      'MOTION GRAPHICS ENGINE V2 (7-10x TOKEN-OPTIMIZED MOTION-DSL): Follow engines/hyperframes-remotion/MOTION_DSL_QUICKREF.md. Emit compact 10-15 line pipe-delimited MOTION-DSL (`motion.dsl`) across the 8 built-in templates (hook_stat, bar_chart, line_chart, comparison_split, timeline_steps, news_card, pie_donut, takeaway_cta) + 5 themes (editorial_dark, clean_finance, cyber_terminal, newsroom_crimson, emerald_wealth) and compile at 0 tokens via `npm run motion:compile`.',
+      '0-TOKEN DOM QA GATE: Always run `render:motion --stills-only` to verify 0 DOM issues (`EMPTY_STAGE`, `OUT_OF_SAFE_BOUNDS`, `SUBTITLE_CONTENT_OVERLAP`, `TEXT_OVERFLOW`, `ELEMENT_OVERLAP`) before Vision QA. All custom motion animations must be pure deterministic functions of (t, p) — no CSS @keyframes or transitions.',
     ],
     visionQaChecklist: [
       'No empty stage frames, text overflow, or elements clipped outside 9:16 safe bounds',
@@ -218,6 +232,9 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
     displayNameEn: 'AI Cinema Video (Google Flow / Veo 3.1 / Kling)',
     icon: '🎬',
     renderNpmScript: 'render:ai',
+    supportFiles: [
+      '.agents/skills/cinematography-director/SKILL.md',
+    ],
     hybridTarget: 'gemini_web',
     promptRules: [
       'AI VIDEO CONTINUITY: Always define 1–3 master anchors in ai.anchors + a unified ai.worldContext, and assign continuityMode ("ingredients" | "chain_last_frame" | "first_last_frame") on every shot so characters/locations never drift.',
@@ -318,6 +335,117 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
       allowRawJsonEdit: false,
     },
   },
+  'shadiao-bear': {
+    id: 'shadiao-bear',
+    version: '2.3-sakuga-hybrid',
+    displayName: 'Hoạt hình Gấu / Truyện 2D (Tiên hiệp · Huyền huyễn · Zombie · Hài)',
+    displayNameEn: 'Bear / Shadiao 2D Story Animation (v2.3 Sakuga + Hybrid Skill)',
+    icon: '🐼',
+    renderNpmScript: 'render:shadiao',
+    quickRefPath: 'engines/shadiao-bear/SHADIAO_QUICKREF.md',
+    supportFiles: [
+      'engines/shadiao-bear/SHADIAO_QUICKREF.md',
+      '.agents/skills/webnovel-storyteller/SKILL.md',
+      '.agents/skills/combat-vfx-choreographer/SKILL.md',
+    ],
+    hybridTarget: 'antigravity',
+    promptRules: [
+      'SHADIAO BEAR ENGINE V2.3 (1-SHOT WRITER + LOCAL 0-TOKEN PIPELINE + SAKUGA VFX): Follow engines/shadiao-bear/SHADIAO_QUICKREF.md and .agents/skills/webnovel-storyteller/SKILL.md.',
+      'HYBRID 1-SHOT FLOW (PRODUCTION FREEZE): In Hybrid mode, Antigravity reads ONLY WRITER_PACK.md and emits compact SHADIAO-DSL (`story.dsl`, default `full_chibi` clean AI face + lip-sync; NEVER paste Bear faces on monsters/action) in 1–2 turns -> Local Queue executes compile, audio:preview, Gemini Web Free paint, 0-token/GeminiWeb QA, render, master, and STUDIO_MEMORY at 0 AGY tokens. NEVER read core/shadiao/*.ts or engines/shadiao-bear/*.js or edit engine code during episode creation.',
+      'NEVER render an episode with procedural:// stick-figure placeholders or burn Antigravity image-generator tokens! Ensure Sakuga flipbook & CC0 VFX exist (`npm run shadiao:setup-assets`) and all characters/BGs resolve to real AI/Vault PNGs.',
+      'Stage uses Articulated Neck-Pivot (`kneel`-matched) + Weapon Prop Rigs (`weaponGroup` w/ 6-barrel Gatling + `weapon_summon`), translucent shoulder-anchored `uHologram` System Spirits, eye-chin `mouthAnchor` lip-sync, visceral `hit` knockback + `uHitFlash`, `low_angle_hero`/`dutch_tension`/`high_overwatch`/`crash_zoom_punch` 2.5D cameras, 90 MIT Sakuga VFX (`vfx_combat.js`), and actor-anchored HUD (`shadiao_hud.js`).',
+    ],
+    visionQaChecklist: [
+      '0% procedural:// placeholders and 0% character identity cloning (e.g. female/system sprite must NOT clone male MC); all characters match their cast description with `beardGuard` and seamless chin-matched lip-sync (NO misaligned Bear stickers on monsters or action poses)',
+      'Framing matches script shadiao.aspectRatio with grounded feet on hit/kneel (NO severed legs), ZERO half-sliced actors on edges, ZERO spectator audience silhouettes in zombie genre, and actor-anchored HUD/name tags clear of character heads',
+      'Deterministic Sakuga Flipbook VFX (`sword_qi`, `explosion`, `lightning_tribulation`, `acid_cloud`, `gun_burst`, `aura`) anchored attacker -> target with ZERO white bloom blowout or 30fps worker flicker',
+    ],
+    manageEditor: {
+      kind: 'script_studio',
+      moduleRef: 'studio/episode_editor.js#mountEpisodeEditor',
+      storageRoot: 'workspace/output',
+      forkEndpoint: '/api/episodes/:id/clone',
+      supportsAiUpgrade: true,
+      allowRawJsonEdit: true,
+      configFields: [
+        ...COMMON_SCRIPT_CONFIG_FIELDS,
+        {
+          path: 'shadiao.genre',
+          labelVi: 'Thể loại truyện',
+          labelEn: 'Story Genre',
+          type: 'select',
+          options: [
+            { value: 'xianxia', labelVi: 'Tiên Hiệp / Tu Tiên (Hệ Thống · Trận Pháp)', labelEn: 'Xianxia Cultivation' },
+            { value: 'xuanhuan', labelVi: 'Huyền Huyễn / Dị Năng', labelEn: 'Xuanhuan Fantasy' },
+            { value: 'zombie', labelVi: 'Mạt Thế Zombie / Sinh Tồn', labelEn: 'Zombie Apocalypse' },
+            { value: 'modern', labelVi: 'Đô Thị Hài / Tổng Tài', labelEn: 'Modern Comedy' },
+          ],
+        },
+        {
+          path: 'shadiao.aspectRatio',
+          labelVi: 'Tỷ lệ khung hình',
+          labelEn: 'Aspect Ratio',
+          type: 'select',
+          options: [
+            { value: '9:16', labelVi: '9:16 Dọc (TikTok / Shorts)', labelEn: '9:16 Vertical' },
+            { value: '16:9', labelVi: '16:9 Ngang (YouTube / Bilibili)', labelEn: '16:9 Landscape' },
+            { value: '9:16-letterbox', labelVi: '9:16 Letterbox 16:9 (Kiểu @凡十三)', labelEn: '9:16 Letterbox 16:9' },
+          ],
+        },
+        {
+          path: 'shadiao.faceStyle',
+          labelVi: 'Gu gương mặt nhân vật',
+          labelEn: 'Character Face Style',
+          type: 'select',
+          options: [
+            { value: 'hybrid_flip', labelVi: 'Hybrid Lật Mặt (Anime + Gấu khi twist)', labelEn: 'Hybrid Flip' },
+            { value: 'full_bear', labelVi: '100% Mặt Gấu / 熊猫头', labelEn: '100% Bear Meme' },
+            { value: 'full_chibi', labelVi: '100% Chibi Anime', labelEn: '100% Chibi Anime' },
+          ],
+        },
+        {
+          path: 'shadiao.motionStyle',
+          labelVi: 'Phong cách chuyển động 2D',
+          labelEn: '2D Motion Style',
+          type: 'select',
+          options: [
+            { value: 'anime_cinematic', labelVi: '2B Anime Nghiêm Túc / Điện Ảnh (Khuyên dùng)', labelEn: 'Anime Cinematic (Default)' },
+            { value: 'comedy_bouncy', labelVi: '2A Nhún Bật Tấu Hài (沙雕 Comedy)', labelEn: 'Comedy Bouncy' },
+          ],
+        },
+        {
+          path: 'shadiao.seriesId',
+          labelVi: 'Mã Series nhiều tập (nếu có)',
+          labelEn: 'Series ID (optional)',
+          type: 'text',
+          placeholder: 'VD: tong_mon_lao_luc',
+        },
+      ],
+      sceneFields: [
+        { path: 'beat', labelVi: 'Nhịp (Beat)', labelEn: 'Beat', type: 'text' },
+        { path: 'shadiaoShot.bgId', labelVi: 'Bối cảnh (BG ID)', labelEn: 'Background ID', type: 'text' },
+        { path: 'speaker', labelVi: 'Nhân vật nói (Speaker)', labelEn: 'Speaker ID', type: 'text' },
+        { path: 'emotion', labelVi: 'Cảm xúc', labelEn: 'Emotion', type: 'text', placeholder: 'deadpan / smug / shock / angry / sweat' },
+        { path: 'shadiaoShot.camera', labelVi: 'Góc máy 2.5D', labelEn: '2.5D Camera', type: 'text', placeholder: 'low_angle_hero / dutch_tension / high_overwatch / crash_zoom_punch / impact_shake' },
+        {
+          path: 'shadiaoShot.crowd',
+          labelVi: 'Đám đông hóng hớt',
+          labelEn: 'Spectator Crowd',
+          type: 'select',
+          options: [
+            { value: 'none', labelVi: 'Không có', labelEn: 'None' },
+            { value: 'gossip', labelVi: 'Bóng mờ hóng hớt', labelEn: 'Gossip Silhouettes' },
+            { value: 'panic', labelVi: 'Hoảng loạn chạy', labelEn: 'Panic' },
+            { value: 'cheer', labelVi: 'Hò reo cổ vũ', labelEn: 'Cheer' },
+          ],
+        },
+        { path: 'sfx', labelVi: 'Âm thanh SFX', labelEn: 'SFX Cue', type: 'select', catalogKey: 'sfxTracks' },
+        { path: 'narration', labelVi: 'Lời thoại / Thuyết minh', labelEn: 'Narration', type: 'textarea', wide: true },
+        { path: 'shadiaoShot.vfx', labelVi: 'Hiệu ứng VFX (JSON array)', labelEn: 'VFX Codes (JSON)', type: 'json', wide: true },
+        { path: 'shadiaoShot.hud', labelVi: 'HUD Hệ thống / Thẻ tên (JSON)', labelEn: 'HUD Directives (JSON)', type: 'json', wide: true },
+      ],
+    },
+  },
 };
 
 const CUSTOM_CONTRACTS: Record<string, EngineContractSpec> = {};
@@ -347,7 +475,7 @@ export function getEngineContract(engineId: string): EngineContractSpec {
       hybridTarget: 'antigravity',
       promptRules: [`CUSTOM ENGINE "${engineId}": Follow its workspace engine contract and pass --stills-only QA.`],
       visionQaChecklist: [
-        'Clean 9:16 framing with zero clipped subjects or subtitle overlaps',
+        'Clean framing matching script aspectRatio (9:16 or 16:9) with zero clipped subjects or subtitle overlaps',
         'Visual variety, clear lighting contrast, and 1-second narrative clarity',
       ],
       manageEditor: {

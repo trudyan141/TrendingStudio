@@ -70,7 +70,25 @@ source .venv-vieneu/bin/activate
 pip install vieneu faster-whisper soundfile
 ```
 
-### 3. Run Studio Web UI or Tauri v2 Desktop App
+### 3. Download External CC0 Assets & Runtimes *(Required on Fresh Clone)*
+Heavy 3D `.glb` models, Effekseer WebGL runtimes, CC0 VFX packs, and local ONNX search indexes (~365 MB total) are **excluded from Git** to keep the repository lightweight. Download and index them automatically in one command:
+```bash
+./scripts/env_node.sh npm run setup
+```
+Or install vaults individually:
+```bash
+# 1,170+ CC0 3D low-poly .glb models + ONNX index -> workspace/assets/3d_vault/
+./scripts/env_node.sh npm run 3d:setup-assets
+
+# EffekseerForWebGL + CC0 VFX/Particles/Sakuga + AnimeFace cascade + ONNX index -> workspace/assets/shadiao_vault/
+./scripts/env_node.sh npm run shadiao:setup-assets
+```
+*(Optional)* Generate custom Shadiao characters/backgrounds on demand:
+```bash
+./scripts/env_node.sh npm run shadiao:paint -- --provider gemini_web
+```
+
+### 4. Run Studio Web UI or Tauri v2 Desktop App
 ```bash
 # Web Workbench at http://127.0.0.1:3333
 ./scripts/env_node.sh npm run studio

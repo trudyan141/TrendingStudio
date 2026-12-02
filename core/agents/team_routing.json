@@ -2,7 +2,8 @@
   "version": "1.0.0",
   "description": "Option C Hybrid Agent Team Routing & Model/Effort Governance for makeVideoTrending",
   "notes": {
-    "antigravity": "define_subagent does not accept model/effort fields; Coordinator MUST pass `Model` explicitly on invoke_subagent (`inherit` inherits active UI model+thinking level, e.g., Gemini 4 Hydrogen High).",
+    "hybrid_default": "In Hybrid and Gemini Web modes, all 5 roles default to 0-AGY-token execution (Local 0-token DSL compilers + Node Queue + Gemini Web / Flash-Lite API). Only spawn Antigravity subagents when the user explicitly runs manual Antigravity mode for custom 3D worlds or engine code.",
+    "antigravity": "Antigravity runtime may route invoke_subagent calls onto High-tier quota even when Model='flash' is requested; avoid subagents in routine episode production.",
     "claude_code": "YAML frontmatter in .claude/agents/*.md natively enforces `model`, `effort`, `maxTurns`, and `disallowedTools`."
   },
   "agents": {
@@ -38,13 +39,13 @@
     },
     "director-qa": {
       "role": "Blind Film Director QA",
-      "antigravityModel": "inherit",
-      "claudeModel": "opus",
-      "claudeEffort": "high",
+      "antigravityModel": "flash",
+      "claudeModel": "sonnet",
+      "claudeEffort": "medium",
       "maxTurns": 4,
       "writeAccess": false,
-      "inputs": ["stills_qa.jpg", "script.json", "qa_metrics.json", "bang_nhan_vat.png"],
-      "outputs": ["Strict JSON verdict (max 3 CRITICAL/MAJOR issues)"]
+      "inputs": ["stills_qa_packed.jpg (1280px q=72 via scripts/pack_qa_sheet.py)", "script.json", "qa_metrics.json"],
+      "outputs": ["Strict JSON verdict (max 3 CRITICAL/MAJOR issues + optional 2-5 line DSL patch)"]
     },
     "pipeline-runner": {
       "role": "Render & Audio Master Runner",

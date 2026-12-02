@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, extname, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
+import { getActiveVideoEncoderLabel, getVideoEncodeArgs } from '../../core/media/video_encoder.js';
 import type { Timeline } from '../postprocess/tts_pipeline.js';
 
 const require = createRequire(import.meta.url);
@@ -46,7 +48,8 @@ function startStaticServer(
   threeBuildDir: string,
   threeAddonsDir: string,
   vendorDir: string,
-  assetsDir: string
+  assetsDir: string,
+  episodeDir: string
 ): Promise<{ url: string; close: () => void }> {
   return new Promise((resolvePromise) => {
     const server = createServer((req, res) => {
@@ -66,6 +69,8 @@ function startStaticServer(
         filePath = safeResolveUnder(vendorDir, reqPath.slice('/vendor/'.length));
       } else if (reqPath.startsWith('/assets/')) {
         filePath = safeResolveUnder(assetsDir, reqPath.slice('/assets/'.length));
+      } else if (reqPath.startsWith('/ep/')) {
+        filePath = safeResolveUnder(episodeDir, reqPath.slice('/ep/'.length));
       } else {
         filePath = safeResolveUnder(sceneDir, reqPath === '/' ? 'scene.html' : reqPath.slice(1));
       }
@@ -289,15 +294,45 @@ async function renderVideoParallel(
   chromePath: string,
   outMp4: string,
   workersCount: number,
-  gpuMode: string
+  gpuMode: string,
+  resume = false
 ) {
   const totalFrames = Math.ceil(timeline.totalDurationSec * timeline.fps);
   const tmpFramesDir = resolve(dirname(outMp4), '.tmp_frames');
-  rmSync(tmpFramesDir, { recursive: true, force: true });
-  mkdirSync(tmpFramesDir, { recursive: true });
+  const hashFile = resolve(tmpFramesDir, '.checkpoint_hash');
+  const timelineHash = createHash('sha256')
+    .update(JSON.stringify({ totalFrames, fps: timeline.fps, w: timeline.width, h: timeline.height, world: timeline.world, scenes: timeline.scenes }))
+    .digest('hex')
+    .slice(0, 16);
+
+  const canResume = resume && existsSync(hashFile) && readFileSync(hashFile, 'utf8').trim() === timelineHash;
+  if (!canResume) {
+    rmSync(tmpFramesDir, { recursive: true, force: true });
+    mkdirSync(tmpFramesDir, { recursive: true });
+    writeFileSync(hashFile, timelineHash, 'utf8');
+  } else {
+    mkdirSync(tmpFramesDir, { recursive: true });
+  }
 
   const started = performance.now();
   const chunkSize = Math.ceil(totalFrames / workersCount);
+  let completedFrames = 0;
+  let skippedFrames = 0;
+  let lastEmitAt = 0;
+
+  const emitFrameProgress = (force = false) => {
+    const now = performance.now();
+    if (!force && now - lastEmitAt < 350) return;
+    lastEmitAt = now;
+    const elapsedSec = Math.max(0.1, (now - started) / 1000);
+    const renderedNow = Math.max(0, completedFrames - skippedFrames);
+    const fps = renderedNow > 0 ? (renderedNow / elapsedSec).toFixed(1) : '0.0';
+    const pct = Math.min(92, Math.round((completedFrames / Math.max(1, totalFrames)) * 92));
+    const resumeNote = skippedFrames > 0 ? ` · bỏ qua ${skippedFrames} frame đã lưu` : '';
+    process.stderr.write(`PROGRESS:${pct}:Frame ${completedFrames}/${totalFrames} (${fps} fps · ${workersCount}w${resumeNote})\n`);
+  };
+
+  process.stderr.write(`PROGRESS:2:Khởi chạy ${workersCount} worker render 2D-3D (${totalFrames} frames${canResume ? ' · Resume' : ''})…\n`);
 
   await Promise.all(
     Array.from({ length: workersCount }, async (_, workerIdx) => {
@@ -305,20 +340,45 @@ async function renderVideoParallel(
       const endFrame = Math.min(totalFrames, startFrame + chunkSize);
       if (startFrame >= endFrame) return;
 
-      const { browser, page } = await launchBrowserPage(chromePath, serverUrl, timeline, gpuMode);
+      const missingFrames: number[] = [];
       for (let frame = startFrame; frame < endFrame; frame++) {
-        const t = frame / timeline.fps;
-        const b64 = await page.evaluate((timeSec) => {
-          return (window as unknown as { renderAndGrabJpeg: (ts: number) => string }).renderAndGrabJpeg(timeSec);
-        }, t);
-        writeFileSync(resolve(tmpFramesDir, `${String(frame).padStart(6, '0')}.jpg`), Buffer.from(b64, 'base64'));
-        if ((frame - startFrame + 1) % 150 === 0) {
-          console.log(`[w${workerIdx}] ${frame - startFrame + 1}/${endFrame - startFrame} frames (${Math.round((performance.now() - started) / 1000)}s)`);
+        const fp = resolve(tmpFramesDir, `${String(frame).padStart(6, '0')}.jpg`);
+        if (canResume && existsSync(fp) && statSync(fp).size > 512) {
+          completedFrames++;
+          skippedFrames++;
+        } else {
+          missingFrames.push(frame);
         }
       }
-      await browser.close();
+      if (missingFrames.length === 0) {
+        emitFrameProgress(true);
+        return;
+      }
+
+      const { browser, page } = await launchBrowserPage(chromePath, serverUrl, timeline, gpuMode);
+      try {
+        for (let idx = 0; idx < missingFrames.length; idx++) {
+          const frame = missingFrames[idx];
+          const t = frame / timeline.fps;
+          const b64 = await page.evaluate((timeSec) => {
+            return (window as unknown as { renderAndGrabJpeg: (ts: number) => string }).renderAndGrabJpeg(timeSec);
+          }, t);
+          writeFileSync(resolve(tmpFramesDir, `${String(frame).padStart(6, '0')}.jpg`), Buffer.from(b64, 'base64'));
+          completedFrames++;
+          emitFrameProgress();
+          if ((idx + 1) % 150 === 0) {
+            console.log(`[w${workerIdx}] ${idx + 1}/${missingFrames.length} frames (${Math.round((performance.now() - started) / 1000)}s)`);
+          }
+        }
+      } finally {
+        await browser.close();
+      }
     })
   );
+  emitFrameProgress(true);
+
+  const encLabel = getActiveVideoEncoderLabel();
+  process.stderr.write(`PROGRESS:94:Đang mã hóa video_raw.mp4 bằng ${encLabel}…\n`);
 
   // Encode numbered JPEGs into video_raw.mp4
   await new Promise<void>((resolveEnc, rejectEnc) => {
@@ -328,10 +388,7 @@ async function renderVideoParallel(
       '-y',
       '-framerate', String(timeline.fps),
       '-i', resolve(tmpFramesDir, '%06d.jpg'),
-      '-c:v', 'libx264',
-      '-preset', 'fast',
-      '-crf', '18',
-      '-pix_fmt', 'yuv420p',
+      ...getVideoEncodeArgs({ quality: 'high', crf: 18, preset: 'fast' }),
       outMp4,
     ]);
     let errLog = '';
@@ -350,11 +407,14 @@ async function renderVideoParallel(
   } catch (cleanupErr) {
     console.warn(`[render:2d3d] warning cleaning .tmp_frames: ${(cleanupErr as Error).message}`);
   }
+  process.stderr.write(`PROGRESS:100:Hoàn tất video_raw.mp4 (${totalFrames} frames · ${encLabel})\n`);
   console.log(
     JSON.stringify({
       ok: true,
       mode: 'video',
       workers: workersCount,
+      encoder: encLabel,
+      resumedFrames: skippedFrames,
       frames: totalFrames,
       durationSec: timeline.totalDurationSec,
       elapsedSec: Number(((performance.now() - started) / 1000).toFixed(2)),
@@ -369,14 +429,17 @@ async function main() {
   const workers = Math.max(1, Number(getFlag('--workers') ?? '4'));
   const gpuMode = getFlag('--gpu') ?? 'auto';
   const stillsOnly = hasFlag('--stills-only');
+  const resume = hasFlag('--resume');
   const timeline = JSON.parse(readFileSync(timelinePath, 'utf8')) as Timeline;
 
+  const epDir = dirname(timelinePath);
   const server = await startStaticServer(
     resolve('engines/threejs-2d3d'),
     resolve('node_modules/three/build'),
     resolve('node_modules/three/examples/jsm'),
     resolve('node_modules'),
-    resolve('workspace/assets')
+    resolve('workspace/assets'),
+    epDir
   );
   const chromePath = findChrome();
 
@@ -384,7 +447,7 @@ async function main() {
     if (stillsOnly) {
       await renderStills(timeline, server.url, chromePath, dirname(timelinePath), gpuMode);
     } else {
-      await renderVideoParallel(timeline, server.url, chromePath, outMp4, workers, gpuMode);
+      await renderVideoParallel(timeline, server.url, chromePath, outMp4, workers, gpuMode, resume);
     }
   } finally {
     server.close();

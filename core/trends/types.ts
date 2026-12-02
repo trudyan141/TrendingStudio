@@ -23,7 +23,7 @@ export type HotBadge = 'exploding' | 'rising' | 'outlier' | 'steady';
 
 export type MonetizationVerdict = 'safe' | 'caution' | 'risky';
 
-export type EngineId = 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video';
+export type EngineId = 'threejs-2d3d' | 'hyperframes-remotion' | 'ai-video' | 'shadiao-bear';
 
 export type VisualClass =
   | 'human_talking_head'

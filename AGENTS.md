@@ -63,3 +63,10 @@ This workspace implements a 3-layer modular AI video production pipeline compati
       - **Image Generation / Remaster (Nano Banana 2):** `gemini-3.1-flash-image` (or free `Gemini Web` / `Google Flow` persistent browser profile).
       - **Gemini TTS Fallback:** `gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts`.
     - Before mentioning any Gemini model name in code or documentation, grep `studio/index.html` (`#set-gemini-model`) and `core/recap/recap_director.ts` first to confirm it matches the active registry.
+11. **Mandatory Pre-Heavy-Token Cost Warning Gate, Zero-Image-Bloat QA & Gemini-Web-First Image Priority (NEVER SKIP):**
+    - **Pre-Heavy-Token Warning Gate:** Before executing ANY heavy-token action below, STOP, state the exact estimated token/model cost, and wait for user approval first:
+      1. Calling `image-generator` (`>= 1` image): MUST try **Gemini Web Free (`gemini_web` / `npm run shadiao:paint`)** FIRST (0 Antigravity tokens, \$0), then `gemini_api` (`gemini-3.1-flash-image`); ONLY if both fail, ask user approval to invoke `image-generator` strictly with `Model: "flash"` (NEVER `inherit`/High).
+      2. Reading images (`read_file` on PNG/JPG) or Vision QA: **NEVER** `read_file` raw high-res PNG/JPGs directly into the main chat context (`Zero-Image-Bloat Rule`). Always pack QA frames locally at 0 tokens via `scripts/pack_qa_sheet.py` into **ONE** compressed JPEG (`1280px, q=72`) and inspect via a single `research` subagent on `Model: "flash"` returning concise text JSON. If a direct main-chat image read is ever needed, ask approval first.
+      3. Spawning `>= 2` parallel subagents, or any subagent on `Model: "inherit"` / `"pro"`.
+      4. Crossing `> 20` tool calls in one chat or starting a major new coding phase: proactively warn the user to `/compact` or open a fresh chat to prevent `O(N²)` context bloat.
+      5. Running `>= 2` render/debug iterations inside a High-tier chat: offer the exact 0-token CLI / Web UI command first.

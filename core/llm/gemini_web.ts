@@ -1,8 +1,10 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { chromium, type BrowserContext, type Locator, type Page } from 'playwright-core';
 import {
   ATTACHMENT_LOADING_SELECTORS,
+  CREATE_IMAGE_TOOL_SELECTORS,
   DOWNLOAD_IMAGE_BUTTON_SELECTORS,
   GEMINI_WEB_URL,
   LOGIN_REQUIRED_INDICATORS,
@@ -11,6 +13,7 @@ import {
   RESPONSE_DONE_ACTION_SELECTORS,
   SEND_BUTTON_SELECTORS,
   STOP_BUTTON_SELECTORS,
+  TOOLS_BUTTON_SELECTORS,
   UPLOAD_LOCAL_MENU_SELECTORS,
   UPLOAD_TRIGGER_SELECTORS,
 } from './gemini_web_selectors.js';
@@ -65,9 +68,105 @@ export async function getSharedBrowserContext(): Promise<BrowserContext> {
   return ensureContext();
 }
 
+const trackedPages = new WeakSet<Page>();
+
+function isClosedTargetError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /target page, context or browser has been closed|targetclosederror|browser has been closed|page has been closed|session closed/i.test(
+    msg,
+  );
+}
+
+function resetGeminiBrowserRefs(): void {
+  activePage = null;
+  activeContext = null;
+}
+
+export async function closeGeminiWebSession(): Promise<void> {
+  const ctx = activeContext;
+  resetGeminiBrowserRefs();
+  if (ctx) {
+    try {
+      await ctx.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+let shutdownHookRegistered = false;
+
+function registerShutdownCleanup(): void {
+  if (shutdownHookRegistered) return;
+  shutdownHookRegistered = true;
+  const closeCtx = () => {
+    const ctx = activeContext;
+    activeContext = null;
+    activePage = null;
+    if (ctx) {
+      void ctx.close().catch(() => {});
+    }
+  };
+  process.once('exit', closeCtx);
+}
+
+/**
+ * Kills any orphaned Chrome processes still holding `GEMINI_PROFILE_DIR` from a previous
+ * server run (never touches user's personal Chrome) and clears stale Singleton* locks.
+ */
+async function cleanupOrphanedGeminiChrome(): Promise<void> {
+  if (process.platform !== 'win32') {
+    try {
+      const out = execFileSync('pgrep', ['-f', `user-data-dir=${GEMINI_PROFILE_DIR}`], {
+        encoding: 'utf8',
+        timeout: 3000,
+      });
+      const pids = out
+        .split(/\s+/)
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isInteger(n) && n > 0 && n !== process.pid);
+      if (pids.length > 0) {
+        for (const pid of pids) {
+          try {
+            process.kill(pid, 'SIGTERM');
+          } catch {
+            // already exited
+          }
+        }
+        await new Promise((r) => setTimeout(r, 700));
+        for (const pid of pids) {
+          try {
+            process.kill(pid, 0);
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // already exited
+          }
+        }
+      }
+    } catch {
+      // pgrep exits 1 when no matching process exists
+    }
+  }
+
+  for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+    const lockPath = join(GEMINI_PROFILE_DIR, lockName);
+    try {
+      lstatSync(lockPath);
+      rmSync(lockPath, { force: true });
+    } catch {
+      // does not exist
+    }
+  }
+}
+
 async function ensureContext(): Promise<BrowserContext> {
+  registerShutdownCleanup();
   if (activeContext) {
     try {
+      const browser = activeContext.browser();
+      if (browser && !browser.isConnected()) {
+        throw new Error('Browser disconnected');
+      }
       // Touch pages() to verify context is still alive
       activeContext.pages();
       return activeContext;
@@ -78,6 +177,7 @@ async function ensureContext(): Promise<BrowserContext> {
   }
 
   mkdirSync(GEMINI_PROFILE_DIR, { recursive: true });
+  await cleanupOrphanedGeminiChrome();
 
   const launchArgs = [
     '--disable-blink-features=AutomationControlled',
@@ -96,7 +196,14 @@ async function ensureContext(): Promise<BrowserContext> {
       viewport: null,
       args: launchArgs,
     });
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const isMissingSystemChrome =
+      /executable doesn't exist|enoent|not found|cannot find/i.test(msg) &&
+      !/singleton|target.*closed|opening in existing browser/i.test(msg);
+    if (!isMissingSystemChrome) {
+      throw err;
+    }
     activeContext = await chromium.launchPersistentContext(GEMINI_PROFILE_DIR, {
       headless: false,
       viewport: null,
@@ -112,22 +219,62 @@ async function ensureContext(): Promise<BrowserContext> {
   return activeContext;
 }
 
+async function setGeminiWindowState(page: Page, windowState: 'minimized' | 'normal'): Promise<void> {
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const { windowId } = (await cdp.send('Browser.getWindowForTarget')) as { windowId?: number };
+      if (typeof windowId === 'number') {
+        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState } });
+      }
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  } catch {
+    // non-fatal if browser/platform doesn't support window bounds
+  }
+}
+
 async function ensureGeminiPage(bringToFront = false): Promise<Page> {
-  const ctx = await ensureContext();
+  let ctx = await ensureContext();
   if (activePage && !activePage.isClosed()) {
-    if (bringToFront) await activePage.bringToFront().catch(() => {});
+    if (bringToFront) {
+      await setGeminiWindowState(activePage, 'normal');
+      await activePage.bringToFront().catch(() => {});
+    }
     return activePage;
   }
 
-  const existing = ctx.pages().find((p) => !p.isClosed() && p.url().includes('gemini.google.com'));
-  if (existing) {
-    activePage = existing;
-  } else {
+  let page: Page;
+  try {
+    const existing = ctx.pages().find((p) => !p.isClosed() && p.url().includes('gemini.google.com'));
+    if (existing) {
+      page = existing;
+    } else {
+      const firstOpen = ctx.pages().find((p) => !p.isClosed());
+      page = firstOpen ?? (await ctx.newPage());
+    }
+  } catch (err) {
+    if (!isClosedTargetError(err)) throw err;
+    // Context died right before newPage(); reset and relaunch cleanly once
+    resetGeminiBrowserRefs();
+    ctx = await ensureContext();
     const firstOpen = ctx.pages().find((p) => !p.isClosed());
-    activePage = firstOpen ?? (await ctx.newPage());
+    page = firstOpen ?? (await ctx.newPage());
   }
 
-  if (bringToFront) await activePage.bringToFront().catch(() => {});
+  activePage = page;
+  if (!trackedPages.has(page)) {
+    trackedPages.add(page);
+    page.on('close', () => {
+      if (activePage === page) activePage = null;
+    });
+  }
+
+  if (bringToFront) {
+    await setGeminiWindowState(activePage, 'normal');
+    await activePage.bringToFront().catch(() => {});
+  }
   return activePage;
 }
 
@@ -504,6 +651,7 @@ export async function sendToGeminiWeb(opts: GeminiWebSendOptions): Promise<Gemin
           const doneIdleFallback = idleMs >= 12_000 && (snap.hasActions || lastSeenText.length >= 40);
           if (doneNormal || doneJsonFallback || doneIdleFallback) {
             opts.onProgress?.(92, 'Gemini Web đã trả lời xong — đang trích xuất kết quả…');
+            if (!opts.bringToFront) await setGeminiWindowState(page, 'minimized');
             return {
               text: lastSeenText,
               elapsedMs: Date.now() - startedAt,
@@ -515,6 +663,7 @@ export async function sendToGeminiWeb(opts: GeminiWebSendOptions): Promise<Gemin
     }
 
     if (lastSeenText.length > 0) {
+      if (!opts.bringToFront) await setGeminiWindowState(page, 'minimized');
       return {
         text: lastSeenText,
         elapsedMs: Date.now() - startedAt,
@@ -609,6 +758,30 @@ export function extractJsCodeFromText(raw: string): string {
   throw new Error('Không tìm thấy code block `export function createWorld` trong phản hồi Gemini Web.');
 }
 
+/**
+ * Extracts pipe-delimited SHADIAO-DSL (META| / CHAR| / BG| / S1| / DELTA|) from Gemini Web output.
+ */
+export function extractShadiaoDslFromText(raw: string): string {
+  const dslLineRe = /^(?:META|CHAR|BG|S\d+|DELTA|OUTRO|ASSET_DECISION)\s*\|/im;
+  const fenceRe = /```(?:[a-zA-Z0-9_-]*)?\s*([\s\S]*?)```/gi;
+  const blocks: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = fenceRe.exec(raw)) !== null) {
+    const body = m[1]?.trim() ?? '';
+    if (body && dslLineRe.test(body)) blocks.push(body);
+  }
+  blocks.sort((a, b) => b.length - a.length);
+  if (blocks.length > 0) return blocks[0];
+
+  const matchingLines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => /^(?:META|CHAR|BG|S\d+|DELTA|OUTRO|ASSET_DECISION)\s*\|/i.test(l));
+  if (matchingLines.length >= 2) return matchingLines.join('\n');
+
+  throw new Error(`Không trích xuất được SHADIAO-DSL hợp lệ từ phản hồi Gemini Web. Đoạn đầu: ${raw.trim().slice(0, 240)}`);
+}
+
 async function tryDownloadFullSizeImage(page: Page, prevTurns: number, outputPath: string): Promise<boolean> {
   try {
     const lastTurn = page.locator('model-response').nth(prevTurns);
@@ -642,11 +815,83 @@ async function tryDownloadFullSizeImage(page: Page, prevTurns: number, outputPat
   return false;
 }
 
+async function trySelectImageTool(page: Page): Promise<boolean> {
+  try {
+    // Check if an image-creation chip/mode is already active near the composer
+    const alreadyActive = await page.evaluate(() => {
+      const chips = Array.from(document.querySelectorAll('button, [role="button"]')) as HTMLElement[];
+      return chips.some((el) => {
+        if (el.offsetParent === null) return false;
+        const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
+        const selected = el.getAttribute('aria-pressed') === 'true' || el.classList.contains('selected');
+        return selected && /Create images|Tạo hình ảnh|Imagen/i.test(txt);
+      });
+    });
+    if (alreadyActive) return true;
+
+    // 1. Direct "Create images" / "Tạo hình ảnh" chip if visible
+    const directChip = await findFirstVisible(page, CREATE_IMAGE_TOOL_SELECTORS, 900);
+    if (directChip) {
+      await directChip.click().catch(() => {});
+      await page.waitForTimeout(300);
+      return true;
+    }
+
+    // 2. Open "Tools" / "Công cụ" menu then click "Create images" / "Tạo hình ảnh"
+    const toolsBtn = await findFirstVisible(page, TOOLS_BUTTON_SELECTORS, 1800);
+    if (toolsBtn) {
+      await toolsBtn.click().catch(() => {});
+      await page.waitForTimeout(350);
+      const menuItem = await findFirstVisible(page, CREATE_IMAGE_TOOL_SELECTORS, 2000);
+      if (menuItem) {
+        await menuItem.click().catch(() => {});
+        await page.waitForTimeout(350);
+        return true;
+      }
+      // Close menu if image item wasn't found
+      await page.keyboard.press('Escape').catch(() => {});
+    }
+  } catch {
+    // Non-fatal: Gemini Web may auto-route or use a different A/B layout
+  }
+  return false;
+}
+
+export function isTextModelRefusal(text: string): boolean {
+  return /mô hình ngôn ngữ|language model|nằm ngoài mục đích|ngoài phạm vi|outside (?:the )?(?:purpose|scope)|beyond my (?:purpose|capabilities)|cannot (?:create|generate|draw|edit|render|make) (?:an? )?(?:image|video)|không thể tạo (?:hình )?(?:ảnh|video)|unable to (?:generate|create)/i.test(
+    text,
+  );
+}
+
+export function isServiceUnavailableReply(text: string): boolean {
+  return /image generation service is (?:currently unavailable|temporarily overloaded)|temporarily overloaded|could not generate the image|not able to generate the image|try again in a moment|please try again shortly|high demand.*try again|service is overloaded|dịch vụ tạo ảnh.*(?:không khả dụng|quá tải)/i.test(
+    text,
+  );
+}
+
+function formatRetryClock(secondsFromNow: number): string {
+  const dt = new Date(Date.now() + Math.max(5, Math.round(secondsFromNow)) * 1000);
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  const ss = String(dt.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function sanitizeImagePromptForRetry(rawPrompt: string): string {
+  const cleaned = rawPrompt
+    .replace(/Preserve the exact likeness,\s*facial features,\s*/gi, 'Match the visual style, ')
+    .replace(/Video story & real context:[^\n]+/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (/^Generate (?:an? )?image/i.test(cleaned)) return cleaned;
+  return `Generate an image: ${cleaned}`;
+}
+
 /**
  * Generates or edits an image via the logged-in Gemini Web session (Nano Banana 2, $0 / 0 AGY tokens).
- * Uploads one or more reference images (e.g. merged clip storyboard grid + hero frame), verifies the
- * prompt text is populated in Quill before sending, attempts full-size download (2K+), and falls back
- * to the rendered <img> payload.
+ * Activates the "Create images" tool when available, uploads reference images, verifies the prompt text
+ * is populated in Quill before sending, retries once with a sanitized image-first prompt if Gemini
+ * routes to text-only mode, attempts full-size download (2K+), and falls back to the rendered <img> payload.
  */
 export async function generateImageViaGeminiWeb(opts: {
   prompt: string;
@@ -662,24 +907,6 @@ export async function generateImageViaGeminiWeb(opts: {
     const timeoutMs = opts.timeoutMs ?? 150_000;
     opts.onProgress?.(8, 'Đang kết nối phiên Chrome Gemini Web (Nano Banana 2 · $0)…');
 
-    const page = await ensureGeminiPage(Boolean(opts.bringToFront));
-    await page.goto(GEMINI_WEB_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-    await page.waitForTimeout(1500);
-
-    const auth = await detectAuthOrCaptcha(page);
-    if (auth === 'captcha') {
-      await page.bringToFront().catch(() => {});
-      throw new Error('Gemini Web đang yêu cầu xác minh (CAPTCHA). Hãy hoàn thành trên cửa sổ Chrome rồi thử lại.');
-    }
-    if (auth === 'login') {
-      writeMeta({ loggedIn: false, lastVerifiedAt: new Date().toISOString() });
-      await page.bringToFront().catch(() => {});
-      throw new Error('Chưa đăng nhập Gemini Web. Hãy mở Cài đặt → Kết nối Gemini Web rồi thử lại.');
-    }
-    writeMeta({ loggedIn: true, lastVerifiedAt: new Date().toISOString() });
-
-    const beforeTurns = await page.locator('model-response').count();
-
     const refs = Array.from(
       new Set(
         [
@@ -691,114 +918,226 @@ export async function generateImageViaGeminiWeb(opts: {
       ),
     );
 
-    if (refs.length > 0) {
-      opts.onProgress?.(20, `Đang đính kèm ${refs.length} ảnh tham chiếu clip…`);
-      await attachFilesToGemini(page, refs);
-    }
-
-    const input = await findFirstVisible(page, PROMPT_INPUT_SELECTORS, 10_000);
-    if (!input) {
-      throw new Error('Không tìm thấy ô nhập prompt trên Gemini Web.');
-    }
-    opts.onProgress?.(32, 'Đang nhập đầy đủ prompt tạo ảnh vào Gemini Web…');
-    await fillGeminiPromptBox(page, input, opts.prompt);
-    await page.waitForTimeout(450);
-
-    const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS, 3000);
-    if (sendBtn) {
-      await sendBtn.click();
-    } else {
-      await page.keyboard.press('Enter');
-    }
-
-    opts.onProgress?.(45, 'Nano Banana 2 đang dựng ảnh trên Gemini Web…');
-
+    let page: Page | null = null;
     let extractedBase64: string | null = null;
+    let extractedImgSrc: string | null = null;
     let textReplyFallback = '';
-    const deadline = Date.now() + timeoutMs;
+    let beforeTurns = 0;
 
-    while (Date.now() < deadline) {
-      await page.waitForTimeout(1600);
-      const elapsed = Date.now() - startedAt;
-      const pct = Math.min(88, 45 + Math.round((elapsed / Math.max(25_000, timeoutMs * 0.6)) * 43));
-      opts.onProgress?.(pct, `Nano Banana 2 đang tạo ảnh… (${Math.round(elapsed / 1000)}s)`);
-
-      const imgData = await page.evaluate(async (prevCount) => {
-        const turns = Array.from(document.querySelectorAll('model-response'));
-        if (turns.length <= prevCount) return null;
-        const last = turns[turns.length - 1];
-        const imgs = Array.from(last.querySelectorAll('img')) as HTMLImageElement[];
-        const big = imgs.filter(
-          (im) =>
-            im.complete &&
-            im.naturalWidth >= 420 &&
-            im.naturalHeight >= 300 &&
-            !/googleusercontent\.com\/a\//i.test(im.src),
-        );
-        if (!big.length) return null;
-        big.sort((a, b) => b.naturalWidth * b.naturalHeight - a.naturalWidth * a.naturalHeight);
-        const target = big[0];
-        try {
-          const resp = await fetch(target.src, { credentials: 'include' });
-          if (resp.ok) {
-            const blob = await resp.blob();
-            const dataUrl: string = await new Promise((resolve, reject) => {
-              const r = new FileReader();
-              r.onload = () => resolve(String(r.result || ''));
-              r.onerror = () => reject(new Error('FileReader failed'));
-              r.readAsDataURL(blob);
-            });
-            if (dataUrl.startsWith('data:image/')) return dataUrl;
-          }
-        } catch {
-          // fallback to canvas drawImage
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        page = await ensureGeminiPage(Boolean(opts.bringToFront));
+        const promptToUse = attempt === 0 ? opts.prompt : sanitizeImagePromptForRetry(opts.prompt);
+        if (attempt > 0 && textReplyFallback) {
+          opts.onProgress?.(16, `Đang thử lại lần ${attempt + 1}/3 trên phiên Gemini Web mới…`);
         }
-        try {
-          const c = document.createElement('canvas');
-          c.width = target.naturalWidth;
-          c.height = target.naturalHeight;
-          const ctx = c.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(target, 0, 0);
-            return c.toDataURL('image/jpeg', 0.95);
-          }
-        } catch {
-          // ignore tainted canvas
+
+        await page.goto(GEMINI_WEB_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        await page.waitForTimeout(1500);
+
+        const auth = await detectAuthOrCaptcha(page);
+        if (auth === 'captcha') {
+          await page.bringToFront().catch(() => {});
+          throw new Error('Gemini Web đang yêu cầu xác minh (CAPTCHA). Hãy hoàn thành trên cửa sổ Chrome rồi thử lại.');
         }
-        return null;
-      }, beforeTurns);
+        if (auth === 'login') {
+          writeMeta({ loggedIn: false, lastVerifiedAt: new Date().toISOString() });
+          await page.bringToFront().catch(() => {});
+          throw new Error('Chưa đăng nhập Gemini Web. Hãy mở Cài đặt → Kết nối Gemini Web rồi thử lại.');
+        }
+        writeMeta({ loggedIn: true, lastVerifiedAt: new Date().toISOString() });
 
-      if (imgData && imgData.startsWith('data:image/')) {
-        extractedBase64 = imgData;
-        break;
-      }
+        beforeTurns = await page.locator('model-response').count();
+        const imgToolPicked = await trySelectImageTool(page);
+        if (imgToolPicked) {
+          opts.onProgress?.(18, 'Đã bật công cụ Tạo hình ảnh (Nano Banana 2) trên Gemini Web.');
+        }
 
-      const generating = await isStillGenerating(page);
-      const snap = await readResponseSnapshot(page);
-      if (!generating && snap.count > beforeTurns && snap.hasActions && snap.lastText.length > 20) {
-        textReplyFallback = snap.lastText;
-        await page.waitForTimeout(1200);
+        if (refs.length > 0) {
+          opts.onProgress?.(22, `Đang đính kèm ${refs.length} ảnh tham chiếu…`);
+          await attachFilesToGemini(page, refs);
+        }
+
+        const input = await findFirstVisible(page, PROMPT_INPUT_SELECTORS, 10_000);
+        if (!input) {
+          throw new Error('Không tìm thấy ô nhập prompt trên Gemini Web.');
+        }
+        opts.onProgress?.(32, 'Đang nhập đầy đủ prompt tạo ảnh vào Gemini Web…');
+        await fillGeminiPromptBox(page, input, promptToUse);
+        await page.waitForTimeout(450);
+
+        const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS, 3000);
+        if (sendBtn) {
+          await sendBtn.click();
+        } else {
+          await page.keyboard.press('Enter');
+        }
+
+        opts.onProgress?.(45, 'Nano Banana 2 đang dựng ảnh trên Gemini Web…');
+
+        extractedBase64 = null;
+        extractedImgSrc = null;
+        textReplyFallback = '';
+        const deadline = Date.now() + timeoutMs;
+
+        while (Date.now() < deadline) {
+          await page.waitForTimeout(1600);
+          const elapsed = Date.now() - startedAt;
+          const pct = Math.min(88, 45 + Math.round((elapsed / Math.max(25_000, timeoutMs * 0.6)) * 43));
+          opts.onProgress?.(pct, `Nano Banana 2 đang tạo ảnh… (${Math.round(elapsed / 1000)}s)`);
+
+          const imgProbe = await page.evaluate(async (prevCount) => {
+            const turns = Array.from(document.querySelectorAll('model-response'));
+            if (turns.length <= prevCount) return null;
+            const last = turns[turns.length - 1];
+            const imgs = Array.from(last.querySelectorAll('img')) as HTMLImageElement[];
+            const big = imgs.filter(
+              (im) =>
+                im.complete &&
+                im.naturalWidth >= 420 &&
+                im.naturalHeight >= 300 &&
+                !/googleusercontent\.com\/a\//i.test(im.src),
+            );
+            if (!big.length) return null;
+            big.sort((a, b) => b.naturalWidth * b.naturalHeight - a.naturalWidth * a.naturalHeight);
+            const target = big[0];
+            let dataUrl: string | null = null;
+            try {
+              const resp = await fetch(target.src, { credentials: 'include' });
+              if (resp.ok) {
+                const blob = await resp.blob();
+                const res: string = await new Promise((resolve, reject) => {
+                  const r = new FileReader();
+                  r.onload = () => resolve(String(r.result || ''));
+                  r.onerror = () => reject(new Error('FileReader failed'));
+                  r.readAsDataURL(blob);
+                });
+                if (res.startsWith('data:image/')) dataUrl = res;
+              }
+            } catch {
+              // CORS blocked in-page fetch; Node page.request.get / Download button will handle it!
+            }
+            if (!dataUrl) {
+              try {
+                const c = document.createElement('canvas');
+                c.width = target.naturalWidth;
+                c.height = target.naturalHeight;
+                const ctx = c.getContext('2d');
+                if (ctx) {
+                  ctx.drawImage(target, 0, 0);
+                  dataUrl = c.toDataURL('image/png');
+                }
+              } catch {
+                // Tainted cross-origin canvas; Node layer will fetch via page.request.get or Download!
+              }
+            }
+            return { found: true, imgSrc: target.src || '', dataUrl, width: target.naturalWidth, height: target.naturalHeight };
+          }, beforeTurns);
+
+          if (imgProbe?.found) {
+            extractedBase64 = imgProbe.dataUrl;
+            extractedImgSrc = imgProbe.imgSrc || null;
+            break;
+          }
+
+          const generating = await isStillGenerating(page);
+          const snap = await readResponseSnapshot(page);
+          if (!generating && snap.count > beforeTurns && snap.hasActions && snap.lastText.length > 20) {
+            textReplyFallback = snap.lastText;
+            await page.waitForTimeout(1200);
+            break;
+          }
+        }
+
+        if (extractedBase64 || extractedImgSrc) break;
+        if (attempt < 2 && textReplyFallback && isServiceUnavailableReply(textReplyFallback)) {
+          const waitSec = attempt === 0 ? 10 : 25;
+          opts.onProgress?.(20, `Dịch vụ tạo ảnh Gemini Web đang quá tải tạm thời — tự đợi ${waitSec}s rồi thử lại (lần ${attempt + 2}/3)…`);
+          await new Promise((r) => setTimeout(r, waitSec * 1000));
+          continue;
+        }
+        if (attempt === 0 && textReplyFallback && isTextModelRefusal(textReplyFallback)) {
+          continue;
+        }
         break;
+      } catch (err) {
+        if (isClosedTargetError(err)) {
+          resetGeminiBrowserRefs();
+          if (attempt === 0) {
+            opts.onProgress?.(14, 'Cửa sổ Chrome Gemini Web vừa đóng — đang mở lại phiên mới…');
+            continue;
+          }
+        }
+        throw err;
       }
     }
 
-    if (!extractedBase64) {
-      const hint = textReplyFallback ? ` Phản hồi từ Gemini: "${textReplyFallback.slice(0, 180)}"` : '';
-      throw new Error(
-        `Gemini Web không trả về ảnh (có thể đã hết lượt tạo ảnh hôm nay hoặc cần chọn công cụ Tạo hình ảnh trên giao diện Gemini Web).${hint}`,
-      );
+    if ((!extractedBase64 && !extractedImgSrc) || !page) {
+      const hint = textReplyFallback ? ` Phản hồi từ Gemini: "${textReplyFallback.slice(0, 220)}"` : '';
+      const refusalReason =
+        textReplyFallback && isServiceUnavailableReply(textReplyFallback)
+          ? `Dịch vụ tạo ảnh Gemini Web đang quá tải tạm thời (temporarily overloaded). Có thể thử lại sau 45 giây (lúc ${formatRetryClock(45)}).`
+          : textReplyFallback && isTextModelRefusal(textReplyFallback)
+            ? 'Gemini Web đã chuyển sang chế độ chat văn bản hoặc từ chối prompt (kiểm tra lại prompt 100% tiếng Anh gọn gàng hoặc thử lại).'
+            : `Gemini Web không xuất thẻ ảnh lớn sau khi chờ (hãy thử lại sau 30 giây lúc ${formatRetryClock(30)} hoặc kiểm tra cửa sổ Chrome Gemini Web).`;
+      throw new Error(`${refusalReason}${hint}`);
     }
 
+    // 4-Layer Guaranteed CORS-Free Image Extraction Cascade:
+    //  A) Full-Size Download Button (2K+) -> B) page.request.get(imgSrc) (CORS-free with session cookies!)
+    //  C) In-page base64 dataUrl -> D) Direct Playwright <img> element screenshot!
     opts.onProgress?.(92, 'Đang tải bản ảnh độ phân giải cao từ Gemini Web…');
-    const fullSizeDownloaded = await tryDownloadFullSizeImage(page, beforeTurns, opts.outputPath);
-    if (!fullSizeDownloaded) {
+    mkdirSync(resolve(opts.outputPath, '..'), { recursive: true });
+    let saved = false;
+    const fullSizeDownloaded = await tryDownloadFullSizeImage(page, beforeTurns, opts.outputPath).catch(() => false);
+    if (fullSizeDownloaded) {
+      saved = true;
+    }
+    if (!saved && extractedImgSrc && /^https?:\/\//i.test(extractedImgSrc)) {
+      try {
+        const resp = await page.request.get(extractedImgSrc, { timeout: 25_000 });
+        if (resp.ok()) {
+          const buf = await resp.body();
+          if (buf.length > 8_000) {
+            writeFileSync(opts.outputPath, buf);
+            saved = true;
+          }
+        }
+      } catch {
+        // fall through to layer C/D
+      }
+    }
+    if (!saved && extractedBase64 && extractedBase64.startsWith('data:image/')) {
       const commaIdx = extractedBase64.indexOf(',');
       const rawBuf = Buffer.from(extractedBase64.slice(commaIdx + 1), 'base64');
-      mkdirSync(resolve(opts.outputPath, '..'), { recursive: true });
-      writeFileSync(opts.outputPath, rawBuf);
+      if (rawBuf.length > 4_000) {
+        writeFileSync(opts.outputPath, rawBuf);
+        saved = true;
+      }
+    }
+    if (!saved) {
+      try {
+        const lastTurn = page.locator('model-response').last();
+        const imgs = lastTurn.locator('img');
+        const cnt = await imgs.count();
+        for (let i = 0; i < cnt; i++) {
+          const box = await imgs.nth(i).boundingBox().catch(() => null);
+          if (box && box.width >= 240 && box.height >= 180) {
+            await imgs.nth(i).screenshot({ path: opts.outputPath });
+            saved = true;
+            break;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!saved) {
+      throw new Error('Đã thấy ảnh trên Gemini Web nhưng không thể lưu về máy (hãy thử lại).');
     }
 
     opts.onProgress?.(100, fullSizeDownloaded ? 'Đã tải ảnh Full-Size từ Gemini Web!' : 'Đã nhận ảnh Nano Banana 2 từ Gemini Web!');
+    if (!opts.bringToFront) await setGeminiWindowState(page, 'minimized');
     return { outputPath: opts.outputPath, durationMs: Date.now() - startedAt, fullSizeDownloaded };
   });
 }

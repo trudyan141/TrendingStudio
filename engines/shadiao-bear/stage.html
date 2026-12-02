@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Shadiao Bear Cinema Renderer v2</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { overflow: hidden; background: #020617; }
+    #stage { position: relative; overflow: hidden; background: #020617; }
+    canvas#gl { position: absolute; inset: 0; display: block; }
+    canvas#hud { position: absolute; inset: 0; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="gl"></canvas>
+    <canvas id="hud"></canvas>
+  </div>
+
+  <!-- REAL EffekseerForWebGL 170e Runtime (MIT) -->
+  <script src="/vendor/effekseer/effekseer.min.js"></script>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/three/three.module.js",
+        "three/addons/": "/three/addons/",
+        "three.quarks": "/vendor/three.quarks/three.quarks.esm.js",
+        "quarks.core": "/vendor/quarks.core/quarks.core.esm.js"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import { createShadiaoStageEngine } from '/shadiao_stage.js';
+
+    let engine = null;
+
+    window.initShadiaoStage = async function initShadiaoStage(timeline) {
+      const stageEl = document.getElementById('stage');
+      const glCanvas = document.getElementById('gl');
+      const hudCanvas = document.getElementById('hud');
+      const w = timeline.width || 1920;
+      const h = timeline.height || 1080;
+      const aspect = timeline.shadiao?.aspectRatio || '16:9';
+      const glTop = aspect === '9:16-letterbox' ? Math.round((h - Math.round((w * 9) / 16)) / 2) : 0;
+      const glH = aspect === '9:16-letterbox' ? Math.round((w * 9) / 16) : h;
+
+      document.documentElement.style.width = `${w}px`;
+      document.documentElement.style.height = `${h}px`;
+      document.body.style.width = `${w}px`;
+      document.body.style.height = `${h}px`;
+      stageEl.style.width = `${w}px`;
+      stageEl.style.height = `${h}px`;
+      glCanvas.style.top = `${glTop}px`;
+      glCanvas.style.left = '0px';
+      glCanvas.style.width = `${w}px`;
+      glCanvas.style.height = `${glH}px`;
+      hudCanvas.style.width = `${w}px`;
+      hudCanvas.style.height = `${h}px`;
+
+      engine = createShadiaoStageEngine({ glCanvas, hudCanvas, timeline });
+      // Wait for ALL AI character sheets, bangs masks, painted BGs, foreground overlays, Kenney PNGs & Effekseer .efkefc!
+      await engine.ready;
+      return {
+        ok: true,
+        width: engine.fullW,
+        height: engine.fullH,
+        diagnostics: engine.getDiagnostics(),
+      };
+    };
+
+    window.renderAtTime = function renderAtTime(t) {
+      if (!engine) throw new Error('Shadiao stage not initialized');
+      return engine.renderAtTime(t);
+    };
+  </script>
+</body>
+</html>

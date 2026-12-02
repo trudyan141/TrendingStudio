@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, extname, resolve } from 'node:path';
 import { chromium, type CDPSession, type Page } from 'playwright-core';
+import { getActiveVideoEncoderLabel, getVideoEncodeArgs } from '../../core/media/video_encoder.js';
 import type { Timeline } from '../postprocess/tts_pipeline.js';
 
 const require = createRequire(import.meta.url);
@@ -224,15 +226,45 @@ async function renderVideoParallel(
   serverUrl: string,
   chromePath: string,
   outMp4: string,
-  workersCount: number
+  workersCount: number,
+  resume = false
 ) {
   const totalFrames = Math.ceil(timeline.totalDurationSec * timeline.fps);
   const tmpFramesDir = resolve(dirname(outMp4), '.tmp_frames');
-  rmSync(tmpFramesDir, { recursive: true, force: true });
-  mkdirSync(tmpFramesDir, { recursive: true });
+  const hashFile = resolve(tmpFramesDir, '.checkpoint_hash');
+  const timelineHash = createHash('sha256')
+    .update(JSON.stringify({ totalFrames, fps: timeline.fps, w: timeline.width, h: timeline.height, motion: timeline.motion, scenes: timeline.scenes }))
+    .digest('hex')
+    .slice(0, 16);
+
+  const canResume = resume && existsSync(hashFile) && readFileSync(hashFile, 'utf8').trim() === timelineHash;
+  if (!canResume) {
+    rmSync(tmpFramesDir, { recursive: true, force: true });
+    mkdirSync(tmpFramesDir, { recursive: true });
+    writeFileSync(hashFile, timelineHash, 'utf8');
+  } else {
+    mkdirSync(tmpFramesDir, { recursive: true });
+  }
 
   const started = performance.now();
   const chunkSize = Math.ceil(totalFrames / workersCount);
+  let completedFrames = 0;
+  let skippedFrames = 0;
+  let lastEmitAt = 0;
+
+  const emitFrameProgress = (force = false) => {
+    const now = performance.now();
+    if (!force && now - lastEmitAt < 350) return;
+    lastEmitAt = now;
+    const elapsedSec = Math.max(0.1, (now - started) / 1000);
+    const renderedNow = Math.max(0, completedFrames - skippedFrames);
+    const fps = renderedNow > 0 ? (renderedNow / elapsedSec).toFixed(1) : '0.0';
+    const pct = Math.min(92, Math.round((completedFrames / Math.max(1, totalFrames)) * 92));
+    const resumeNote = skippedFrames > 0 ? ` · bỏ qua ${skippedFrames} frame đã lưu` : '';
+    process.stderr.write(`PROGRESS:${pct}:Frame ${completedFrames}/${totalFrames} (${fps} fps · ${workersCount}w${resumeNote})\n`);
+  };
+
+  process.stderr.write(`PROGRESS:2:Khởi chạy ${workersCount} worker Motion Graphics (${totalFrames} frames${canResume ? ' · Resume' : ''})…\n`);
 
   await Promise.all(
     Array.from({ length: workersCount }, async (_, workerIdx) => {
@@ -240,20 +272,45 @@ async function renderVideoParallel(
       const endFrame = Math.min(totalFrames, startFrame + chunkSize);
       if (startFrame >= endFrame) return;
 
-      const { browser, page, cdp } = await launchMotionPage(chromePath, serverUrl, timeline);
+      const missingFrames: number[] = [];
       for (let frame = startFrame; frame < endFrame; frame++) {
-        const t = frame / timeline.fps;
-        const jpgBuf = await captureFrameJpeg(page, cdp, t);
-        writeFileSync(resolve(tmpFramesDir, `${String(frame).padStart(6, '0')}.jpg`), jpgBuf);
-        if ((frame - startFrame + 1) % 150 === 0) {
-          console.log(
-            `[w${workerIdx}] ${frame - startFrame + 1}/${endFrame - startFrame} frames (${Math.round((performance.now() - started) / 1000)}s)`
-          );
+        const fp = resolve(tmpFramesDir, `${String(frame).padStart(6, '0')}.jpg`);
+        if (canResume && existsSync(fp) && statSync(fp).size > 512) {
+          completedFrames++;
+          skippedFrames++;
+        } else {
+          missingFrames.push(frame);
         }
       }
-      await browser.close();
+      if (missingFrames.length === 0) {
+        emitFrameProgress(true);
+        return;
+      }
+
+      const { browser, page, cdp } = await launchMotionPage(chromePath, serverUrl, timeline);
+      try {
+        for (let idx = 0; idx < missingFrames.length; idx++) {
+          const frame = missingFrames[idx];
+          const t = frame / timeline.fps;
+          const jpgBuf = await captureFrameJpeg(page, cdp, t);
+          writeFileSync(resolve(tmpFramesDir, `${String(frame).padStart(6, '0')}.jpg`), jpgBuf);
+          completedFrames++;
+          emitFrameProgress();
+          if ((idx + 1) % 150 === 0) {
+            console.log(
+              `[w${workerIdx}] ${idx + 1}/${missingFrames.length} frames (${Math.round((performance.now() - started) / 1000)}s)`
+            );
+          }
+        }
+      } finally {
+        await browser.close();
+      }
     })
   );
+  emitFrameProgress(true);
+
+  const encLabel = getActiveVideoEncoderLabel();
+  process.stderr.write(`PROGRESS:94:Đang mã hóa video_raw.mp4 bằng ${encLabel}…\n`);
 
   await new Promise<void>((resolveEnc, rejectEnc) => {
     const ffmpeg = spawn(ffmpegPath, [
@@ -265,14 +322,7 @@ async function renderVideoParallel(
       String(timeline.fps),
       '-i',
       resolve(tmpFramesDir, '%06d.jpg'),
-      '-c:v',
-      'libx264',
-      '-preset',
-      'fast',
-      '-crf',
-      '18',
-      '-pix_fmt',
-      'yuv420p',
+      ...getVideoEncodeArgs({ quality: 'high', crf: 18, preset: 'fast' }),
       outMp4,
     ]);
     let errLog = '';
@@ -293,11 +343,14 @@ async function renderVideoParallel(
     console.warn(`[render:motion] warning cleaning .tmp_frames: ${(cleanupErr as Error).message}`);
   }
 
+  process.stderr.write(`PROGRESS:100:Hoàn tất video_raw.mp4 (${totalFrames} frames · ${encLabel})\n`);
   console.log(
     JSON.stringify({
       ok: true,
       mode: 'video',
       engine: 'hyperframes-remotion',
+      encoder: encLabel,
+      resumedFrames: skippedFrames,
       workers: workersCount,
       frames: totalFrames,
       durationSec: timeline.totalDurationSec,
@@ -312,6 +365,7 @@ async function main() {
   const outMp4 = resolve(getFlag('--out') ?? resolve(dirname(timelinePath), 'video_raw.mp4'));
   const workers = Math.max(1, Number(getFlag('--workers') ?? '4'));
   const stillsOnly = hasFlag('--stills-only');
+  const resume = hasFlag('--resume');
   const timeline = JSON.parse(readFileSync(timelinePath, 'utf8')) as Timeline;
 
   const server = await startMotionServer(resolve('engines/hyperframes-remotion'));
@@ -321,7 +375,7 @@ async function main() {
     if (stillsOnly) {
       await renderStills(timeline, server.url, chromePath, dirname(timelinePath));
     } else {
-      await renderVideoParallel(timeline, server.url, chromePath, outMp4, workers);
+      await renderVideoParallel(timeline, server.url, chromePath, outMp4, workers, resume);
     }
   } finally {
     server.close();
