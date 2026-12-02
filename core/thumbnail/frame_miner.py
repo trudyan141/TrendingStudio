@@ -520,6 +520,35 @@ def cmd_inpaint(args: argparse.Namespace) -> None:
     print(json.dumps({"ok": True, "region": region, "out": args.out}, ensure_ascii=False))
 
 
+def cmd_grid(args: argparse.Namespace) -> None:
+    video_path = args.video
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    w, h, dur = probe_video(video_path, args.ffprobe)
+    cols = 4
+    rows = 4 if dur >= 14.0 else 3
+    total = cols * rows
+    fps_val = max(0.05, total / max(1.0, dur))
+    tile_w = 320 if w >= h else 240
+    cmd = [
+        args.ffmpeg,
+        "-y",
+        "-i",
+        video_path,
+        "-vf",
+        f"fps={fps_val:.5f},scale={tile_w}:-1,tile={cols}x{rows}:padding=4:color=0x0b101d",
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
+        str(out_path),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0 or not out_path.exists() or out_path.stat().st_size < 1000:
+        raise RuntimeError(f"Tạo lưới ảnh clip thất bại: {res.stderr.strip()[:220]}")
+    print(json.dumps({"ok": True, "out": str(out_path), "cols": cols, "rows": rows, "durationSec": round(dur, 2)}, ensure_ascii=False))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="0-Token Thumbnail Frame Miner, Cutout & Inpaint")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -549,6 +578,12 @@ def main() -> None:
     p_inp.add_argument("--region", default="top_right")
     p_inp.add_argument("--box", default="")
 
+    p_grid = sub.add_parser("grid")
+    p_grid.add_argument("--video", required=True)
+    p_grid.add_argument("--out", required=True)
+    p_grid.add_argument("--ffmpeg", default="ffmpeg")
+    p_grid.add_argument("--ffprobe", default="ffprobe")
+
     args = p.parse_args()
     try:
         if args.cmd == "mine":
@@ -559,6 +594,8 @@ def main() -> None:
             cmd_cutout(args)
         elif args.cmd == "inpaint":
             cmd_inpaint(args)
+        elif args.cmd == "grid":
+            cmd_grid(args)
     except Exception as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         sys.exit(1)

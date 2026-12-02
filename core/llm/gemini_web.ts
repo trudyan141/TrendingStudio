@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { chromium, type BrowserContext, type Locator, type Page } from 'playwright-core';
 import {
+  ATTACHMENT_LOADING_SELECTORS,
+  DOWNLOAD_IMAGE_BUTTON_SELECTORS,
   GEMINI_WEB_URL,
   LOGIN_REQUIRED_INDICATORS,
   PROMPT_INPUT_SELECTORS,
@@ -218,6 +220,99 @@ export async function verifyGeminiWebLogin(): Promise<GeminiWebStatus> {
   return getGeminiWebStatus();
 }
 
+async function waitForAttachmentsReady(page: Page, expectedCount: number, timeoutMs = 25_000): Promise<void> {
+  if (expectedCount <= 0) return;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await page.evaluate(
+      ({ loadingSelectors }) => {
+        const bodyText = document.body?.innerText || '';
+        const uploadingText = /Uploading image|Loading image|Đang tải ảnh|Đang tải tệp/i.test(bodyText);
+        const spinnerVisible = loadingSelectors.some((sel) => {
+          const el = document.querySelector(sel) as HTMLElement | null;
+          return Boolean(el && el.offsetParent !== null);
+        });
+        const previews = document.querySelectorAll(
+          'uploader-file-preview, .file-preview-chip, .file-preview-container, img[data-test-id="image-preview"], img[data-test-id="uploaded-img"]',
+        ).length;
+        return { uploading: uploadingText || spinnerVisible, previews };
+      },
+      { loadingSelectors: ATTACHMENT_LOADING_SELECTORS },
+    );
+    if (!state.uploading && state.previews >= expectedCount) {
+      await page.waitForTimeout(450);
+      return;
+    }
+    await page.waitForTimeout(350);
+  }
+  await page.waitForTimeout(1000);
+}
+
+/**
+ * Reliably populates Gemini Web's Quill rich-textarea and verifies the prompt text actually stuck
+ * before Send is clicked (prevents sending attachments with an empty prompt).
+ */
+async function fillGeminiPromptBox(page: Page, input: Locator, text: string): Promise<void> {
+  const clean = text.trim();
+  if (!clean) throw new Error('Prompt trống — không thể gửi lên Gemini Web.');
+
+  await input.click();
+  await page.waitForTimeout(150);
+
+  // Pass 1: selectAll + insertText preserves Quill's <p> paragraph wrapper
+  await page.evaluate(
+    ({ promptText, selectors }) => {
+      let el: HTMLElement | null = null;
+      for (const sel of selectors) {
+        const found = document.querySelector(sel) as HTMLElement | null;
+        if (found && found.offsetParent !== null) {
+          el = found;
+          break;
+        }
+      }
+      if (!el) return;
+      el.focus();
+      document.execCommand('selectAll', false);
+      const inserted = document.execCommand('insertText', false, promptText);
+      if (!inserted || !(el.innerText || '').trim()) {
+        el.textContent = promptText;
+      }
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: promptText }));
+    },
+    { promptText: clean, selectors: PROMPT_INPUT_SELECTORS },
+  );
+  await page.waitForTimeout(250);
+
+  const checkHasText = async (): Promise<boolean> => {
+    const current = await page.evaluate((selectors) => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel) as HTMLElement | null;
+        if (el && el.offsetParent !== null) {
+          if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+            return el.value.trim();
+          }
+          return (el.innerText || el.textContent || '').trim();
+        }
+      }
+      return '';
+    }, PROMPT_INPUT_SELECTORS);
+    return current.length >= Math.min(8, clean.length);
+  };
+
+  if (await checkHasText()) return;
+
+  // Pass 2: Playwright keyboard.insertText fallback (triggers native browser input events)
+  await input.click();
+  await page.keyboard.press('Meta+A').catch(() => {});
+  await page.keyboard.press('Control+A').catch(() => {});
+  await page.keyboard.insertText(clean);
+  await page.waitForTimeout(300);
+
+  if (!(await checkHasText())) {
+    throw new Error('Không thể nhập nội dung prompt vào ô chat Gemini Web (Quill editor từ chối input).');
+  }
+}
+
 async function attachFilesToGemini(page: Page, files: string[]): Promise<void> {
   const existing = files.map((f) => resolve(f)).filter((f) => existsSync(f));
   if (!existing.length) return;
@@ -227,7 +322,7 @@ async function attachFilesToGemini(page: Page, files: string[]): Promise<void> {
   if ((await directInput.count()) > 0) {
     try {
       await directInput.setInputFiles(existing);
-      await page.waitForTimeout(1800);
+      await waitForAttachmentsReady(page, existing.length);
       return;
     } catch {
       // fall through to clicking upload button
@@ -255,14 +350,14 @@ async function attachFilesToGemini(page: Page, files: string[]): Promise<void> {
 
   if (chooser) {
     await chooser.setFiles(existing);
-    await page.waitForTimeout(2200);
+    await waitForAttachmentsReady(page, existing.length);
     return;
   }
 
   const fallbackInput = page.locator('input[type="file"]').first();
   if ((await fallbackInput.count()) > 0) {
     await fallbackInput.setInputFiles(existing);
-    await page.waitForTimeout(2200);
+    await waitForAttachmentsReady(page, existing.length);
     return;
   }
 
@@ -366,37 +461,8 @@ export async function sendToGeminiWeb(opts: GeminiWebSendOptions): Promise<Gemin
     }
 
     opts.onProgress?.(28, 'Đang nhập prompt vào Gemini Web…');
-    await input.click();
-    // Instant insertion via clipboard/DOM insertText so 10K-char prompts do not take 20s to type
-    await page.evaluate(
-      ({ text, selectors }) => {
-        let el: HTMLElement | null = null;
-        for (const sel of selectors) {
-          const found = document.querySelector(sel) as HTMLElement | null;
-          if (found) {
-            el = found;
-            break;
-          }
-        }
-        if (!el) return;
-        el.focus();
-        if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
-          el.value = text;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          return;
-        }
-        // Clear existing content without touching innerHTML (Gemini Web enforces TrustedHTML CSP)
-        el.replaceChildren();
-        const inserted = document.execCommand('insertText', false, text);
-        if (!inserted) {
-          el.textContent = text;
-        }
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-      },
-      { text: opts.prompt, selectors: PROMPT_INPUT_SELECTORS },
-    );
-
-    await page.waitForTimeout(450);
+    await fillGeminiPromptBox(page, input, opts.prompt);
+    await page.waitForTimeout(400);
 
     opts.onProgress?.(34, 'Đang gửi prompt sang Gemini Web…');
     const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS, 4000);
@@ -543,19 +609,54 @@ export function extractJsCodeFromText(raw: string): string {
   throw new Error('Không tìm thấy code block `export function createWorld` trong phản hồi Gemini Web.');
 }
 
+async function tryDownloadFullSizeImage(page: Page, prevTurns: number, outputPath: string): Promise<boolean> {
+  try {
+    const lastTurn = page.locator('model-response').nth(prevTurns);
+    if ((await lastTurn.count()) === 0) return false;
+    // Hover generated image container in case download button appears on hover
+    const imgLoc = lastTurn.locator('img').first();
+    if ((await imgLoc.count()) > 0) {
+      await imgLoc.hover().catch(() => {});
+      await page.waitForTimeout(350);
+    }
+
+    for (const sel of DOWNLOAD_IMAGE_BUTTON_SELECTORS) {
+      const btn = lastTurn.locator(sel.replace(/^model-response\s+/, '')).last();
+      if ((await btn.count()) > 0 && (await btn.isVisible({ timeout: 250 }).catch(() => false))) {
+        const dlPromise = page.waitForEvent('download', { timeout: 9000 }).catch(() => null);
+        await btn.click({ force: true }).catch(() => {});
+        const dl = await dlPromise;
+        if (dl) {
+          const dlPath = await dl.path();
+          if (dlPath && existsSync(dlPath)) {
+            mkdirSync(resolve(outputPath, '..'), { recursive: true });
+            copyFileSync(dlPath, outputPath);
+            return true;
+          }
+        }
+      }
+    }
+  } catch {
+    // fallback to inline base64 image
+  }
+  return false;
+}
+
 /**
- * Generates or remasters an image via the logged-in Gemini Web session (Nano Banana 2, $0 / 0 AGY tokens).
- * Uploads an optional reference image, submits the prompt, waits for the new generated <img> in model-response,
- * and saves it directly to `outputPath`.
+ * Generates or edits an image via the logged-in Gemini Web session (Nano Banana 2, $0 / 0 AGY tokens).
+ * Uploads one or more reference images (e.g. merged clip storyboard grid + hero frame), verifies the
+ * prompt text is populated in Quill before sending, attempts full-size download (2K+), and falls back
+ * to the rendered <img> payload.
  */
 export async function generateImageViaGeminiWeb(opts: {
   prompt: string;
   referenceImagePath?: string;
+  referenceImagePaths?: string[];
   outputPath: string;
   timeoutMs?: number;
   bringToFront?: boolean;
   onProgress?: (pct: number, msg: string) => void;
-}): Promise<{ outputPath: string; durationMs: number }> {
+}): Promise<{ outputPath: string; durationMs: number; fullSizeDownloaded?: boolean }> {
   return withQueue(async () => {
     const startedAt = Date.now();
     const timeoutMs = opts.timeoutMs ?? 150_000;
@@ -579,39 +680,28 @@ export async function generateImageViaGeminiWeb(opts: {
 
     const beforeTurns = await page.locator('model-response').count();
 
-    if (opts.referenceImagePath && existsSync(opts.referenceImagePath)) {
-      opts.onProgress?.(20, 'Đang tải khung hình gốc làm ảnh tham chiếu…');
-      await attachFilesToGemini(page, [opts.referenceImagePath]);
+    const refs = Array.from(
+      new Set(
+        [
+          ...(opts.referenceImagePaths ?? []),
+          ...(opts.referenceImagePath ? [opts.referenceImagePath] : []),
+        ]
+          .map((p) => resolve(p))
+          .filter((p) => existsSync(p)),
+      ),
+    );
+
+    if (refs.length > 0) {
+      opts.onProgress?.(20, `Đang đính kèm ${refs.length} ảnh tham chiếu clip…`);
+      await attachFilesToGemini(page, refs);
     }
 
     const input = await findFirstVisible(page, PROMPT_INPUT_SELECTORS, 10_000);
     if (!input) {
       throw new Error('Không tìm thấy ô nhập prompt trên Gemini Web.');
     }
-    opts.onProgress?.(32, 'Đang gửi lệnh Remaster tới Nano Banana 2 trên Gemini Web…');
-    await input.click();
-    await page.evaluate(
-      ({ text, selectors }) => {
-        let el: HTMLElement | null = null;
-        for (const sel of selectors) {
-          const found = document.querySelector(sel) as HTMLElement | null;
-          if (found) {
-            el = found;
-            break;
-          }
-        }
-        if (!el) return;
-        el.focus();
-        if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
-          el.value = text;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          return;
-        }
-        el.replaceChildren();
-        document.execCommand('insertText', false, text);
-      },
-      { text: opts.prompt, selectors: PROMPT_INPUT_SELECTORS },
-    );
+    opts.onProgress?.(32, 'Đang nhập đầy đủ prompt tạo ảnh vào Gemini Web…');
+    await fillGeminiPromptBox(page, input, opts.prompt);
     await page.waitForTimeout(450);
 
     const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS, 3000);
@@ -624,12 +714,13 @@ export async function generateImageViaGeminiWeb(opts: {
     opts.onProgress?.(45, 'Nano Banana 2 đang dựng ảnh trên Gemini Web…');
 
     let extractedBase64: string | null = null;
+    let textReplyFallback = '';
     const deadline = Date.now() + timeoutMs;
 
     while (Date.now() < deadline) {
       await page.waitForTimeout(1600);
       const elapsed = Date.now() - startedAt;
-      const pct = Math.min(90, 45 + Math.round((elapsed / Math.max(25_000, timeoutMs * 0.6)) * 45));
+      const pct = Math.min(88, 45 + Math.round((elapsed / Math.max(25_000, timeoutMs * 0.6)) * 43));
       opts.onProgress?.(pct, `Nano Banana 2 đang tạo ảnh… (${Math.round(elapsed / 1000)}s)`);
 
       const imgData = await page.evaluate(async (prevCount) => {
@@ -637,7 +728,6 @@ export async function generateImageViaGeminiWeb(opts: {
         if (turns.length <= prevCount) return null;
         const last = turns[turns.length - 1];
         const imgs = Array.from(last.querySelectorAll('img')) as HTMLImageElement[];
-        // Filter for real generated images (skip small UI icons / avatars)
         const big = imgs.filter(
           (im) =>
             im.complete &&
@@ -646,7 +736,6 @@ export async function generateImageViaGeminiWeb(opts: {
             !/googleusercontent\.com\/a\//i.test(im.src),
         );
         if (!big.length) return null;
-        // Pick largest image
         big.sort((a, b) => b.naturalWidth * b.naturalHeight - a.naturalWidth * a.naturalHeight);
         const target = big[0];
         try {
@@ -671,7 +760,7 @@ export async function generateImageViaGeminiWeb(opts: {
           const ctx = c.getContext('2d');
           if (ctx) {
             ctx.drawImage(target, 0, 0);
-            return c.toDataURL('image/jpeg', 0.94);
+            return c.toDataURL('image/jpeg', 0.95);
           }
         } catch {
           // ignore tainted canvas
@@ -684,26 +773,32 @@ export async function generateImageViaGeminiWeb(opts: {
         break;
       }
 
-      // If generation stopped with text-only response (refusal / quota), exit early
       const generating = await isStillGenerating(page);
       const snap = await readResponseSnapshot(page);
       if (!generating && snap.count > beforeTurns && snap.hasActions && snap.lastText.length > 20) {
+        textReplyFallback = snap.lastText;
         await page.waitForTimeout(1200);
         break;
       }
     }
 
     if (!extractedBase64) {
+      const hint = textReplyFallback ? ` Phản hồi từ Gemini: "${textReplyFallback.slice(0, 180)}"` : '';
       throw new Error(
-        'Gemini Web không trả về ảnh (có thể đã hết lượt tạo ảnh hôm nay hoặc cần chọn công cụ Tạo hình ảnh trên giao diện Gemini Web).',
+        `Gemini Web không trả về ảnh (có thể đã hết lượt tạo ảnh hôm nay hoặc cần chọn công cụ Tạo hình ảnh trên giao diện Gemini Web).${hint}`,
       );
     }
 
-    const commaIdx = extractedBase64.indexOf(',');
-    const rawBuf = Buffer.from(extractedBase64.slice(commaIdx + 1), 'base64');
-    mkdirSync(resolve(opts.outputPath, '..'), { recursive: true });
-    writeFileSync(opts.outputPath, rawBuf);
-    opts.onProgress?.(100, 'Đã nhận ảnh Nano Banana 2 từ Gemini Web!');
-    return { outputPath: opts.outputPath, durationMs: Date.now() - startedAt };
+    opts.onProgress?.(92, 'Đang tải bản ảnh độ phân giải cao từ Gemini Web…');
+    const fullSizeDownloaded = await tryDownloadFullSizeImage(page, beforeTurns, opts.outputPath);
+    if (!fullSizeDownloaded) {
+      const commaIdx = extractedBase64.indexOf(',');
+      const rawBuf = Buffer.from(extractedBase64.slice(commaIdx + 1), 'base64');
+      mkdirSync(resolve(opts.outputPath, '..'), { recursive: true });
+      writeFileSync(opts.outputPath, rawBuf);
+    }
+
+    opts.onProgress?.(100, fullSizeDownloaded ? 'Đã tải ảnh Full-Size từ Gemini Web!' : 'Đã nhận ảnh Nano Banana 2 từ Gemini Web!');
+    return { outputPath: opts.outputPath, durationMs: Date.now() - startedAt, fullSizeDownloaded };
   });
 }

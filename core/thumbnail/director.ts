@@ -3,13 +3,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sendToGeminiWeb } from '../llm/gemini_web.js';
 import { readTrendSettings } from '../trends/radar.js';
-import type {
-  FrameCandidate,
-  ThumbnailArchetypeId,
-  ThumbnailBet,
-  ThumbnailColorPresetId,
-  ThumbnailPlatformId,
-  ThumbnailSuggestResult,
+import {
+  THUMBNAIL_LANGUAGES,
+  type FrameCandidate,
+  type ThumbnailArchetypeId,
+  type ThumbnailBet,
+  type ThumbnailColorPresetId,
+  type ThumbnailLanguage,
+  type ThumbnailPlatformId,
+  type ThumbnailSuggestResult,
 } from './types.js';
 
 const VALID_ARCHETYPES = new Set<ThumbnailArchetypeId>([
@@ -28,19 +30,67 @@ const VALID_COLORS = new Set<ThumbnailColorPresetId>(['yellow', 'red', 'cyan', '
 export interface ThumbnailContextSummary {
   title: string;
   hookLine: string;
-  lang: 'vi' | 'en';
+  defaultHookCaption: string;
+  contentSummary: string;
+  lang: ThumbnailLanguage;
   engineKind: string;
 }
 
+function deriveDefaultHookCaption(title: string, summary: string, lang: ThumbnailLanguage): string {
+  const combined = `${title} ${summary}`;
+  if (/một\s+tháng\s+lương/i.test(combined)) return '1 THÁNG LƯƠNG?!';
+  const priceOrStat = /(\d+[.,]?\d*\s?(?:%|hkd|usd|tệ|nd[t]?|tỷ|triệu|nghìn|năm|tháng|giờ|lần|k|m|b|\$))/i.exec(combined);
+  if (priceOrStat) {
+    const val = priceOrStat[1].replace(/\s+/g, ' ').trim().toUpperCase();
+    return `${val}?!`.slice(0, 22);
+  }
+  if (/có\s+đáng/i.test(combined)) return 'CÓ ĐÁNG TIỀN?!';
+  if (lang === 'en') return 'WORTH IT?!';
+  if (lang === 'zh') return '到底值不值?!';
+  if (lang === 'ja') return '本当に価値ある?!';
+  if (lang === 'ko') return '진짜 가치 있을까?!';
+  if (lang === 'es') return '¿VALE LA PENA?!';
+  return 'SỰ THẬT GÂY SỐC!';
+}
+
+function normalizeThumbnailLang(raw?: string | null): ThumbnailLanguage {
+  const s = String(raw || '').toLowerCase();
+  if (s.startsWith('en')) return 'en';
+  if (s.startsWith('zh')) return 'zh';
+  if (s.startsWith('ja')) return 'ja';
+  if (s.startsWith('ko')) return 'ko';
+  if (s.startsWith('es')) return 'es';
+  return 'vi';
+}
+
+function condenseLines(items: Array<string | undefined | null>, maxChars: number): string {
+  const clean = items
+    .map((s) => String(s || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  if (!clean.length) return '';
+  // Sample start, middle, and ending if too long so full narrative arc is preserved
+  const joined = clean.join(' · ');
+  if (joined.length <= maxChars) return joined;
+  if (clean.length <= 4) return joined.slice(0, maxChars);
+  const picks = [
+    clean[0],
+    clean[Math.floor(clean.length * 0.35)],
+    clean[Math.floor(clean.length * 0.7)],
+    clean[clean.length - 1],
+  ];
+  return picks.join(' → ').slice(0, maxChars);
+}
+
 /**
- * Reads minimal title + 1-line hook (<160 chars) from episode metadata across ALL formats
- * (script.json, dub_project.json, recap_project.json) at 0 tokens.
+ * Reads title + full narrative summary (~750 chars across start, climax, and ending)
+ * from episode metadata across ALL formats (script.json, dub_project.json, recap_project.json) at 0 tokens.
  */
 export function extractCompactVideoContext(params: {
   episodeDir: string;
   dubDir?: string | null;
   recapDir?: string | null;
   fallbackId: string;
+  targetLang?: ThumbnailLanguage;
 }): ThumbnailContextSummary {
   const readJsonSafe = <T>(p: string): T | null => {
     if (!existsSync(p)) return null;
@@ -53,9 +103,14 @@ export function extractCompactVideoContext(params: {
 
   const script = readJsonSafe<{
     title?: string;
+    topic?: string;
     language?: string;
     engine?: string;
-    scenes?: Array<{ text?: string; narration?: string }>;
+    ai?: {
+      worldContext?: string;
+      anchors?: Array<{ name?: string; type?: string; description?: string }>;
+    };
+    scenes?: Array<{ text?: string; narration?: string; visual?: string; aiShot?: { prompt?: string } }>;
   }>(join(params.episodeDir, 'script.json'));
 
   const dubMeta = readJsonSafe<{
@@ -68,6 +123,7 @@ export function extractCompactVideoContext(params: {
     ? readJsonSafe<{
         translatedTitle?: string;
         sourceTitle?: string;
+        sourceDescription?: string;
         targetLang?: string;
         blueprint?: { title?: string; summary?: string };
         segments?: Array<{ translated?: string; text?: string }>;
@@ -86,19 +142,28 @@ export function extractCompactVideoContext(params: {
         translatedTitle?: string;
         sourceTitle?: string;
         targetLang?: string;
-        storyBible?: { logline?: string; hook?: string };
-        beats?: Array<{ voiceover?: string }>;
+        characterAliases?: Array<{ alias?: string; role?: string }>;
+        storyBible?: {
+          premise?: string;
+          storyArc?: string;
+          verifiedFacts?: string[];
+          logline?: string;
+          hook?: string;
+          theme?: string;
+        };
+        beats?: Array<{ narrationText?: string; voiceover?: string; summary?: string }>;
       }>(join(params.recapDir, 'recap_project.json'))
     : null;
 
-  const rawLang =
+  const detectedLang = normalizeThumbnailLang(
     recapProject?.targetLang ||
-    recapMeta?.targetLang ||
-    dubProject?.targetLang ||
-    dubMeta?.targetLang ||
-    script?.language ||
-    'vi';
-  const lang: 'vi' | 'en' = rawLang.toLowerCase().startsWith('en') ? 'en' : 'vi';
+      recapMeta?.targetLang ||
+      dubProject?.targetLang ||
+      dubMeta?.targetLang ||
+      script?.language ||
+      'vi',
+  );
+  const lang: ThumbnailLanguage = params.targetLang ? normalizeThumbnailLang(params.targetLang) : detectedLang;
 
   const title = (
     recapMeta?.hookTitle ||
@@ -115,11 +180,13 @@ export function extractCompactVideoContext(params: {
   )
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 110);
+    .slice(0, 120);
 
   const firstHook = (
     recapProject?.storyBible?.hook ||
+    recapProject?.storyBible?.premise ||
     recapProject?.storyBible?.logline ||
+    recapProject?.beats?.[0]?.narrationText ||
     recapProject?.beats?.[0]?.voiceover ||
     dubProject?.blueprint?.summary ||
     dubProject?.segments?.slice(0, 2).map((s) => s.translated || s.text || '').join(' ') ||
@@ -129,7 +196,54 @@ export function extractCompactVideoContext(params: {
   )
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 160);
+    .slice(0, 240);
+
+  let contentSummary = '';
+  if (recapProject) {
+    const castStr = (recapProject.characterAliases || [])
+      .slice(0, 4)
+      .map((c) => c.alias || '')
+      .filter(Boolean)
+      .join(', ');
+    const factsStr = (recapProject.storyBible?.verifiedFacts || []).slice(0, 2).join('; ');
+    const bible = [
+      recapProject.storyBible?.premise || recapProject.storyBible?.logline || recapProject.storyBible?.hook,
+      recapProject.storyBible?.storyArc || recapProject.storyBible?.theme,
+      castStr ? `Nhân vật chính: ${castStr}` : '',
+      factsStr ? `Chi tiết thực tế: ${factsStr}` : '',
+    ]
+      .filter(Boolean)
+      .join(' — ');
+    const beatArc = condenseLines(
+      (recapProject.beats || []).map((b) => b.narrationText || b.voiceover || b.summary),
+      260,
+    );
+    contentSummary = (bible.length >= 620 ? bible : [bible, beatArc].filter(Boolean).join(' | ')).slice(0, 880);
+  } else if (dubProject) {
+    const bp = [dubProject.blueprint?.title, dubProject.blueprint?.summary, dubProject.sourceDescription]
+      .filter(Boolean)
+      .join(' — ');
+    const segArc = condenseLines(
+      (dubProject.segments || []).map((s) => s.translated || s.text),
+      560,
+    );
+    contentSummary = [bp, segArc].filter(Boolean).join(' | ').slice(0, 820);
+  } else if (script) {
+    const anchorSummary = (script.ai?.anchors || [])
+      .slice(0, 3)
+      .map((a) => `${a.name || ''}: ${(a.description || '').slice(0, 100)}`)
+      .filter(Boolean)
+      .join('; ');
+    const scArc = condenseLines(
+      (script.scenes || []).map((s) => s.narration || s.text || s.visual || s.aiShot?.prompt),
+      560,
+    );
+    contentSummary = [script.topic, script.ai?.worldContext, anchorSummary, scArc]
+      .filter(Boolean)
+      .join(' — ')
+      .slice(0, 820);
+  }
+  if (!contentSummary) contentSummary = firstHook || title;
 
   const engineKind = recapProject || recapMeta
     ? 'movie-recap'
@@ -137,12 +251,14 @@ export function extractCompactVideoContext(params: {
       ? 'localized-dub'
       : script?.engine || 'video';
 
-  return { title, hookLine: firstHook, lang, engineKind };
+  const defaultHookCaption = deriveDefaultHookCaption(title, contentSummary, lang);
+
+  return { title, hookLine: firstHook, defaultHookCaption, contentSummary, lang, engineKind };
 }
 
 /**
- * Ultra-terse 4-line Pipe DSL prompt (~115-145 input tokens total, 0 vision tokens!).
- * Local CV already scored & tagged the top 3 frames so AI focuses 100% on Curiosity Gap copy.
+ * Compact structured prompt requesting 3 A/B/C Content + Thumbnail Packages (Title + Hook + Visual Concept + Hashtags)
+ * in the chosen target language following the Information Split Rule.
  */
 export function buildUltraCompactPrompt(params: {
   ctx: ThumbnailContextSummary;
@@ -155,19 +271,94 @@ export function buildUltraCompactPrompt(params: {
     .slice(0, 3)
     .map((f) => `${f.index}:${f.tag}`)
     .join(' ');
-  const langLabel = ctx.lang === 'en' ? 'EN' : 'VI';
-  const topic = ctx.hookLine && ctx.hookLine !== ctx.title ? `${ctx.title} — ${ctx.hookLine}` : ctx.title;
-  const hintLine = customHint?.trim() ? `\nAngle:${customHint.trim().slice(0, 80)}` : '';
+  const langName = THUMBNAIL_LANGUAGES.find((l) => l.id === ctx.lang)?.englishName || 'Vietnamese';
+  const hintLine = customHint?.trim() ? `\nUser angle/request: ${customHint.trim().slice(0, 140)}` : '';
 
   return [
-    `3 high-CTR ${platformId} thumbnail hooks (${langLabel}) for: "${topic.slice(0, 210)}"`,
-    `Frames: ${frameSpec || '1:center_vivid'}${hintLine}`,
-    `Rules: NEVER repeat title; CAPTION 2-4 uppercase words MAX (curiosity gap/shock/question); BADGE 1-3 short words.`,
-    `Reply 3 lines ONLY (no intro/markdown): frameIdx|CAPTION|BADGE|archetype(depth/shock/cinema/arrow/vs/clean)|color(yellow/red/cyan/white/gold)`,
+    `You are a viral YouTube/TikTok Packaging Strategist. Generate 3 distinct high-CTR content & thumbnail concepts in ${langName} for ${platformId}.`,
+    `Working title: "${ctx.title}"`,
+    `Full video content summary: "${ctx.contentSummary.slice(0, 620)}"`,
+    `Candidate frames: ${frameSpec || '1:center_vivid'}${hintLine}`,
+    `Rules:
+- ALL text (suggestedTitle, caption, badge, visualConcept, hashtags) MUST be in ${langName}.
+- Information Split Rule: suggestedTitle delivers the keyword & promise (<=68 chars); thumbnail caption delivers emotional shock/curiosity gap in 2-4 UPPERCASE words MAX and NEVER repeats title words.
+- visualConcept: 1 crisp sentence describing the exact focal subject, expression/action, contrast & background for an AI image generator.
+- Output ONLY valid JSON array of 3 objects (no markdown):
+[{"angle":"Shock / Stat","frameIndex":1,"suggestedTitle":"...","caption":"2-4 WORDS","badge":"1-2 WORDS","visualConcept":"...","hashtags":["#tag1","#tag2","#tag3"],"archetype":"shock","color":"yellow"}]`,
   ].join('\n');
 }
 
+function parseJsonBets(raw: string, fallbackFrameIndexes: number[], ctx: ThumbnailContextSummary): ThumbnailBet[] {
+  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
+  const arrStart = trimmed.indexOf('[');
+  const arrEnd = trimmed.lastIndexOf(']');
+  if (arrStart === -1 || arrEnd <= arrStart) return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed.slice(arrStart, arrEnd + 1));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+
+  const ids: Array<'A' | 'B' | 'C'> = ['A', 'B', 'C'];
+  const defaultAngles =
+    ctx.lang === 'en'
+      ? ['⚡ Shock / Contrast', '❓ Curiosity Gap', '🔥 Story / Emotion']
+      : ['⚡ Sốc / Tương phản', '❓ Gây Tò Mò', '🔥 Kịch tính / Câu chuyện'];
+
+  const out: ThumbnailBet[] = [];
+  for (let i = 0; i < parsed.length && out.length < 3; i++) {
+    const item = parsed[i] as Record<string, unknown>;
+    if (!item || typeof item !== 'object') continue;
+    const caption = String(item.caption || '').trim().slice(0, 48).toUpperCase();
+    if (!caption) continue;
+    const fNum = Number(item.frameIndex);
+    const frameIndex =
+      Number.isFinite(fNum) && fallbackFrameIndexes.includes(fNum)
+        ? fNum
+        : fallbackFrameIndexes[out.length % fallbackFrameIndexes.length] ?? 1;
+    const rawArch = String(item.archetype || '').toLowerCase().replace(/[^a-z_]/g, '') as ThumbnailArchetypeId;
+    const archetype: ThumbnailArchetypeId = VALID_ARCHETYPES.has(rawArch)
+      ? rawArch
+      : out.length === 0
+        ? 'shock'
+        : out.length === 1
+          ? 'depth'
+          : 'cinema';
+    const rawColor = String(item.color || '').toLowerCase().replace(/[^a-z]/g, '') as ThumbnailColorPresetId;
+    const color: ThumbnailColorPresetId = VALID_COLORS.has(rawColor)
+      ? rawColor
+      : out.length === 0
+        ? 'yellow'
+        : out.length === 1
+          ? 'cyan'
+          : 'red';
+    const id = ids[out.length];
+    const hashtags = Array.isArray(item.hashtags)
+      ? item.hashtags.map((h) => String(h).trim()).filter(Boolean).slice(0, 5)
+      : [];
+    out.push({
+      id,
+      angleLabel: String(item.angle || defaultAngles[out.length]).trim().slice(0, 40),
+      frameIndex,
+      caption,
+      badge: String(item.badge || '').trim().slice(0, 26).toUpperCase(),
+      archetype,
+      color,
+      suggestedTitle: String(item.suggestedTitle || '').trim().slice(0, 110) || undefined,
+      visualConcept: String(item.visualConcept || '').trim().slice(0, 260) || undefined,
+      hashtags,
+    });
+  }
+  return out;
+}
+
 function parsePipeBets(raw: string, fallbackFrameIndexes: number[], ctx: ThumbnailContextSummary): ThumbnailBet[] {
+  const jsonTry = parseJsonBets(raw, fallbackFrameIndexes, ctx);
+  if (jsonTry.length >= 2) return jsonTry;
+
   const lines = raw
     .replace(/```[a-z]*\n?/gi, '')
     .replace(/```/g, '')
@@ -231,21 +422,89 @@ export function buildOfflineHeuristicBets(ctx: ThumbnailContextSummary, topFrame
   const f1 = topFrames[0]?.index ?? 1;
   const f2 = topFrames[1]?.index ?? f1;
   const f3 = topFrames[2]?.index ?? f1;
-  const text = `${ctx.title} ${ctx.hookLine}`;
+  const text = `${ctx.title} ${ctx.contentSummary || ctx.hookLine}`;
   const numMatch = /(\d+[.,]?\d*\s?(?:%|tỷ|triệu|nghìn|năm|tháng|giờ|lần|x|k|m|b|\$))/i.exec(text);
-  const statHook = numMatch ? `${numMatch[1].toUpperCase()}?!` : ctx.lang === 'en' ? 'WAIT FOR IT?!' : 'SỰ THẬT GÂY SỐC!';
 
   if (ctx.lang === 'en') {
+    const statHook = numMatch ? `${numMatch[1].toUpperCase()}?!` : 'WAIT FOR IT?!';
     return [
-      { id: 'A', angleLabel: '⚡ Shock / Stat', frameIndex: f1, caption: statHook, badge: 'UNBELIEVABLE', archetype: 'shock', color: 'yellow' },
-      { id: 'B', angleLabel: '❓ Curiosity Gap', frameIndex: f2, caption: 'THE HIDDEN TRUTH?', badge: 'WATCH CLOSELY', archetype: 'depth', color: 'cyan' },
-      { id: 'C', angleLabel: '🔥 Drama / Story', frameIndex: f3, caption: 'NOBODY EXPECTED THIS', badge: 'FULL STORY', archetype: 'cinema', color: 'red' },
+      {
+        id: 'A',
+        angleLabel: '⚡ Shock / Stat',
+        frameIndex: f1,
+        caption: statHook,
+        badge: 'UNBELIEVABLE',
+        archetype: 'shock',
+        color: 'yellow',
+        suggestedTitle: `${ctx.title} — The Shocking Truth Nobody Talks About`,
+        visualConcept: `High-contrast close-up of the key subject from ${ctx.title} with dramatic rim lighting and bold focal emphasis.`,
+        hashtags: ['#viral', '#explained', '#truth'],
+      },
+      {
+        id: 'B',
+        angleLabel: '❓ Curiosity Gap',
+        frameIndex: f2,
+        caption: 'THE HIDDEN TRUTH?',
+        badge: 'WATCH CLOSELY',
+        archetype: 'depth',
+        color: 'cyan',
+        suggestedTitle: `Why Everyone Missed This Detail About ${ctx.title.slice(0, 40)}`,
+        visualConcept: `Cinematic split tension framing the main subject against a clean dark background with mystery spotlight.`,
+        hashtags: ['#mystery', '#deepdive', '#review'],
+      },
+      {
+        id: 'C',
+        angleLabel: '🔥 Drama / Story',
+        frameIndex: f3,
+        caption: 'NOBODY EXPECTED THIS',
+        badge: 'FULL STORY',
+        archetype: 'cinema',
+        color: 'red',
+        suggestedTitle: `${ctx.title} — What Actually Happened In The End`,
+        visualConcept: `Dramatic cinematic movie-poster angle highlighting peak emotion and stark warm-vs-cool contrast.`,
+        hashtags: ['#storytime', '#trending', '#shorts'],
+      },
     ];
   }
+
+  const statHook = numMatch ? `${numMatch[1].toUpperCase()}?!` : 'SỰ THẬT GÂY SỐC!';
   return [
-    { id: 'A', angleLabel: '⚡ Sốc / Tương phản', frameIndex: f1, caption: statHook, badge: 'KHÓ TIN', archetype: 'shock', color: 'yellow' },
-    { id: 'B', angleLabel: '❓ Gây Tò Mò', frameIndex: f2, caption: 'BÍ MẬT ĐẰNG SAU?', badge: 'SỰ THẬT', archetype: 'depth', color: 'cyan' },
-    { id: 'C', angleLabel: '🔥 Kịch tính / Câu chuyện', frameIndex: f3, caption: 'CÁI KẾT KHÔNG NGỜ', badge: 'XEM NGAY', archetype: 'cinema', color: 'red' },
+    {
+      id: 'A',
+      angleLabel: '⚡ Sốc / Tương phản',
+      frameIndex: f1,
+      caption: statHook,
+      badge: 'KHÓ TIN',
+      archetype: 'shock',
+      color: 'yellow',
+      suggestedTitle: `${ctx.title} — Sự thật gây sốc ít ai ngờ tới`,
+      visualConcept: `Cận cảnh chủ thể chính nổi bật với ánh sáng viền kịch tính, độ tương phản cực cao và nền tối sạch.`,
+      hashtags: ['#xuhuong', '#suthat', '#review'],
+    },
+    {
+      id: 'B',
+      angleLabel: '❓ Gây Tò Mò',
+      frameIndex: f2,
+      caption: 'BÍ MẬT ĐẰNG SAU?',
+      badge: 'SỰ THẬT',
+      archetype: 'depth',
+      color: 'cyan',
+      suggestedTitle: `Điều ít ai để ý đằng sau ${ctx.title.slice(0, 42)}`,
+      visualConcept: `Bố cục chiều sâu tách chủ thể sắc nét, ánh sáng tương phản xanh-cam tập trung vào chi tiết gây tò mò.`,
+      hashtags: ['#bimat', '#phantich', '#viral'],
+    },
+    {
+      id: 'C',
+      angleLabel: '🔥 Kịch tính / Câu chuyện',
+      frameIndex: f3,
+      caption: 'CÁI KẾT KHÔNG NGỜ',
+      badge: 'XEM NGAY',
+      archetype: 'cinema',
+      color: 'red',
+      suggestedTitle: `${ctx.title} — Cái kết khiến ai xem cũng bất ngờ`,
+      visualConcept: `Phong cách poster điện ảnh cao trào cảm xúc, màu teal-orange đậm nét và 1 điểm nhấn trung tâm rõ ràng.`,
+      hashtags: ['#tomtat', '#kichtinh', '#trending'],
+    },
   ];
 }
 
@@ -271,7 +530,7 @@ async function callGemini3TextApi(prompt: string): Promise<{ text: string; model
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.78,
-          maxOutputTokens: 160,
+          maxOutputTokens: 560,
         },
       }),
     });
@@ -287,7 +546,7 @@ async function callGemini3TextApi(prompt: string): Promise<{ text: string; model
     };
     const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('\n').trim() ?? '';
     if (text) {
-      return { text, model, tokensUsed: json.usageMetadata?.totalTokenCount ?? 200 };
+      return { text, model, tokensUsed: json.usageMetadata?.totalTokenCount ?? 320 };
     }
   }
   throw new Error(lastErr || 'Gemini 3.x API không trả về kết quả.');
@@ -300,16 +559,28 @@ export async function suggestThumbnailBets(params: {
   episodeId: string;
   candidates: FrameCandidate[];
   platformId: ThumbnailPlatformId;
+  targetLang?: ThumbnailLanguage;
+  videoTitleOverride?: string;
+  contentSummaryOverride?: string;
   provider?: 'auto' | 'gemini_api' | 'gemini_web' | 'offline';
   customHint?: string;
   forceRefresh?: boolean;
 }): Promise<ThumbnailSuggestResult> {
-  const ctx = extractCompactVideoContext({
+  const baseCtx = extractCompactVideoContext({
     episodeDir: params.episodeDir,
     dubDir: params.dubDir,
     recapDir: params.recapDir,
     fallbackId: params.episodeId,
+    targetLang: params.targetLang,
   });
+
+  const ctx: ThumbnailContextSummary = {
+    ...baseCtx,
+    title: params.videoTitleOverride?.trim() ? params.videoTitleOverride.trim().slice(0, 120) : baseCtx.title,
+    contentSummary: params.contentSummaryOverride?.trim()
+      ? params.contentSummaryOverride.trim().slice(0, 780)
+      : baseCtx.contentSummary,
+  };
 
   const topFrames = params.candidates.slice(0, 3);
   const frameIds = topFrames.length > 0 ? topFrames.map((f) => f.index) : [1];
@@ -325,7 +596,7 @@ export async function suggestThumbnailBets(params: {
   mkdirSync(cacheDir, { recursive: true });
   const cachePath = join(cacheDir, 'suggestions_cache.json');
   const cacheKey = createHash('sha256')
-    .update(`${ctx.title}|${ctx.hookLine}|${frameIds.join(',')}|${params.customHint?.trim() || ''}`)
+    .update(`${ctx.lang}|${ctx.title}|${ctx.contentSummary.slice(0, 200)}|${frameIds.join(',')}|${params.customHint?.trim() || ''}`)
     .digest('hex')
     .slice(0, 16);
 
@@ -345,7 +616,7 @@ export async function suggestThumbnailBets(params: {
   const mode = params.provider || 'auto';
   if (mode === 'offline') {
     const bets = buildOfflineHeuristicBets(ctx, topFrames);
-    return { ok: true, bets, provider: 'offline', model: 'local-heuristic', tokensUsed: 0, cached: false };
+    return { ok: true, bets, provider: 'offline', model: 'local-heuristic', tokensUsed: 0, cached: false, language: ctx.lang };
   }
 
   const settings = readTrendSettings();
@@ -361,7 +632,7 @@ export async function suggestThumbnailBets(params: {
     return res;
   };
 
-  // Option A: Gemini 3.x API Key (Free tier works for text! ~1.5s, ~190 tokens, $0)
+  // Option A: Gemini 3.x API Key
   if (mode === 'gemini_api' || (mode === 'auto' && hasApiKey)) {
     try {
       const apiRes = await callGemini3TextApi(prompt);
@@ -374,6 +645,7 @@ export async function suggestThumbnailBets(params: {
           model: apiRes.model,
           tokensUsed: apiRes.tokensUsed,
           cached: false,
+          language: ctx.lang,
         });
       }
     } catch (err) {
@@ -386,10 +658,10 @@ export async function suggestThumbnailBets(params: {
           model: 'local-heuristic',
           tokensUsed: 0,
           cached: false,
+          language: ctx.lang,
           warning: `Gemini API lỗi (${(err as Error).message}). Đã dùng bộ gợi ý nhanh 0-token cục bộ.`,
         };
       }
-      // In 'auto' mode, fall through to Gemini Web or offline
     }
   }
 
@@ -406,6 +678,7 @@ export async function suggestThumbnailBets(params: {
           model: 'gemini-web',
           tokensUsed: 0,
           cached: false,
+          language: ctx.lang,
         });
       }
     } catch (err) {
@@ -417,6 +690,7 @@ export async function suggestThumbnailBets(params: {
         model: 'local-heuristic',
         tokensUsed: 0,
         cached: false,
+        language: ctx.lang,
         warning: `Gemini Web chưa sẵn sàng (${(err as Error).message}). Đã sinh 3 gợi ý 0-token cục bộ.`,
       };
     }
@@ -430,5 +704,6 @@ export async function suggestThumbnailBets(params: {
     model: 'local-heuristic',
     tokensUsed: 0,
     cached: false,
+    language: ctx.lang,
   };
 }

@@ -139,25 +139,43 @@ import {
 import { searchLrcLib } from '../core/dub/lrclib.js';
 import { buildEnhancedAss } from '../core/subtitles/ass_generator.js';
 import { listSubtitleFonts, resolveFontFilePath } from '../core/subtitles/fonts.js';
-import { remasterThumbnailWithNanoBanana, type RemasterProvider, type RemasterStyleMode } from '../core/thumbnail/ai_image.js';
+import {
+  buildConversationalEditPrompt,
+  buildFullThumbnailPrompt,
+  executeThumbnailAiVersion,
+  remasterThumbnailWithNanoBanana,
+  type RemasterProvider,
+  type RemasterStyleMode,
+} from '../core/thumbnail/ai_image.js';
 import { lintThumbnailCtr } from '../core/thumbnail/ctr_linter.js';
 import { extractCompactVideoContext, suggestThumbnailBets } from '../core/thumbnail/director.js';
 import {
   deleteSavedThumbnail,
+  deleteThumbnailVersion,
   grabVideoFrameAt,
   listSavedThumbnails,
+  listThumbnailVersions,
   mineVideoCandidates,
   readSavedProjectState,
+  resolveOrBuildClipGrid,
   runLocalInpaint,
   runSubjectCutout,
   saveExportedThumbnail,
   saveUploadedFrame,
+  scanAntigravityDroppedVersions,
+  thumbnailsDirFor,
+  toggleStarThumbnailVersion,
 } from '../core/thumbnail/store.js';
 import {
   PLATFORM_PRESETS,
+  THUMBNAIL_LANGUAGES,
   type FrameCandidate,
+  type ThumbnailArchetypeId,
+  type ThumbnailColorPresetId,
+  type ThumbnailLanguage,
   type ThumbnailLayerState,
   type ThumbnailPlatformId,
+  type ThumbnailTextMode,
 } from '../core/thumbnail/types.js';
 import {
   DEFAULT_SONG_SUBTITLE_STYLE,
@@ -3952,22 +3970,31 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
     const dubDirCandidate = resolve(DUB_DIR, epId);
     const recapMetaFile = resolve(epDir, 'recap_meta.json');
-    const recapMetaParsed = readJson<{ itemId?: string }>(recapMetaFile);
-    const recapDirCandidate = resolve(RECAP_DIR, recapMetaParsed?.itemId ? recapIdFor(recapMetaParsed.itemId) : epId);
+    const recapMetaParsed = readJson<{ itemId?: string; recapId?: string }>(recapMetaFile);
+    const recapCandidates = [
+      recapMetaParsed?.recapId ? resolve(RECAP_DIR, recapMetaParsed.recapId) : null,
+      recapMetaParsed?.itemId ? resolve(RECAP_DIR, recapIdFor(recapMetaParsed.itemId)) : null,
+      resolve(RECAP_DIR, epId),
+    ].filter((p): p is string => Boolean(p));
     const dubDir = existsSync(dubDirCandidate) ? dubDirCandidate : null;
-    const recapDir = existsSync(recapDirCandidate) ? recapDirCandidate : null;
+    const recapDir = recapCandidates.find((p) => existsSync(p)) ?? null;
 
     if (method === 'GET' && action === 'init') {
       const settings = readTrendSettings();
       const ctx = extractCompactVideoContext({ episodeDir: epDir, dubDir, recapDir, fallbackId: epId });
       const versions = listVideoVersions(epDir);
       const videoFile = url.searchParams.get('video') || versions[0]?.filename || 'final.mp4';
+      const clipGrid = resolveOrBuildClipGrid({ episodeId: epId, episodeDir: epDir, dubDir, recapDir, videoFile });
+      const thumbVersions = listThumbnailVersions(epId, epDir);
       return sendJson(res, 200, {
         ok: true,
         episodeId: epId,
         videoFile,
         versions,
         context: ctx,
+        clipGrid,
+        thumbVersions,
+        languages: THUMBNAIL_LANGUAGES,
         platforms: PLATFORM_PRESETS,
         fonts: listSubtitleFonts(),
         savedThumbnails: listSavedThumbnails(epId, epDir),
@@ -3975,6 +4002,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         hasGeminiApiKey: Boolean((settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim()),
         geminiModel: (settings.geminiVisionModel || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite',
         geminiWebConnected: Boolean(getGeminiWebStatus().loggedIn),
+        antigravityBridgeAvailable: getAntigravityBridgeStatus().connected,
       });
     }
 
@@ -4031,6 +4059,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       const candidates = (Array.isArray(body.candidates) ? body.candidates : []) as FrameCandidate[];
       const platformId = (String(body.platformId || 'youtube_16x9') as ThumbnailPlatformId);
       const provider = (String(body.provider || 'auto') as 'auto' | 'gemini_api' | 'gemini_web' | 'offline');
+      const targetLang = typeof body.targetLang === 'string' ? (body.targetLang as ThumbnailLanguage) : undefined;
+      const videoTitleOverride = typeof body.videoTitle === 'string' ? body.videoTitle : undefined;
+      const contentSummaryOverride = typeof body.contentSummary === 'string' ? body.contentSummary : undefined;
       const customHint = typeof body.customHint === 'string' ? body.customHint : undefined;
       const forceRefresh = Boolean(body.forceRefresh);
       const result = await suggestThumbnailBets({
@@ -4040,11 +4071,239 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         episodeId: epId,
         candidates,
         platformId,
+        targetLang,
+        videoTitleOverride,
+        contentSummaryOverride,
         provider,
         customHint,
         forceRefresh,
       });
       return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && action === 'build-prompt') {
+      const body = await readBody(req);
+      const prompt = buildFullThumbnailPrompt({
+        platformId: String(body.platformId || 'youtube_16x9') as ThumbnailPlatformId,
+        customWidth: Number(body.customWidth) || undefined,
+        customHeight: Number(body.customHeight) || undefined,
+        language: String(body.language || 'vi') as ThumbnailLanguage,
+        videoTitle: String(body.videoTitle || ''),
+        contentSummary: String(body.contentSummary || ''),
+        visualConcept: typeof body.visualConcept === 'string' ? body.visualConcept : undefined,
+        caption: typeof body.caption === 'string' ? body.caption : undefined,
+        badge: typeof body.badge === 'string' ? body.badge : undefined,
+        textMode: String(body.textMode || 'ai_text') as ThumbnailTextMode,
+        archetype: String(body.archetype || 'shock') as ThumbnailArchetypeId,
+        colorPreset: String(body.colorPreset || 'yellow') as ThumbnailColorPresetId,
+        customNotes: typeof body.customNotes === 'string' ? body.customNotes : undefined,
+        hasClipGrid: Boolean(body.hasClipGrid),
+        hasHeroFrame: Boolean(body.hasHeroFrame),
+        hasExtraRef: Boolean(body.hasExtraRef),
+      });
+      return sendJson(res, 200, { ok: true, prompt });
+    }
+
+    if (method === 'POST' && action === 'generate') {
+      const body = await readBody(req);
+      const platformId = String(body.platformId || 'youtube_16x9') as ThumbnailPlatformId;
+      const customWidth = Number(body.customWidth) || undefined;
+      const customHeight = Number(body.customHeight) || undefined;
+      const language = String(body.language || 'vi') as ThumbnailLanguage;
+      const textMode = String(body.textMode || 'ai_text') as ThumbnailTextMode;
+      const archetype = String(body.archetype || 'shock') as ThumbnailArchetypeId;
+      const colorPreset = String(body.colorPreset || 'yellow') as ThumbnailColorPresetId;
+      const provider = String(body.provider || 'gemini_web') as RemasterProvider;
+      const videoTitle = String(body.videoTitle || '');
+      const contentSummary = String(body.contentSummary || '');
+      const caption = String(body.caption || '');
+      const badge = String(body.badge || '');
+
+      const tRoot = thumbnailsDirFor(epDir);
+      const referencePaths: string[] = [];
+      let hasClipGrid = false;
+      let hasHeroFrame = false;
+      let hasExtraRef = false;
+
+      if (body.includeClipGrid !== false) {
+        const gridInfo = resolveOrBuildClipGrid({
+          episodeId: epId,
+          episodeDir: epDir,
+          dubDir,
+          recapDir,
+          videoFile: typeof body.videoFile === 'string' ? body.videoFile : undefined,
+        });
+        if (gridInfo && existsSync(gridInfo.absPath)) {
+          referencePaths.push(gridInfo.absPath);
+          hasClipGrid = true;
+        }
+      }
+      if (body.includeHeroFrame && typeof body.heroRelFile === 'string' && body.heroRelFile.trim()) {
+        const absHero = resolve(tRoot, body.heroRelFile.trim());
+        if (absHero.startsWith(tRoot) && existsSync(absHero)) {
+          referencePaths.push(absHero);
+          hasHeroFrame = true;
+        }
+      }
+      if (typeof body.extraRefRelFile === 'string' && body.extraRefRelFile.trim()) {
+        const absExtra = resolve(tRoot, body.extraRefRelFile.trim());
+        if (absExtra.startsWith(tRoot) && existsSync(absExtra)) {
+          referencePaths.push(absExtra);
+          hasExtraRef = true;
+        }
+      }
+
+      const customPromptText = typeof body.promptOverride === 'string' && body.promptOverride.trim() ? body.promptOverride.trim() : '';
+      const prompt =
+        customPromptText ||
+        buildFullThumbnailPrompt({
+          platformId,
+          customWidth,
+          customHeight,
+          language,
+          videoTitle,
+          contentSummary,
+          visualConcept: typeof body.visualConcept === 'string' ? body.visualConcept : undefined,
+          caption,
+          badge,
+          textMode,
+          archetype,
+          colorPreset,
+          customNotes: typeof body.customNotes === 'string' ? body.customNotes : undefined,
+          hasClipGrid,
+          hasHeroFrame,
+          hasExtraRef,
+        });
+
+      const opId = typeof body.opId === 'string' ? body.opId : '';
+      const out = await executeThumbnailAiVersion({
+        episodeId: epId,
+        episodeDir: epDir,
+        provider,
+        prompt,
+        referencePaths,
+        platformId,
+        customWidth,
+        customHeight,
+        language,
+        textMode,
+        caption,
+        title: videoTitle || epId,
+        archetype,
+        onProgress: opId ? (pct, msg) => setProgress(opId, 'thumb-generate', pct, msg, pct >= 100 ? 'done' : 'running') : undefined,
+      });
+      return sendJson(res, 200, out);
+    }
+
+    if (method === 'POST' && action === 'edit') {
+      const body = await readBody(req);
+      const baseVersionId = String(body.baseVersionId || '');
+      const editInstruction = String(body.editInstruction || '').trim();
+      if (!editInstruction) {
+        return sendJson(res, 400, { ok: false, error: 'Hãy nhập nội dung cần AI chỉnh sửa.' });
+      }
+      const versionsList = listThumbnailVersions(epId, epDir);
+      const baseVer = versionsList.find((v) => v.id === baseVersionId);
+      const tRoot = thumbnailsDirFor(epDir);
+      const fallbackRel = typeof body.fallbackRelFile === 'string' ? body.fallbackRelFile : '';
+      const baseAbs = baseVer ? resolve(tRoot, baseVer.file) : fallbackRel ? resolve(tRoot, fallbackRel) : '';
+      if (!baseAbs || !baseAbs.startsWith(tRoot) || !existsSync(baseAbs)) {
+        return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ảnh version gốc để chỉnh sửa.' });
+      }
+
+      const platformId = (String(body.platformId || baseVer?.platformId || 'youtube_16x9') as ThumbnailPlatformId);
+      const customWidth = Number(body.customWidth) || baseVer?.width;
+      const customHeight = Number(body.customHeight) || baseVer?.height;
+      const language = (String(body.language || baseVer?.language || 'vi') as ThumbnailLanguage);
+      const provider = String(body.provider || 'gemini_web') as RemasterProvider;
+      const videoTitle = String(body.videoTitle || baseVer?.title || '');
+      const contentSummary = typeof body.contentSummary === 'string' ? body.contentSummary : '';
+      const caption = typeof body.caption === 'string' ? body.caption : baseVer?.caption || '';
+
+      const editRefs: string[] = [baseAbs];
+      let hasClipGrid = false;
+      let hasHeroFrame = false;
+      if (body.includeClipRefs !== false) {
+        if (body.includeClipGrid !== false) {
+          const gridInfo = resolveOrBuildClipGrid({ episodeId: epId, episodeDir: epDir, dubDir, recapDir });
+          if (gridInfo && existsSync(gridInfo.absPath) && gridInfo.absPath !== baseAbs) {
+            editRefs.push(gridInfo.absPath);
+            hasClipGrid = true;
+          }
+        }
+        if (body.includeHeroFrame && typeof body.heroRelFile === 'string' && body.heroRelFile.trim()) {
+          const absHero = resolve(tRoot, body.heroRelFile.trim());
+          if (absHero.startsWith(tRoot) && existsSync(absHero) && absHero !== baseAbs) {
+            editRefs.push(absHero);
+            hasHeroFrame = true;
+          }
+        }
+      }
+
+      const prompt = buildConversationalEditPrompt({
+        editInstruction,
+        platformId,
+        customWidth,
+        customHeight,
+        language,
+        videoTitle,
+        contentSummary,
+        caption,
+        hasClipGrid,
+        hasHeroFrame,
+      });
+
+      const out = await executeThumbnailAiVersion({
+        episodeId: epId,
+        episodeDir: epDir,
+        provider,
+        prompt,
+        referencePaths: editRefs,
+        platformId,
+        customWidth,
+        customHeight,
+        language,
+        textMode: baseVer?.textMode || 'ai_text',
+        caption,
+        title: videoTitle || epId,
+        archetype: baseVer?.archetype || 'cinema',
+        parentId: baseVer?.id || null,
+        editInstruction,
+      });
+      return sendJson(res, 200, out);
+    }
+
+    if (method === 'POST' && action === 'version-star') {
+      const body = await readBody(req);
+      const versionId = String(body.versionId || '');
+      const versions = toggleStarThumbnailVersion(epId, epDir, versionId);
+      return sendJson(res, 200, { ok: true, versions });
+    }
+
+    if (method === 'POST' && action === 'version-delete') {
+      const body = await readBody(req);
+      const versionId = String(body.versionId || '');
+      const versions = deleteThumbnailVersion(epId, epDir, versionId);
+      return sendJson(res, 200, { ok: true, versions });
+    }
+
+    if (method === 'POST' && action === 'scan-antigravity') {
+      const body = await readBody(req);
+      const scanned = scanAntigravityDroppedVersions(epId, epDir, {
+        platformId: typeof body.platformId === 'string' ? (body.platformId as ThumbnailPlatformId) : undefined,
+        language: typeof body.language === 'string' ? (body.language as ThumbnailLanguage) : undefined,
+        title: typeof body.videoTitle === 'string' ? body.videoTitle : undefined,
+        caption: typeof body.caption === 'string' ? body.caption : undefined,
+        promptUsed: typeof body.promptUsed === 'string' ? body.promptUsed : undefined,
+      });
+      return sendJson(res, 200, { ok: true, ...scanned });
+    }
+
+    if (method === 'POST' && action === 'open-folder') {
+      const tDir = thumbnailsDirFor(epDir);
+      const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
+      spawn(cmd, [tDir], { detached: true, stdio: 'ignore' }).unref();
+      return sendJson(res, 200, { ok: true, path: tDir });
     }
 
     if (method === 'POST' && action === 'remaster') {

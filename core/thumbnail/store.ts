@@ -1,15 +1,17 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import ffmpegPath from 'ffmpeg-static';
 import type {
+  ClipStoryGridInfo,
   FrameCandidate,
   FrameMineResult,
   SavedThumbnailItem,
   ThumbnailLayerState,
   ThumbnailPlatformId,
+  ThumbnailVersionItem,
 } from './types.js';
 
 const require = createRequire(import.meta.url);
@@ -423,4 +425,266 @@ export function deleteSavedThumbnail(episodeId: string, episodeDir: string, file
   const next = listSavedThumbnails(episodeId, episodeDir).filter((x) => x.filename !== safeName);
   writeFileSync(manifestPath(episodeDir), JSON.stringify(next, null, 2));
   return next;
+}
+
+// ---------------------------------------------------------------------------
+// Clip Story Grid (1 merged 4x4 image representing the full video at 0 tokens)
+// ---------------------------------------------------------------------------
+
+function sanitizeIdForInspect(s: string): string {
+  return String(s || '').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+export function resolveOrBuildClipGrid(params: {
+  episodeId: string;
+  episodeDir: string;
+  dubDir?: string | null;
+  recapDir?: string | null;
+  videoFile?: string;
+}): ClipStoryGridInfo | null {
+  const tDir = thumbnailsDirFor(params.episodeDir);
+  const gridRel = 'clip_story_grid.jpg';
+  const gridAbs = join(tDir, gridRel);
+  const toInfo = (sourceKind: ClipStoryGridInfo['sourceKind'], label: string): ClipStoryGridInfo => {
+    const mtime = existsSync(gridAbs) ? Math.floor(statSync(gridAbs).mtimeMs) : Date.now();
+    return {
+      exists: true,
+      file: gridRel,
+      absPath: gridAbs,
+      url: `/media/output/${encodeURIComponent(params.episodeId)}/thumbnails/${gridRel}?t=${mtime}`,
+      sourceKind,
+      label,
+    };
+  };
+
+  if (existsSync(gridAbs) && statSync(gridAbs).size > 2000) {
+    return toInfo('generated_grid', 'Lưới toàn cảnh video (4×4)');
+  }
+
+  // 1. Check existing Recap contact_01.jpg
+  if (params.recapDir) {
+    const recapContact = join(params.recapDir, 'contact_01.jpg');
+    if (existsSync(recapContact) && statSync(recapContact).size > 2000) {
+      copyFileSync(recapContact, gridAbs);
+      return toInfo('recap_contact', 'Lưới toàn phim Recap (contact_01.jpg)');
+    }
+  }
+
+  // 2. Check existing Inspected Trend frames_4x4.jpg (used by Dub & Trend Cloner)
+  const inspectedRoots: string[] = [];
+  if (params.dubDir) {
+    const dubProjPath = join(params.dubDir, 'dub_project.json');
+    if (existsSync(dubProjPath)) {
+      try {
+        const dp = JSON.parse(readFileSync(dubProjPath, 'utf8')) as { sourceItemId?: string; video?: string };
+        if (dp.sourceItemId) {
+          inspectedRoots.push(resolve(ROOT, 'workspace/trends/inspected', sanitizeIdForInspect(dp.sourceItemId), 'frames_4x4.jpg'));
+        }
+        if (dp.video) {
+          inspectedRoots.push(resolve(ROOT, dp.video, '..', 'frames_4x4.jpg'));
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const dubMetaPath = join(params.episodeDir, 'dub_meta.json');
+  if (existsSync(dubMetaPath)) {
+    try {
+      const dm = JSON.parse(readFileSync(dubMetaPath, 'utf8')) as { sourceItemId?: string; itemId?: string };
+      if (dm.sourceItemId) inspectedRoots.push(resolve(ROOT, 'workspace/trends/inspected', sanitizeIdForInspect(dm.sourceItemId), 'frames_4x4.jpg'));
+      if (dm.itemId) inspectedRoots.push(resolve(ROOT, 'workspace/trends/inspected', sanitizeIdForInspect(dm.itemId), 'frames_4x4.jpg'));
+    } catch {
+      // ignore
+    }
+  }
+  inspectedRoots.push(resolve(ROOT, 'workspace/trends/inspected', sanitizeIdForInspect(params.episodeId), 'frames_4x4.jpg'));
+  for (const cand of inspectedRoots) {
+    if (existsSync(cand) && statSync(cand).size > 2000) {
+      copyFileSync(cand, gridAbs);
+      return toInfo('inspected_4x4', 'Lưới nội dung gốc 4×4 (frames_4x4.jpg)');
+    }
+  }
+
+  // 3. Check 3D / Motion / AI Cinema stills_qa.jpg
+  const stillsQa = join(params.episodeDir, 'stills_qa.jpg');
+  if (existsSync(stillsQa) && statSync(stillsQa).size > 2000) {
+    copyFileSync(stillsQa, gridAbs);
+    return toInfo('stills_qa', 'Lưới cảnh phim (stills_qa.jpg)');
+  }
+
+  // 4. Build 4x4 grid directly from the rendered MP4 at 0 tokens
+  const videoName = params.videoFile || 'final.mp4';
+  const videoPath = resolve(params.episodeDir, videoName);
+  if (existsSync(videoPath)) {
+    try {
+      runMiner(
+        [
+          'grid',
+          '--video',
+          videoPath,
+          '--out',
+          gridAbs,
+          '--ffmpeg',
+          resolveFfmpegBin(),
+          '--ffprobe',
+          resolveFfprobeBin(),
+        ],
+        45_000,
+      );
+      if (existsSync(gridAbs)) {
+        return toInfo('generated_grid', 'Lưới toàn cảnh video (tạo tự động 0 tok)');
+      }
+    } catch {
+      // ignore grid failure gracefully
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Non-Destructive Thumbnail AI Version History (v1, v2, v3...)
+// ---------------------------------------------------------------------------
+
+function versionsJsonPath(episodeDir: string): string {
+  return join(thumbnailsDirFor(episodeDir), 'versions.json');
+}
+
+export function versionsDirFor(episodeDir: string): string {
+  const dir = join(thumbnailsDirFor(episodeDir), 'versions');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function writeVersionsList(episodeDir: string, list: ThumbnailVersionItem[]): void {
+  writeFileSync(versionsJsonPath(episodeDir), JSON.stringify(list, null, 2));
+}
+
+export function listThumbnailVersions(episodeId: string, episodeDir: string): ThumbnailVersionItem[] {
+  const p = join(episodeDir, 'thumbnails', 'versions.json');
+  if (!existsSync(p)) return [];
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf8')) as ThumbnailVersionItem[];
+    if (!Array.isArray(raw)) return [];
+    const tDir = join(episodeDir, 'thumbnails');
+    return raw
+      .filter((v) => v?.file && existsSync(join(tDir, v.file)))
+      .map((v) => {
+        const st = statSync(join(tDir, v.file));
+        return {
+          ...v,
+          url: `/media/output/${encodeURIComponent(episodeId)}/thumbnails/${v.file}?t=${Math.floor(st.mtimeMs)}`,
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+export function addThumbnailVersion(
+  episodeId: string,
+  episodeDir: string,
+  input: Omit<ThumbnailVersionItem, 'id' | 'versionNum' | 'label' | 'url' | 'createdAt'> & { label?: string },
+): ThumbnailVersionItem {
+  const existing = listThumbnailVersions(episodeId, episodeDir);
+  const nextNum = existing.reduce((mx, v) => Math.max(mx, v.versionNum || 0), 0) + 1;
+  const id = `v${nextNum}`;
+  const item: ThumbnailVersionItem = {
+    ...input,
+    id,
+    versionNum: nextNum,
+    label: input.label || (input.parentId ? `${id} · Sửa từ ${input.parentId}` : `${id} · Tạo mới`),
+    url: `/media/output/${encodeURIComponent(episodeId)}/thumbnails/${input.file}?t=${Date.now()}`,
+    createdAt: new Date().toISOString(),
+  };
+  writeVersionsList(episodeDir, [item, ...existing]);
+  return item;
+}
+
+export function toggleStarThumbnailVersion(
+  episodeId: string,
+  episodeDir: string,
+  versionId: string,
+): ThumbnailVersionItem[] {
+  const list = listThumbnailVersions(episodeId, episodeDir).map((v) =>
+    v.id === versionId ? { ...v, isStarred: !v.isStarred } : v,
+  );
+  writeVersionsList(episodeDir, list);
+  return list;
+}
+
+export function deleteThumbnailVersion(
+  episodeId: string,
+  episodeDir: string,
+  versionId: string,
+): ThumbnailVersionItem[] {
+  const tDir = thumbnailsDirFor(episodeDir);
+  const list = listThumbnailVersions(episodeId, episodeDir);
+  const target = list.find((v) => v.id === versionId);
+  if (target) {
+    const abs = resolve(tDir, target.file);
+    if (abs.startsWith(tDir) && existsSync(abs)) {
+      try {
+        unlinkSync(abs);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const remaining = list.filter((v) => v.id !== versionId);
+  writeVersionsList(episodeDir, remaining);
+  return remaining;
+}
+
+/**
+ * Picks up any image newly dropped into thumbnails/versions/ by external agents (e.g. Antigravity image-generator)
+ * and registers it in versions.json automatically without overwriting prior versions.
+ */
+export function scanAntigravityDroppedVersions(
+  episodeId: string,
+  episodeDir: string,
+  fallbackMeta?: {
+    platformId?: ThumbnailPlatformId;
+    width?: number;
+    height?: number;
+    language?: ThumbnailVersionItem['language'];
+    textMode?: ThumbnailVersionItem['textMode'];
+    title?: string;
+    caption?: string;
+    promptUsed?: string;
+  },
+): { added: number; versions: ThumbnailVersionItem[] } {
+  const vDir = versionsDirFor(episodeDir);
+  const current = listThumbnailVersions(episodeId, episodeDir);
+  const knownFiles = new Set(current.map((v) => v.file));
+  let added = 0;
+
+  const files = readdirSync(vDir)
+    .filter((f) => /\.(png|jpe?g|webp)$/i.test(f))
+    .sort();
+  for (const fname of files) {
+    const rel = `versions/${fname}`;
+    if (knownFiles.has(rel)) continue;
+    addThumbnailVersion(episodeId, episodeDir, {
+      parentId: null,
+      kind: 'antigravity',
+      file: rel,
+      promptUsed: fallbackMeta?.promptUsed || 'Tạo bởi Antigravity Agent',
+      provider: 'antigravity',
+      model: 'antigravity-image-generator',
+      platformId: fallbackMeta?.platformId || 'youtube_16x9',
+      width: fallbackMeta?.width || 1280,
+      height: fallbackMeta?.height || 720,
+      language: fallbackMeta?.language || 'vi',
+      textMode: fallbackMeta?.textMode || 'ai_text',
+      caption: fallbackMeta?.caption || '',
+      title: fallbackMeta?.title || episodeId,
+      archetype: 'cinema',
+      isStarred: false,
+      label: undefined,
+    });
+    knownFiles.add(rel);
+    added++;
+  }
+  return { added, versions: listThumbnailVersions(episodeId, episodeDir) };
 }

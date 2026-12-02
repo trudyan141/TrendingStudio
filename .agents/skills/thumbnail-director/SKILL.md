@@ -33,9 +33,10 @@ description: Viral multi-platform Thumbnail Strategist & High-CTR Packaging Skil
 - **Facebook Reels (`facebook_9x16`):** `1080×1920` (`9:16`). Keep critical content inside central `1080×1350px` (avoid bottom `300px`, right `140px`).
 - **Bilibili Cover (`bilibili_16x10` / `bilibili_4x3`):** `1146×717` (`16:10`) or `1200×900` (`4:3`). Keep core face & text inside centered `16:9` inner frame + `5%` edge margin + avoid bottom-right duration pill.
 
-## 4. Vietnamese Typography & Ultra-Low-Token Protocol
-- Always leave generous `line-height` (`1.12–1.18`) and top padding so stacked Vietnamese diacritics (`Ấ, Ề, Ố, Ứ, Ặ`) never clip.
-- Maintain `>= 7:1` WCAG luminance contrast using dark gradient scrims + thick stroke + soft drop shadow.
-- **Ultra-Low-Token Wire Format (`~175–225 tokens` total):** Never send full transcripts or multi-image sheets when local CV already ranked candidate frames. Send 1 terse prompt (`title + 1-line hook + 3 short frame tags`) and parse 3 pipe-delimited lines:
-  `frameIdx|CAPTION|BADGE|archetype|color`
-- **Active Gemini 3.x Model Stack:** Read model dynamically from `readTrendSettings().geminiVisionModel` (default `gemini-3.5-flash-lite`; image remaster `gemini-3.1-flash-image` or free `Gemini Web` / `Google Flow`). Never default to obsolete `gemini-2.5-*`.
+## 4. Vietnamese Typography, Multi-Language & Prompt-First AI Rules
+- **Multi-Language Support (`vi | en | zh | ja | ko | es`):** Output all titles, hooks, captions, and image prompts in the user's selected target language independently of the source clip's audio language.
+- **Clip Story Grid (`clip_story_grid.jpg` / `contact_01.jpg` / `frames_4x4.jpg`):** When generating an AI thumbnail, pass the full-video merged contact sheet as Image 1 so the model sees the real subjects, settings, and narrative arc, and instruct it to compose ONE fresh, subtitle-free high-CTR thumbnail scene.
+- **2 Text Modes (`ai_text` vs `leave_space`):** Support both AI-rendered bold text (short 2–4 word quoted hook with high contrast) AND clean negative space (~35% left/upper third) for 100% accurate Local Canvas Vietnamese typography (`Anton`, `Oswald`, `Barlow Condensed ExtraBold`).
+- **Non-Destructive Versioning (`versions/v1..vN`):** Never overwrite an existing AI thumbnail when iterating; conversational edits always branch from the active version (`parentId`) into a new version file (`versions.json`).
+- **Typography Safety:** Always leave generous `line-height` (`1.12–1.18`) and top padding so stacked Vietnamese diacritics (`Ấ, Ề, Ố, Ứ, Ặ`) never clip, with `>= 7:1` WCAG contrast.
+- **Active Gemini 3.x Model Stack:** Read model dynamically from `readTrendSettings().geminiVisionModel` (default `gemini-3.5-flash-lite`; image generation/edit `gemini-3.1-flash-image`, free `Gemini Web` full-size, or `Antigravity` `image-generator`). Never default to obsolete `gemini-2.5-*`.

@@ -74,3 +74,17 @@ export const LOGIN_REQUIRED_INDICATORS = [
   'button:has-text("Sign in")',
   'button:has-text("Đăng nhập")',
 ];
+
+export const DOWNLOAD_IMAGE_BUTTON_SELECTORS = [
+  'model-response button[aria-label*="Download full size" i]',
+  'model-response button[aria-label*="Tải xuống kích thước đầy đủ" i]',
+  'model-response button[aria-label*="Download image" i]',
+  'model-response button[aria-label*="Tải ảnh" i]',
+  'model-response button[data-test-id*="download" i]',
+];
+
+export const ATTACHMENT_LOADING_SELECTORS = [
+  '.attachment-preview-wrapper mat-progress-spinner',
+  '.uploader-file-preview-container mat-progress-spinner',
+  '[data-test-id="uploading-spinner"]',
+];

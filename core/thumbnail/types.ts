@@ -23,6 +23,58 @@ export type ThumbnailColorPresetId = 'yellow' | 'red' | 'cyan' | 'white' | 'lime
 
 export type ThumbnailGradeId = 'none' | 'viral_pop' | 'teal_orange' | 'drama_dark' | 'clean_tech' | 'warm_cinema';
 
+export type ThumbnailLanguage = 'vi' | 'en' | 'zh' | 'ja' | 'ko' | 'es';
+
+export type ThumbnailTextMode = 'ai_text' | 'leave_space' | 'no_text';
+
+export interface ThumbnailLanguageOption {
+  id: ThumbnailLanguage;
+  label: string;
+  englishName: string;
+}
+
+export const THUMBNAIL_LANGUAGES: ThumbnailLanguageOption[] = [
+  { id: 'vi', label: '🇻🇳 Tiếng Việt', englishName: 'Vietnamese' },
+  { id: 'en', label: '🇺🇸 English', englishName: 'English' },
+  { id: 'zh', label: '🇨🇳 中文 (Tiếng Trung)', englishName: 'Simplified Chinese' },
+  { id: 'ja', label: '🇯🇵 日本語 (Tiếng Nhật)', englishName: 'Japanese' },
+  { id: 'ko', label: '🇰🇷 한국어 (Tiếng Hàn)', englishName: 'Korean' },
+  { id: 'es', label: '🇪🇸 Español', englishName: 'Spanish' },
+];
+
+export interface ClipStoryGridInfo {
+  exists: boolean;
+  file: string;
+  absPath: string;
+  url: string;
+  sourceKind: 'recap_contact' | 'inspected_4x4' | 'stills_qa' | 'generated_grid';
+  label: string;
+}
+
+export interface ThumbnailVersionItem {
+  id: string;
+  versionNum: number;
+  label: string;
+  parentId?: string | null;
+  kind: 'generate' | 'ai_edit' | 'antigravity' | 'manual_export';
+  file: string;
+  url: string;
+  promptUsed: string;
+  editInstruction?: string;
+  provider: string;
+  model: string;
+  platformId: ThumbnailPlatformId;
+  width: number;
+  height: number;
+  language: ThumbnailLanguage;
+  textMode: ThumbnailTextMode;
+  caption: string;
+  title: string;
+  archetype: ThumbnailArchetypeId;
+  isStarred: boolean;
+  createdAt: string;
+}
+
 export interface SafeZoneRect {
   /** Normalized 0..1 coordinates relative to canvas W/H */
   x: number;
@@ -262,6 +314,9 @@ export interface ThumbnailBet {
   archetype: ThumbnailArchetypeId;
   color: ThumbnailColorPresetId;
   suggestedTitle?: string;
+  suggestedDescription?: string;
+  hashtags?: string[];
+  visualConcept?: string;
 }
 
 export interface ThumbnailSuggestResult {
@@ -271,6 +326,7 @@ export interface ThumbnailSuggestResult {
   model: string;
   tokensUsed: number;
   cached: boolean;
+  language?: ThumbnailLanguage;
   warning?: string;
 }
 
