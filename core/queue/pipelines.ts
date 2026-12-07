@@ -1,7 +1,32 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { getEngineContract } from '../llm/engine_contracts.js';
-import type { EnqueueRequest, QueueJob, QueueStep, ResourceLane } from './types.js';
+import type { AutoMilestonesConfig, EnqueueRequest, QueueJob, QueueStep, ResourceLane } from './types.js';
+
+export const DEFAULT_AUTO_MILESTONES: AutoMilestonesConfig = {
+  story: false,
+  audio: false,
+  assets: false,
+  stills: false,
+};
+
+export function resolveAutoMilestones(req: EnqueueRequest): AutoMilestonesConfig {
+  const payload = req.payload ?? {};
+  const guidedSteps = payload.guidedSteps !== false && req.guidedSteps !== false;
+  if (!guidedSteps) {
+    return { story: true, audio: true, assets: true, stills: true };
+  }
+  const pAuto = (payload.autoMilestones && typeof payload.autoMilestones === 'object'
+    ? payload.autoMilestones
+    : {}) as Partial<AutoMilestonesConfig>;
+  const rAuto = req.autoMilestones ?? {};
+  return {
+    story: Boolean(rAuto.story ?? pAuto.story ?? false),
+    audio: Boolean(rAuto.audio ?? pAuto.audio ?? false),
+    assets: Boolean(rAuto.assets ?? pAuto.assets ?? false),
+    stills: Boolean(rAuto.stills ?? pAuto.stills ?? false),
+  };
+}
 
 const ROOT = resolve('.');
 
@@ -72,7 +97,7 @@ export function buildSingleActionStep(
         lane: 'heavy_ml',
         executor: 'cli',
         npmArgs: ['run', 'audio:preview', '--', '--script', script],
-        artifactChecks: [`${rel}/timeline.json`, `${rel}/audio.mp3`],
+        artifactChecks: [`${rel}/timeline.json`, `${rel}/audio_mastered.mp3`],
         retryable: true,
       });
     case 'sheet':
@@ -227,51 +252,159 @@ export function buildPipelineSteps(req: EnqueueRequest): QueueStep[] {
 
     case 'create_gemini_web': {
       const autoRender = payload.autoRender !== false;
-      const guidedSteps = payload.guidedSteps !== false && req.guidedSteps !== false;
-      if (engine === 'shadiao-bear' && guidedSteps) {
-        const contentStep = makeStep({
+      const auto = resolveAutoMilestones(req);
+      const rel = `workspace/output/${req.episodeId}`;
+      if (engine === 'shadiao-bear') {
+        const storyStep = makeStep({
           id: 'gemini_web_author',
-          label: 'Bước 1/3: Tạo Nội Dung & Giọng đọc (Gemini Web)',
+          label: '1. Kịch bản & Story Bible (Gemini Web)',
           lane: 'browser_ai',
           executor: 'callback',
           callbackName: 'create_gemini_web_author',
-          artifactChecks: [`workspace/output/${req.episodeId}/script.json`],
-          pauseAfter: true,
-          reviewKind: 'content',
+          artifactChecks: [`${rel}/script.json`],
+          milestoneKey: 'story',
+          pauseAfter: !auto.story,
+          reviewKind: 'story',
           pauseHint:
-            '📝 Bước 1 xong: Đã tạo xong Nội dung, Giọng đọc & Phân vai AI! Kiểm tra kịch bản rồi bấm "▶ Tạo Nhân vật & Bối cảnh (Bước 2)".',
+            '📝 Mốc 1 xong: Đã viết Kịch bản & Story Bible! Bấm vào bước này để đọc/chỉnh truyện rồi bấm "✅ Duyệt & Tạo Audio".',
+          retryable: true,
+        });
+        const audioStep = makeStep({
+          id: 'shadiao_audio',
+          label: '2. Giọng đọc & Audio Gate (-14 LUFS)',
+          lane: 'heavy_ml',
+          executor: 'cli',
+          npmArgs: ['run', 'audio:preview', '--', '--script', `${rel}/script.json`],
+          artifactChecks: [`${rel}/timeline.json`, `${rel}/audio_mastered.mp3`],
+          milestoneKey: 'audio',
+          pauseAfter: !auto.audio,
+          reviewKind: 'audio',
+          pauseHint:
+            '🎙 Mốc 2 xong: Đã tạo xong Giọng đọc & Nhạc nền! Bấm vào bước này để nghe toàn bài / từng cảnh rồi bấm "✅ Duyệt & Vẽ Nhân vật".',
           retryable: true,
         });
         const assetsStep = makeStep({
           id: 'shadiao_assets',
-          label: 'Bước 2/3: AI Tạo & Duyệt Nhân vật, Bối cảnh, Chiêu thức',
+          label: '3. Nhân vật & Bối cảnh (1-Thread Story Chat)',
           lane: 'browser_ai',
           executor: 'callback',
           callbackName: 'shadiao_build_assets',
-          artifactChecks: [
-            `workspace/output/${req.episodeId}/casting_deck.json`,
-            `workspace/output/${req.episodeId}/stills_qa.jpg`,
-          ],
-          pauseAfter: true,
+          artifactChecks: [`${rel}/casting_deck.json`],
+          milestoneKey: 'assets',
+          pauseAfter: !auto.assets,
           reviewKind: 'assets',
           pauseHint:
-            '🎭 Bước 2 xong: Đã chuẩn bị Nhân vật, Bối cảnh & Chiêu thức! Mở màn hình Assets để xem lý do AI chọn Tái dùng/Tạo mới, chỉnh Mặt Gấu từng cảnh rồi bấm "✅ Duyệt & Tạo Video".',
+            '🎭 Mốc 3 xong: Đã vẽ xong Nhân vật & Bối cảnh theo Story Bible! Mở màn hình Duyệt để xem/vẽ lại từng Nhân vật, Bối cảnh & từng Cảnh.',
           retryable: true,
         });
-        const steps: QueueStep[] = [contentStep, assetsStep];
+        const stillsStep = makeStep({
+          id: 'shadiao_stills',
+          label: '4. Stills QA 0-Token & Vision QA',
+          lane: 'render_visual',
+          executor: 'callback',
+          callbackName: 'shadiao_stills_and_qa',
+          artifactChecks: [`${rel}/stills_qa.jpg`, `${rel}/qa_metrics.json`],
+          milestoneKey: 'stills',
+          pauseAfter: !auto.stills,
+          reviewKind: 'stills',
+          pauseHint:
+            '👀 Mốc 4 xong: Đã chụp Stills QA & kiểm định kỹ thuật! Mở xem lưới ảnh rồi bấm "✅ Duyệt & Render MP4".',
+          retryable: true,
+        });
+        const steps: QueueStep[] = [storyStep, audioStep, assetsStep, stillsStep];
         if (autoRender) {
           steps.push(buildSingleActionStep(req.episodeId, 'render', engine));
-          steps.push(buildSingleActionStep(req.episodeId, 'master', engine));
+          steps.push(
+            makeStep({
+              id: 'master',
+              label: '6. Master -14 LUFS & STUDIO_MEMORY',
+              lane: 'render_visual',
+              executor: 'callback',
+              callbackName: 'master_and_memory',
+              artifactChecks: [`${rel}/final.mp4`],
+            }),
+          );
+        }
+        return steps;
+      }
+
+      if (engine === 'threejs-2d3d') {
+        const storyStep = makeStep({
+          id: 'gemini_web_author',
+          label: '1. Kịch bản & World Blueprint 3D v4 (Gemini Web)',
+          lane: 'browser_ai',
+          executor: 'callback',
+          callbackName: 'create_gemini_web_author',
+          artifactChecks: [`${rel}/script.json`, `${rel}/world_plan.json`],
+          milestoneKey: 'story',
+          pauseAfter: !auto.story,
+          reviewKind: 'story',
+          pauseHint:
+            '📝 Mốc 1 xong: Đã viết Kịch bản & thiết kế World 3D (Set Kit + Cast + Cutout + Callout)! Bấm vào bước này để kiểm tra/chỉnh rồi bấm "✅ Duyệt & Tạo Audio".',
+          retryable: true,
+        });
+        const audioStep = makeStep({
+          id: 'threejs_audio',
+          label: '2. Giọng đọc & Audio Gate (-14 LUFS)',
+          lane: 'heavy_ml',
+          executor: 'cli',
+          npmArgs: ['run', 'audio:preview', '--', '--script', `${rel}/script.json`],
+          artifactChecks: [`${rel}/timeline.json`, `${rel}/audio_mastered.mp3`],
+          milestoneKey: 'audio',
+          pauseAfter: !auto.audio,
+          reviewKind: 'audio',
+          pauseHint:
+            '🎙 Mốc 2 xong: Đã tạo Giọng đọc & Timeline (-14 LUFS)! Nghe thử rồi bấm "✅ Duyệt & Vẽ Asset 2.5D".',
+          retryable: true,
+        });
+        const assetsStep = makeStep({
+          id: 'threejs_assets',
+          label: '3. Vẽ Nhân vật 2.5D, Cutout & Biển hiệu (1-Thread $0)',
+          lane: 'browser_ai',
+          executor: 'callback',
+          callbackName: 'threejs_build_assets',
+          artifactChecks: [`${rel}/casting_deck.json`],
+          milestoneKey: 'assets',
+          pauseAfter: !auto.assets,
+          reviewKind: 'assets',
+          pauseHint:
+            '🎭 Mốc 3 xong: Đã vẽ xong Nhân vật Paper-Cut 2.5D, Cutout & Biển hiệu 1-Thread! Mở màn hình Duyệt để xem/vẽ lại từng món rồi bấm "✅ Duyệt & Stills QA".',
+          retryable: true,
+        });
+        const stillsStep = makeStep({
+          id: 'threejs_stills',
+          label: '4. Stills QA 3D & Aesthetic Vision QA (2 vòng)',
+          lane: 'render_visual',
+          executor: 'callback',
+          callbackName: 'threejs_stills_and_qa',
+          artifactChecks: [`${rel}/stills_qa.jpg`, `${rel}/qa_metrics.json`],
+          milestoneKey: 'stills',
+          pauseAfter: !auto.stills,
+          reviewKind: 'stills',
+          pauseHint:
+            '👀 Mốc 4 xong: Đã chụp Stills QA 3D & chấm Aesthetic Director QA! Mở xem lưới ảnh rồi bấm "✅ Duyệt & Render MP4".',
+          retryable: true,
+        });
+        const steps: QueueStep[] = [storyStep, audioStep, assetsStep, stillsStep];
+        if (autoRender) {
+          steps.push(buildSingleActionStep(req.episodeId, 'render', engine));
+          steps.push(
+            makeStep({
+              id: 'master',
+              label: '6. Master -14 LUFS & STUDIO_MEMORY',
+              lane: 'render_visual',
+              executor: 'callback',
+              callbackName: 'master_and_memory',
+              artifactChecks: [`${rel}/final.mp4`],
+            }),
+          );
         }
         return steps;
       }
 
       const authorStep = makeStep({
         id: 'gemini_web_author',
-        label:
-          engine === 'threejs-2d3d'
-            ? 'Gemini Web: Kịch bản, World 3D & Stills QA'
-            : 'Gemini Web: Kịch bản, Audio & Stills QA',
+        label: 'Gemini Web: Kịch bản, Audio & Stills QA',
         lane: 'browser_ai',
         executor: 'callback',
         callbackName: 'create_gemini_web_author',
@@ -289,48 +422,72 @@ export function buildPipelineSteps(req: EnqueueRequest): QueueStep[] {
     }
 
     case 'hybrid_writer_local': {
-      // Phương án 1 (Hybrid 1-Shot AGY Writer + Local 0-Token Pipeline):
-      // Antigravity Flash writes ONLY story.dsl (1-2 turns); Local Queue executes 100% of remaining steps at 0 AGY tokens.
+      // Optimized 1-Turn Antigravity / Hybrid Writer + 0-AGY-Token Local Pipeline with 4 Manual Milestones!
       const rel = `workspace/output/${req.episodeId}`;
       const autoRender = payload.autoRender !== false;
-      const guidedSteps = payload.guidedSteps === true;
+      const auto = resolveAutoMilestones(req);
       const steps: QueueStep[] = [
         makeStep({
           id: 'ag_writer',
-          label: 'Bước 1: Antigravity 1-Shot viết story.dsl',
+          label: '1A. Antigravity 1-Turn viết story.dsl',
           lane: 'external_chat',
           executor: 'external_watch',
           artifactChecks: [`${rel}/story.dsl`],
         }),
         makeStep({
-          id: 'shadiao_compile_audio',
-          label: 'Bước 2: Biên dịch DSL + Audio Gate (-14 LUFS, 0 tok)',
-          lane: 'heavy_ml',
+          id: 'shadiao_compile',
+          label: '1B. Biên dịch & Kiểm định Kịch bản (0 tok)',
+          lane: 'io_light',
           executor: 'callback',
-          callbackName: 'shadiao_compile_and_audio',
-          artifactChecks: [`${rel}/script.json`, `${rel}/timeline.json`],
+          callbackName: 'shadiao_compile_only',
+          artifactChecks: [`${rel}/script.json`],
+          milestoneKey: 'story',
+          pauseAfter: !auto.story,
+          reviewKind: 'story',
+          pauseHint:
+            '📝 Mốc 1 xong: Antigravity đã viết xong Kịch bản & biên dịch! Bấm vào bước này để đọc/sửa truyện rồi bấm "✅ Duyệt & Tạo Audio".',
+          retryable: true,
+        }),
+        makeStep({
+          id: 'shadiao_audio',
+          label: '2. Giọng đọc & Audio Gate (-14 LUFS, 0 tok)',
+          lane: 'heavy_ml',
+          executor: 'cli',
+          npmArgs: ['run', 'audio:preview', '--', '--script', `${rel}/script.json`],
+          artifactChecks: [`${rel}/timeline.json`, `${rel}/audio_mastered.mp3`],
+          milestoneKey: 'audio',
+          pauseAfter: !auto.audio,
+          reviewKind: 'audio',
+          pauseHint:
+            '🎙 Mốc 2 xong: Đã tạo Giọng đọc & Timeline (-14 LUFS)! Bấm vào bước này để nghe trước toàn bài / từng cảnh rồi bấm "✅ Duyệt & Vẽ Nhân vật".',
           retryable: true,
         }),
         makeStep({
           id: 'shadiao_assets',
-          label: 'Bước 3: Vẽ Gemini Web Free + Stills QA (0 AGY tok)',
+          label: '3. Vẽ Nhân vật & Bối cảnh 1-Thread (0 AGY tok)',
           lane: 'browser_ai',
           executor: 'callback',
           callbackName: 'shadiao_build_assets',
-          artifactChecks: [`${rel}/casting_deck.json`, `${rel}/stills_qa.jpg`],
-          pauseAfter: guidedSteps,
+          artifactChecks: [`${rel}/casting_deck.json`],
+          milestoneKey: 'assets',
+          pauseAfter: !auto.assets,
           reviewKind: 'assets',
-          pauseHint: '🎭 Đã chuẩn bị xong Nhân vật, Bối cảnh & Stills QA. Kiểm tra rồi bấm Tiếp tục Render!',
+          pauseHint:
+            '🎭 Mốc 3 xong: Đã chuẩn bị xong Nhân vật & Bối cảnh! Bấm vào bước này để duyệt/thay thế/vẽ lại từng Nhân vật, Bối cảnh & từng Cảnh.',
           retryable: true,
         }),
         makeStep({
-          id: 'vision_qa',
-          label: 'Bước 4: QA 0-Token + Gemini Web/Flash-Lite (0 AGY tok)',
-          lane: 'browser_ai',
+          id: 'shadiao_stills',
+          label: '4. Stills QA 0-Token + Vision QA (0 AGY tok)',
+          lane: 'render_visual',
           executor: 'callback',
-          callbackName: 'vision_qa_zero_agy',
-          pauseAfter: Boolean(req.pauseAtStillsQa) && !guidedSteps,
+          callbackName: 'shadiao_stills_and_qa',
+          artifactChecks: [`${rel}/stills_qa.jpg`, `${rel}/qa_metrics.json`],
+          milestoneKey: 'stills',
+          pauseAfter: !auto.stills,
           reviewKind: 'stills',
+          pauseHint:
+            '👀 Mốc 4 xong: Đã chụp Stills QA & kiểm định kỹ thuật! Mở xem lưới ảnh rồi bấm "✅ Duyệt & Render MP4".',
           retryable: true,
         }),
       ];
@@ -339,7 +496,7 @@ export function buildPipelineSteps(req: EnqueueRequest): QueueStep[] {
         steps.push(
           makeStep({
             id: 'master',
-            label: 'Bước 6: Master -14 LUFS & Cập nhật STUDIO_MEMORY (0 tok)',
+            label: '6. Master -14 LUFS & Cập nhật STUDIO_MEMORY (0 tok)',
             lane: 'render_visual',
             executor: 'callback',
             callbackName: 'master_and_memory',
@@ -366,7 +523,7 @@ export function buildPipelineSteps(req: EnqueueRequest): QueueStep[] {
           label: 'Audio Gate & Timeline',
           lane: 'external_chat',
           executor: 'external_watch',
-          artifactChecks: [`${rel}/timeline.json`, `${rel}/audio.mp3`],
+          artifactChecks: [`${rel}/timeline.json`, `${rel}/audio_mastered.mp3`],
         }),
         makeStep({
           id: 'ag_stills',

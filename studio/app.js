@@ -81,7 +81,13 @@ const state = {
   aiSubtitleStyle: 'karaoke_gold',
   language: 'vi',
   autoDurationSec: 0,
-  targetDurationSec: 60,
+  targetDurationSec: 90,
+  storyStyle: 'S0',
+  storyMode: 'auto',
+  hostVaultId: '',
+  storyStyleTab: 'A',
+  storyStyleCat: 'all',
+  manualAspectOverride: false,
   playing: false,
   t: 0,
   lastTick: 0,
@@ -238,7 +244,7 @@ function applySavedUiState(saved) {
     if (typeof saved.autoDurationSec === 'number') {
       setAutoDuration(saved.autoDurationSec);
     }
-    if (typeof saved.targetDurationSec === 'number' && saved.targetDurationSec >= 8 && saved.targetDurationSec <= 300) {
+    if (typeof saved.targetDurationSec === 'number' && saved.targetDurationSec >= 8 && saved.targetDurationSec <= 1200) {
       state.targetDurationSec = Math.round(saved.targetDurationSec);
       const fDur = $('#f-duration');
       if (fDur) fDur.value = String(state.targetDurationSec);
@@ -562,7 +568,7 @@ function selectFormat(fmt) {
   setEngine(eng);
   if (fmt.viralDna) state.activeViralDna = fmt.viralDna;
   if (fmt.defaults?.targetDurationSec) {
-    state.targetDurationSec = Math.min(300, Math.max(8, fmt.defaults.targetDurationSec));
+    state.targetDurationSec = Math.min(1200, Math.max(8, fmt.defaults.targetDurationSec));
     $('#f-duration').value = String(state.targetDurationSec);
   }
   $('#f-engine').value = eng;
@@ -577,7 +583,8 @@ function selectFormat(fmt) {
 function setEngine(engine) {
   state.engine = engine;
   $('#motion-picker').hidden = engine !== 'hyperframes-remotion';
-  $('#anim-picker').hidden = engine !== 'threejs-2d3d';
+  const ssPicker = $('#story-style-picker');
+  if (ssPicker) ssPicker.hidden = engine !== 'threejs-2d3d';
   $('#ai-picker').hidden = engine !== 'ai-video';
   if (engine === 'hyperframes-remotion') {
     showMonitor('frame', `${t('previewSamplePrefix')} ${getTemplateInfo()[state.template]?.[0] ?? state.template}`);
@@ -695,26 +702,8 @@ function renderPickers() {
   sel.value = state.transition;
   sel.onchange = () => { state.transition = sel.value; state.t = 0; refreshFrame(); setPlaying(true); };
 
-  const list = $('#anim-samples');
-  list.replaceChildren();
-  ov.episodes.filter((e) => e.engine === 'threejs-2d3d' && e.hasFinalMp4).forEach((e) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.setAttribute('aria-pressed', 'false');
-    b.innerHTML = '<strong></strong><small></small>';
-    b.firstChild.textContent = e.title;
-    b.lastChild.textContent = `${e.id} · ${String(e.language || 'vi').toUpperCase()} · ${e.shots} ${t('shotsUnit')}${e.totalDurationSec ? ` · ${e.totalDurationSec.toFixed(0)} ${t('secUnit')}` : ''}`;
-    b.addEventListener('click', () => {
-      list.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-      monitorVideo.src = `/media/output/${e.id}/${encodeURIComponent(e.latestVideoFile || 'final.mp4')}`;
-      showMonitor('video', e.title);
-      monitorVideo.play().catch(() => {});
-    });
-    list.append(b);
-  });
-  if (!list.children.length) {
-    list.innerHTML = `<p class="hint">${isUiLangEn() ? 'No rendered 2D-in-3D episodes yet.' : 'Chưa có tập hoạt hình 3D nào có final.mp4.'}</p>`;
-  }
+  // 19 Storytelling Style Gallery Picker (S0 Featured Banner + Tab A + Tab B + IntersectionObserver)
+  renderStoryStylePicker();
 
   // AI Cinema pickers
   const pGrid = $('#p3-provider-grid');
@@ -778,37 +767,238 @@ function renderPickers() {
 }
 
 function durationEstimateText(sec, engine, lang = state.language) {
-  const s = Math.max(8, Math.min(300, Number(sec) || 60));
+  const s = Math.max(8, Math.min(1200, Number(sec) || 60));
   const isEn = String(lang || 'vi').startsWith('en');
   const minW = isEn ? Math.round(s * 2.35) : Math.round(s * 3.1);
   const maxW = isEn ? Math.round(s * 2.85) : Math.round(s * 3.45);
   const minFloor = s <= 25 ? 2 : 4;
-  const minShots = Math.max(minFloor, Math.round(s / (engine === 'ai-video' ? 8 : 8.5)));
-  const maxShots = Math.max(minShots + (s <= 12 ? 0 : 1), Math.round(s / 5.5));
+  const minShots = s > 180 ? Math.max(22, Math.min(95, Math.round(s / 9.5))) : Math.max(minFloor, Math.round(s / (engine === 'ai-video' ? 8 : 8.5)));
+  const maxShots = s > 180 ? Math.max(minShots + 6, Math.min(115, Math.round(s / 6.8))) : Math.max(minShots + (s <= 12 ? 0 : 1), Math.round(s / 5.5));
   const renderMin = engine === 'hyperframes-remotion' ? Math.max(0.5, s / 55) : Math.max(1, s / 22);
   const isUiEn = getUiLang() === 'en';
   const renderText = renderMin < 1.2 ? (isUiEn ? '~1 min' : '~1 phút') : (isUiEn ? `~${Math.round(renderMin)} min` : `~${Math.round(renderMin)} phút`);
+  const longNote = s > 180
+    ? (isUiEn ? ' · Chaptered DSL + Auto-Resume + 30s Hook Preview' : ' · Tự chia Chương DSL + Auto-Resume + Nghe thử Hook 30s')
+    : '';
   if (isUiEn) {
     const langLabel = isEn ? 'English words (Edge Neural)' : 'Vietnamese words (VieNeu)';
-    return `Est: ${minW}–${maxW} ${langLabel} · ${minShots}–${maxShots} shots · Render ${renderText}`;
+    return `Est: ${minW}–${maxW} ${langLabel} · ${minShots}–${maxShots} shots · Render ${renderText}${longNote}`;
   }
   const langLabel = isEn ? 'từ tiếng Anh (Edge Neural)' : 'từ tiếng Việt (VieNeu)';
-  return `Ước lượng: ${minW}–${maxW} ${langLabel} · ${minShots}–${maxShots} cảnh · Render ${renderText}`;
+  return `Ước lượng: ${minW}–${maxW} ${langLabel} · ${minShots}–${maxShots} cảnh · Render ${renderText}${longNote}`;
 }
 
-function renderDurationPresets(selector, onPick) {
+function applyAutoAspectForDuration(sec) {
+  if (state.manualAspectOverride || !sec || sec <= 0) return;
+  const targetAspect = sec >= 180 ? '16:9' : '9:16';
+  const sel3d = $('#f-3d-aspect');
+  if (sel3d && sel3d.value !== targetAspect) {
+    sel3d.value = targetAspect;
+  }
+}
+
+let _styleObserver = null;
+function getStyleImgObserver() {
+  if (_styleObserver) return _styleObserver;
+  if (typeof IntersectionObserver === 'undefined') return null;
+  _styleObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const img = entry.target;
+      if (entry.isIntersecting && img.dataset.src && img.src !== img.dataset.src) {
+        img.src = img.dataset.src;
+      }
+    }
+  }, { rootMargin: '80px' });
+  return _styleObserver;
+}
+
+function selectStoryStyle(styleId) {
+  const styles = state.overview?.storyStyles || [];
+  const spec = styles.find((s) => s.id === styleId) || styles[0];
+  if (!spec) return;
+  state.storyStyle = spec.id;
+
+  // Sync character style & Host Lock visibility
+  const charSel = $('#f-3d-char-style');
+  if (charSel && spec.defaultCharacterStyle) charSel.value = spec.defaultCharacterStyle;
+  const hostWrap = $('#f-3d-host-wrap');
+  if (hostWrap) hostWrap.hidden = !spec.supportsHostLock;
+
+  // Suggest matching BGM & Voice if option exists
+  const bgmSel = $('#f-bgm');
+  if (bgmSel && spec.recommendedBgm && [...bgmSel.options].some((o) => o.value === spec.recommendedBgm)) {
+    bgmSel.value = spec.recommendedBgm;
+  }
+  const voiceSel = $('#f-voice');
+  const recVoice = state.language === 'en' ? spec.recommendedVoiceEn : spec.recommendedVoiceVi;
+  if (voiceSel && recVoice && [...voiceSel.options].some((o) => o.value === recVoice)) {
+    voiceSel.value = recVoice;
+  }
+
+  renderStoryStylePicker();
+  renderStarters();
+  updatePrompt();
+}
+
+function buildStyleCardEl(spec, isFeatured = false) {
+  const en = isUiLangEn();
+  const card = document.createElement('div');
+  card.className = isFeatured ? 'ss-featured-s0' : 'ss-card';
+  card.setAttribute('role', 'button');
+  card.setAttribute('tabindex', '0');
+  card.setAttribute('aria-pressed', String(state.storyStyle === spec.id));
+  const popId = `ss-pop-${spec.id}`;
+
+  const thumb = document.createElement('div');
+  thumb.className = 'ss-thumb';
+  const img = document.createElement('img');
+  img.alt = `${spec.id} · ${en ? spec.nameEn : spec.nameVi}`;
+  img.loading = 'lazy';
+  img.dataset.src = spec.previewAsset;
+  const obs = getStyleImgObserver();
+  if (obs && !isFeatured) obs.observe(img);
+  else img.src = spec.previewAsset;
+  thumb.append(img);
+
+  const body = document.createElement('div');
+  body.style.flex = '1';
+  body.style.minWidth = '0';
+
+  const head = document.createElement('div');
+  head.className = 'ss-card-head';
+  const title = document.createElement('span');
+  title.className = 'ss-card-title';
+  title.textContent = `${spec.id} · ${en ? spec.nameEn : spec.nameVi}`;
+  const rightBox = document.createElement('div');
+  rightBox.style.display = 'flex';
+  rightBox.style.alignItems = 'center';
+  rightBox.style.gap = '4px';
+
+  const badge = document.createElement('span');
+  badge.className = 'ss-badge';
+  badge.textContent = en ? spec.badgeEn : spec.badgeVi;
+
+  const tipBtn = document.createElement('button');
+  tipBtn.type = 'button';
+  tipBtn.className = 'ss-tip-btn';
+  tipBtn.textContent = '?';
+  tipBtn.title = en ? spec.tooltipEn : spec.tooltipVi;
+  tipBtn.setAttribute('popovertarget', popId);
+  tipBtn.addEventListener('click', (ev) => ev.stopPropagation());
+
+  const pop = document.createElement('div');
+  pop.id = popId;
+  pop.className = 'ss-popover';
+  pop.setAttribute('popover', 'hint');
+  pop.innerHTML = `<strong>${spec.id} · ${en ? spec.nameEn : spec.nameVi}</strong><br>${en ? spec.tooltipEn : spec.tooltipVi}<br><small>🎵 BGM: ${spec.recommendedBgm} · 🎙️ ${en ? spec.recommendedVoiceEn : spec.recommendedVoiceVi}</small>`;
+
+  rightBox.append(badge, tipBtn, pop);
+  head.append(title, rightBox);
+
+  const desc = document.createElement('p');
+  desc.className = 'ss-desc';
+  if (en) {
+    desc.textContent = spec.shortDescEn;
+  } else {
+    desc.innerHTML = `${spec.visualTraitVi}<br><strong>Hợp chủ đề:</strong> ${spec.bestForVi}`;
+  }
+
+  body.append(head, desc);
+  card.append(thumb, body);
+
+  const pick = () => selectStoryStyle(spec.id);
+  card.addEventListener('click', pick);
+  card.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); }
+  });
+  return card;
+}
+
+function renderStoryStylePicker() {
+  const styles = state.overview?.storyStyles || [];
+  const s0Box = $('#ss-featured-s0');
+  const grid = $('#ss-grid');
+  if (!s0Box || !grid || !styles.length) return;
+
+  const s0 = styles.find((s) => s.id === 'S0');
+  s0Box.replaceChildren();
+  if (s0) {
+    const el = buildStyleCardEl(s0, true);
+    s0Box.className = '';
+    s0Box.append(el);
+  }
+
+  document.querySelectorAll('#story-style-picker .ss-tab-btn').forEach((btn) => {
+    btn.setAttribute('aria-selected', String(btn.dataset.group === state.storyStyleTab));
+  });
+  document.querySelectorAll('#ss-filter-row .ss-filter-pill').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.cat === state.storyStyleCat));
+  });
+
+  grid.replaceChildren();
+  const filtered = styles.filter((s) => {
+    if (s.group !== state.storyStyleTab) return false;
+    if (state.storyStyleCat !== 'all' && !(s.categoryTags || []).includes(state.storyStyleCat)) return false;
+    return true;
+  });
+  filtered.forEach((spec) => grid.append(buildStyleCardEl(spec, false)));
+}
+
+function renderDurationPresets(selector, onPick, { includeAuto = false, customBarSel = null } = {}) {
   const box = $(selector);
+  if (!box) return;
   box.replaceChildren();
-  getDurationPresets().forEach(([sec, label]) => {
+  const isEn = getUiLang() === 'en';
+  const currentVal = includeAuto ? state.autoDurationSec : state.targetDurationSec;
+
+  const addPresetBtn = (sec, label, tooltip) => {
+    const wrap = document.createElement('span');
+    wrap.className = 'dur-btn-wrap';
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'dur-btn';
+    b.className = includeAuto ? 'dur-btn auto-dur-btn' : 'dur-btn';
     b.dataset.sec = String(sec);
     b.textContent = label;
-    b.setAttribute('aria-pressed', String(sec === state.targetDurationSec));
-    b.addEventListener('click', () => onPick(sec));
-    box.append(b);
-  });
+    b.title = tooltip || label;
+    b.setAttribute('aria-pressed', String(sec === currentVal));
+    b.addEventListener('click', () => {
+      if (customBarSel && $(customBarSel)) $(customBarSel).hidden = includeAuto;
+      onPick(sec);
+    });
+    wrap.append(b);
+    if (tooltip) {
+      const popId = `dur-pop-${selector.replace(/[^a-z0-9]/gi, '')}-${sec}`;
+      const pop = document.createElement('div');
+      pop.id = popId;
+      pop.className = 'ss-popover';
+      pop.setAttribute('popover', 'hint');
+      pop.textContent = tooltip;
+      b.setAttribute('popovertarget', popId);
+      wrap.append(pop);
+    }
+    box.append(wrap);
+  };
+
+  if (includeAuto) {
+    addPresetBtn(0, isEn ? 'Auto (AI)' : 'Tự động (AI)', isEn ? 'AI picks the optimal duration for your topic & platform.' : 'AI tự chọn thời lượng tối ưu theo độ sâu chủ đề & nền tảng.');
+  }
+  getDurationPresets().forEach(([sec, label, tooltip]) => addPresetBtn(sec, label, tooltip));
+
+  if (customBarSel) {
+    const customBtn = document.createElement('button');
+    customBtn.type = 'button';
+    customBtn.className = includeAuto ? 'dur-btn auto-dur-btn' : 'dur-btn';
+    customBtn.dataset.sec = 'custom';
+    customBtn.textContent = isEn ? '⚙️ Custom' : '⚙️ Tùy chỉnh';
+    customBtn.addEventListener('click', () => {
+      const bar = $(customBarSel);
+      if (bar) {
+        bar.hidden = false;
+        bar.querySelector('input')?.focus();
+      }
+    });
+    box.append(customBtn);
+  }
 }
 
 function syncDurationButtons(selector, currentSec) {
@@ -818,10 +1008,17 @@ function syncDurationButtons(selector, currentSec) {
 }
 
 function setAutoDuration(sec) {
-  state.autoDurationSec = Number(sec) || 0;
+  state.autoDurationSec = Math.max(0, Math.min(1200, Number(sec) || 0));
   document.querySelectorAll('#auto-dur-row .auto-dur-btn').forEach((b) => {
     b.setAttribute('aria-pressed', String(Number(b.dataset.sec) === state.autoDurationSec));
   });
+  if (state.autoDurationSec > 0) applyAutoAspectForDuration(state.autoDurationSec);
+  const estEl = $('#auto-dur-estimate');
+  if (estEl) {
+    estEl.textContent = state.autoDurationSec > 0
+      ? durationEstimateText(state.autoDurationSec, $('#f-engine')?.value || state.engine)
+      : '';
+  }
   updatePrompt();
 }
 
@@ -1376,6 +1573,20 @@ function renderStarters() {
   const box = $('#starters');
   box.replaceChildren();
   const key = $('#f-engine').value;
+  if (key === 'threejs-2d3d') {
+    const spec = (state.overview?.storyStyles || []).find((s) => s.id === state.storyStyle);
+    const list = spec ? (state.language === 'en' ? spec.startersEn : spec.startersVi) : null;
+    if (Array.isArray(list) && list.length) {
+      list.forEach((txt) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = txt;
+        b.addEventListener('click', () => { $('#f-topic').value = txt; updatePrompt(); });
+        box.append(b);
+      });
+      return;
+    }
+  }
   const bank = state.language === 'en' ? STARTERS_EN : STARTERS;
   (bank[key] || bank.auto).forEach((txt) => {
     const b = document.createElement('button');
@@ -1422,10 +1633,17 @@ function ensureShadiaoPhase2CreateMounted() {
           const nextNum = (bible.episodes?.length || 0) + 1;
           if ($('#f-id')) $('#f-id').value = `${bible.seriesId}_ep${String(nextNum).padStart(2, '0')}`;
           if ($('#f-shadiao-series')) $('#f-shadiao-series').value = bible.seriesId;
-          if ($('#f-shadiao-genre')) $('#f-shadiao-genre').value = bible.genre || 'xianxia';
+          if ($('#f-shadiao-genre')) $('#f-shadiao-genre').value = 'auto';
           if ($('#f-shadiao-aspect')) $('#f-shadiao-aspect').value = bible.aspectRatio || '16:9';
-          if ($('#f-shadiao-face')) $('#f-shadiao-face').value = bible.defaultFaceStyle || 'hybrid_flip';
+          if ($('#f-shadiao-face')) $('#f-shadiao-face').value = bible.defaultFaceStyle || 'full_chibi';
           if ($('#f-shadiao-input-mode')) $('#f-shadiao-input-mode').value = 'series_continue';
+          const serDur = Number(bible.defaultDurationSec) || 120;
+          state.targetDurationSec = Math.min(1200, Math.max(30, serDur));
+          if ($('#f-duration')) $('#f-duration').value = String(state.targetDurationSec);
+          syncDurationButtons('#form-dur-row', state.targetDurationSec);
+          if ($('#form-dur-estimate')) {
+            $('#form-dur-estimate').textContent = durationEstimateText(state.targetDurationSec, $('#f-engine')?.value || 'shadiao-bear');
+          }
           if ($('#f-topic')) {
             $('#f-topic').value = `Tiếp nối Tập ${nextNum} của Series "${bible.title}":\n${selectivePrompt}`;
           }
@@ -1460,19 +1678,67 @@ async function maybeAutoSwitchShadiaoHybrid() {
   }
 }
 
+function getTab2AutoMilestones() {
+  return {
+    story: Boolean($('#f-auto-story')?.checked),
+    audio: Boolean($('#f-auto-audio')?.checked),
+    assets: Boolean($('#f-auto-assets')?.checked),
+    stills: Boolean($('#f-auto-stills')?.checked),
+    qaFix: Boolean($('#f-auto-qafix')?.checked),
+  };
+}
+
+function getTab2BatchTopics() {
+  const raw = ($('#f-shadiao-batch-topics')?.value || '').trim();
+  if (!raw) return [];
+  return raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 10);
+}
+
+function getTab2SelectedAiChoice() {
+  const checked = document.querySelector('input[name="tab2-ai-mode"]:checked');
+  if (checked?.value) return checked.value;
+  if (state.tab2ForceLegacyDev) return 'legacy_dev';
+  return state.overview?.llm?.aiExecutionMode === 'gemini_web' ? 'gemini_web' : 'hybrid';
+}
+
+function syncTab2ModeSelectorUi() {
+  const choice = getTab2SelectedAiChoice();
+  document.querySelectorAll('input[name="tab2-ai-mode"]').forEach((r) => {
+    r.checked = r.value === choice;
+  });
+  const guide = $('#tab2-mode-guide');
+  if (guide) {
+    if (choice === 'gemini_web') {
+      guide.textContent = '🌐 0 token Antigravity (làm vô hạn). Gemini Web viết DSL + vẽ 1-Thread Story Bible + Vision QA miễn phí. Nhất quán hình & lip-sync giống hệt Hybrid/AGY.';
+    } else if (choice === 'hybrid') {
+      guide.textContent = '🔀 ~18K tok/tập (~4.5K/tập nếu chạy Batch) — chỉ 1 lượt Flash viết story.dsl (bám Series/Skill 9.5/10) → Local Queue vẽ 1-Thread + Audio + QA + Render ở 0 AGY tok.';
+    } else {
+      guide.textContent = '🛠 ~2–8M tok (Legacy A–Z): Antigravity tự chạy tay mọi lệnh CLI & QA — CHỈ bật khi bạn cần agent sửa code engine.';
+    }
+  }
+}
+
 function onEngineFieldChange(isUserSelection = false) {
   const eng = $('#f-engine').value;
+  if ($('#threejs-fields')) $('#threejs-fields').hidden = eng !== 'threejs-2d3d';
   $('#motion-fields').hidden = eng !== 'hyperframes-remotion';
   $('#ai-fields').hidden = eng !== 'ai-video';
   if ($('#shadiao-fields')) $('#shadiao-fields').hidden = eng !== 'shadiao-bear';
   const guidedLbl = $('#f-guided-steps')?.closest('label');
   const pauseLbl = $('#f-pause-stills')?.closest('label');
-  if (guidedLbl) guidedLbl.hidden = eng !== 'shadiao-bear';
-  if (pauseLbl) pauseLbl.hidden = eng === 'shadiao-bear';
+  const milestoneBox = $('#tab2-milestone-box');
+  const uses4Milestones = eng === 'shadiao-bear' || eng === 'threejs-2d3d';
+  if (guidedLbl) guidedLbl.hidden = true;
+  if (milestoneBox) milestoneBox.hidden = !uses4Milestones;
+  if (pauseLbl) pauseLbl.hidden = uses4Milestones;
   if (eng === 'shadiao-bear') {
     ensureShadiaoPhase2CreateMounted();
-    if (isUserSelection) void maybeAutoSwitchShadiaoHybrid();
   }
+  syncTab2ModeSelectorUi();
   $('#auto-p3-row').hidden = !(state.briefMode === 'auto' && eng === 'ai-video');
   setEngine(eng);
   if (['threejs-2d3d', 'hyperframes-remotion', 'ai-video', 'shadiao-bear'].includes(state.selectedFormatId)) {
@@ -1531,12 +1797,22 @@ function collectBrief() {
       out.targetDurationSec = state.autoDurationSec;
       out.maxDurationSec = state.autoDurationSec <= 60 ? Math.min(59.5, state.autoDurationSec) : state.autoDurationSec;
     }
+    if (engine === 'threejs-2d3d') {
+      out.storyStyle = state.storyStyle || 'S0';
+      out.storyMode = $('#f-3d-story-mode')?.value || state.storyMode || 'auto';
+      const hostId = ($('#f-3d-host-vault')?.value || '').trim();
+      if (hostId) out.hostVaultId = hostId;
+      out.aspectRatio = $('#f-3d-aspect')?.value || (state.autoDurationSec >= 180 ? '16:9' : '9:16');
+    }
     if (engine === 'ai-video') {
       out.ai = { provider: $('#f-auto-provider').value };
     }
     return out;
   }
-  const dur = Math.max(15, Math.min(300, Number($('#f-duration').value) || 60));
+  const rawDurNum = Number($('#f-duration').value) || 60;
+  const durUnit = $('#f-duration-unit')?.value || 'sec';
+  const durSecRaw = durUnit === 'min' ? rawDurNum * 60 : rawDurNum;
+  const dur = Math.max(8, Math.min(1200, Math.round(durSecRaw)));
   const brief = {
     mode: 'manual',
     episodeId: $('#f-id').value.trim(),
@@ -1573,13 +1849,29 @@ function collectBrief() {
     };
   } else if (engine === 'shadiao-bear') {
     brief.shadiao = {
-      genre: $('#f-shadiao-genre')?.value || 'xianxia',
+      genre: $('#f-shadiao-genre')?.value || 'auto',
       aspectRatio: $('#f-shadiao-aspect')?.value || '16:9',
       faceStyle: $('#f-shadiao-face')?.value || 'full_chibi',
       motionStyle: $('#f-shadiao-motion')?.value || 'anime_cinematic',
       inputMode: $('#f-shadiao-input-mode')?.value || 'idea',
       seriesId: $('#f-shadiao-series')?.value?.trim() || undefined,
     };
+    const batch = getTab2BatchTopics();
+    if (batch.length >= 2) brief.batchTopics = batch;
+  }
+  if (engine === 'threejs-2d3d') {
+    brief.characterStyle = $('#f-3d-char-style')?.value || 'vector_pro';
+    brief.aspectRatio = $('#f-3d-aspect')?.value || '9:16';
+    brief.storyStyle = state.storyStyle || 'S0';
+    brief.storyMode = $('#f-3d-story-mode')?.value || 'auto';
+    const hostId = ($('#f-3d-host-vault')?.value || '').trim();
+    if (hostId) brief.hostVaultId = hostId;
+  }
+  const aiChoice = getTab2SelectedAiChoice();
+  brief.executionMode = aiChoice === 'legacy_dev' ? 'antigravity' : aiChoice;
+  if (aiChoice === 'legacy_dev') brief.forceLegacyFullAg = true;
+  if (engine === 'shadiao-bear' || engine === 'threejs-2d3d') {
+    brief.autoMilestones = getTab2AutoMilestones();
   }
   return brief;
 }
@@ -1589,7 +1881,7 @@ function localPrompt(brief) {
   const aiProv = brief.ai?.provider || 'google-flow';
   const isEn = String(brief.language || 'vi').startsWith('en');
   const rawDur = Number(brief.targetDurationSec || 0);
-  const hasFixedDur = Number.isFinite(rawDur) && rawDur >= 15 && rawDur <= 300;
+  const hasFixedDur = Number.isFinite(rawDur) && rawDur >= 8 && rawDur <= 1200;
   const dur = hasFixedDur ? Math.round(rawDur) : 60;
   const minW = isEn ? Math.round(dur * 2.35) : Math.round(dur * 3.1);
   const maxW = isEn ? Math.round(dur * 2.85) : Math.round(dur * 3.45);
@@ -1625,11 +1917,14 @@ function localPrompt(brief) {
       ? 'nếu kho nhạc hiện tại chưa có track thật khớp cảm xúc, tự chạy "./scripts/env_node.sh npm run bgm:fetch -- --query \\"<mood tiếng Anh>\\"" để tải nhạc nền CC0 mới vào workspace/assets/bgm/'
       : 'chọn nhạc nền hợp nhất trong workspace/assets/bgm/';
     if (brief.engine === 'shadiao-bear') {
-      const llmMode = state.overview?.llm?.aiExecutionMode || 'antigravity';
+      const llmMode = getTab2SelectedAiChoice();
       if (llmMode === 'hybrid') {
-        return `Đọc DUY NHẤT workspace/output/${id}/WRITER_PACK.md. Chế độ HYBRID 1-SHOT WRITER cho tập Hoạt hình Gấu "${id}"${topicPart} (${durPart}): chỉ xuất SHADIAO-DSL chuẩn vào workspace/output/${id}/story.dsl rồi kết thúc ngay trong 1–2 lượt. TUYỆT ĐỐI CẤM đọc file .ts/.js/.py/script.json, CẤM chạy compile/paint/render/QA subagent, CẤM sửa code engine (Local Queue tự động chạy toàn bộ phần sau ở 0 AGY token).`;
+        return `[1-TURN INLINE PROMPT — 0 read_file] Khi bấm gửi, Studio sẽ nhúng gọn ngữ cảnh + cú pháp DSL (~1K tok) để Antigravity Flash viết 1 lượt vào workspace/output/${id}/story.dsl rồi DỪNG NGAY. Local Queue tự chạy compile, audio, vẽ 1-thread Gemini Web, Stills QA & Render ở 0 AGY token.`;
       }
-      return `Đọc workspace/STUDIO_MEMORY.md, engines/shadiao-bear/SHADIAO_QUICKREF.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập Hoạt hình Gấu ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Đọc 2 Skill (.agents/skills/webnovel-storyteller/SKILL.md + .agents/skills/combat-vfx-choreographer/SKILL.md) xuất SHADIAO-DSL vào workspace/output/${id}/story.dsl, biên dịch 0-token ("./scripts/env_node.sh npm run shadiao:compile"), audio:preview, vẽ ảnh Gemini Web ("npm run shadiao:paint -- --provider gemini_web"), render:shadiao + Master -14 LUFS rồi cập nhật workspace/STUDIO_MEMORY.md.`;
+      if (llmMode === 'gemini_web') {
+        return `[PURE GEMINI WEB — 0 AGY TOKEN] Studio sẽ tự mở Gemini Web viết story.dsl, dừng từng mốc kiểm duyệt (Story → Audio → Nhân vật/BG 1-Thread → Stills QA) và render hoàn chỉnh ở 0 token Antigravity.`;
+      }
+      return `Đọc workspace/STUDIO_MEMORY.md, engines/shadiao-bear/SHADIAO_QUICKREF.md và workspace/STUDIO_BRIEF.json. Chế độ LEGACY DEV A–Z cho tập Hoạt hình Gấu ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} ...`;
     }
     if (brief.engine === 'ai-video') {
       return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart} Thiết kế mạch chuyện liền mạch kèm 1–3 Master Anchors (ai.anchors) và gán continuityMode (ingredients / chain_last_frame / first_last_frame) cho từng cảnh, viết kịch bản + prompt tiếng Anh chuẩn điện ảnh, qua Audio Gate (audio:preview), chạy "npm run render:ai -- --timeline workspace/output/${id}/timeline.json --dry-run" và "--stills-only" để xuất Google Flow Prompt Pack (flow_prompts.md) / báo giá. Nếu dùng Google Flow credit hãy dừng gửi bảng prompt (kèm Bước 0 ảnh neo) & hướng dẫn nạp vào tab Quản lý & Render trước khi ghép final.mp4 (-14 LUFS).`;
@@ -1640,19 +1935,41 @@ function localPrompt(brief) {
     return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (Video AI điện ảnh, provider "${aiProv}", mục tiêu ${dur} giây, ${minW}–${maxW} từ). ${langRule}${dnaPart} Viết script.json có ai.anchors (1–3 ảnh neo đồng nhất) + continuityMode cho từng cảnh + aiShot.prompt tiếng Anh, chạy audio:preview + render:ai --dry-run + --stills-only rồi gửi tao duyệt prompt & chi phí/credit trước khi tạo clip.`;
   }
   if (brief.engine === 'shadiao-bear') {
+    const llmMode = getTab2SelectedAiChoice();
+    if (llmMode === 'gemini_web') {
+      return `[PURE GEMINI WEB — 0 AGY TOKEN] Studio tự tạo "${id}" bằng Gemini Web Free + Local Queue với 4 mốc duyệt thủ công (Story → Audio → Nhân vật & Bối cảnh 1-Thread → Stills QA → Render MP4).`;
+    }
+    if (llmMode === 'hybrid') {
+      return `[ANTIGRAVITY 1-TURN (~18K tok) + LOCAL QUEUE] Antigravity Flash nhận prompt gộp viết story.dsl cho "${id}" trong 1 lượt rồi DỪNG; Local Queue tự chạy Audio/Paint/QA/Render với 4 mốc duyệt thủ công.`;
+    }
     const sg = brief.shadiao || {};
     const seriesNote = sg.seriesId ? `, thuộc Series "${sg.seriesId}" (nạp SERIES_BIBLE.json & xuất DELTA cuối DSL)` : '';
-    return `Đọc workspace/STUDIO_MEMORY.md, engines/shadiao-bear/SHADIAO_QUICKREF.md và workspace/STUDIO_BRIEF.json rồi làm tập Hoạt hình Gấu "${id}" (thể loại: ${sg.genre || 'xianxia'}, khung hình: ${sg.aspectRatio || '16:9'}, gu mặt: ${sg.faceStyle || 'hybrid_flip'}, chuyển động: ${sg.motionStyle || 'anime_cinematic'}${seriesNote}, mục tiêu ${dur} giây). ${langRule} Chế độ HYBRID 2 CHẶNG: Đọc 2 Skill (.agents/skills/webnovel-storyteller/SKILL.md + .agents/skills/combat-vfx-choreographer/SKILL.md) để xuất SHADIAO-DSL siêu gọn (có |EN:<mô tả tiếng Anh chuẩn thể loại> ở mọi CHAR/BG và TARGET:<char_id> ở cảnh chiến đấu >=3 nhân vật) vào workspace/output/${id}/story.dsl, biên dịch bằng "./scripts/env_node.sh npm run shadiao:compile -- --dsl workspace/output/${id}/story.dsl --out workspace/output/${id}/script.json", qua Audio Gate (audio:preview) rồi dừng để mình vẽ ảnh miễn phí bằng Gemini Web & duyệt ở Pre-Render Casting Deck (Tab 3)!`;
+    return `Đọc workspace/STUDIO_MEMORY.md, engines/shadiao-bear/SHADIAO_QUICKREF.md và workspace/STUDIO_BRIEF.json rồi làm tập Hoạt hình Gấu "${id}" (LEGACY DEV: ${sg.genre || 'xianxia'}, ${sg.aspectRatio || '16:9'}, ${sg.faceStyle || 'full_chibi'}${seriesNote}, ${dur}s).`;
   }
   return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (thời lượng mục tiêu ${dur} giây, khoảng ${minW}–${maxW} từ, ghi targetDurationSec=${dur} vào script.json). ${langRule}${dnaPart} Viết kịch bản, qua Audio Gate (audio:preview) và gửi tao duyệt trước khi dựng.`;
 }
 
 function updateFormDurationEstimate() {
-  const val = Number($('#f-duration').value);
+  const rawVal = Number($('#f-duration').value);
+  const unit = $('#f-duration-unit')?.value || 'sec';
+  const val = unit === 'min' ? Math.round(rawVal * 60) : Math.round(rawVal);
+  const unitHint = $('#f-dur-unit-hint');
+  if (unitHint) unitHint.textContent = Number.isFinite(val) ? `= ${val} giây (${(val / 60).toFixed(1)} phút)` : '';
   syncDurationButtons('#form-dur-row', val);
-  $('#form-dur-estimate').textContent = Number.isFinite(val) && val >= 15 && val <= 300
-    ? durationEstimateText(val, $('#f-engine').value)
-    : 'Nhập số từ 15 đến 300 giây để xem ước lượng từ và cảnh.';
+  const eng = $('#f-engine').value;
+  $('#form-dur-estimate').textContent = Number.isFinite(val) && val >= 8 && val <= 1200
+    ? durationEstimateText(val, eng)
+    : 'Nhập thời lượng từ 8 đến 1200 giây (20 phút) để xem ước lượng từ và cảnh.';
+  const warnEl = $('#form-dur-warn');
+  if (warnEl) {
+    if (eng === 'ai-video' && val > 120) {
+      const clips = Math.ceil(val / 7.5);
+      warnEl.hidden = false;
+      warnEl.textContent = `⚠️ Video AI ${Math.round(val / 60)} phút cần ~${clips} clip Veo (~${clips * 20} credit Google Flow Pro). Khuyên dùng Hoạt hình 2D/3D (19 phong cách 0đ) hoặc Shadiao 0đ cho video dài!`;
+    } else {
+      warnEl.hidden = true;
+    }
+  }
 }
 
 /* ---------- Post-interaction ARIA validation ---------- */
@@ -1885,16 +2202,63 @@ function setupForm() {
     });
   });
 
+  renderDurationPresets('#auto-dur-row', (sec) => {
+    setAutoDuration(sec);
+  }, { includeAuto: true, customBarSel: '#auto-dur-custom' });
+  const syncAutoCustom = () => {
+    const n = Number($('#f-auto-dur-num')?.value || 0);
+    const u = $('#f-auto-dur-unit')?.value || 'sec';
+    const s = u === 'min' ? Math.round(n * 60) : Math.round(n);
+    if (s >= 8 && s <= 1200) setAutoDuration(s);
+  };
+  $('#f-auto-dur-num')?.addEventListener('input', syncAutoCustom);
+  $('#f-auto-dur-unit')?.addEventListener('change', syncAutoCustom);
+
   renderDurationPresets('#form-dur-row', (sec) => {
     state.targetDurationSec = sec;
+    if ($('#f-duration-unit')) $('#f-duration-unit').value = 'sec';
     $('#f-duration').value = String(sec);
+    applyAutoAspectForDuration(sec);
     updateFormDurationEstimate();
     updatePrompt();
-  });
-  $('#f-duration').addEventListener('input', () => {
-    const v = Number($('#f-duration').value);
-    if (v >= 8 && v <= 300) state.targetDurationSec = v;
+  }, { includeAuto: false });
+
+  const syncManualDur = () => {
+    const raw = Number($('#f-duration').value);
+    const unit = $('#f-duration-unit')?.value || 'sec';
+    const v = unit === 'min' ? Math.round(raw * 60) : Math.round(raw);
+    if (v >= 8 && v <= 1200) {
+      state.targetDurationSec = v;
+      applyAutoAspectForDuration(v);
+    }
     updateFormDurationEstimate();
+    updatePrompt();
+  };
+  $('#f-duration').addEventListener('input', syncManualDur);
+  $('#f-duration-unit')?.addEventListener('change', syncManualDur);
+  $('#f-3d-aspect')?.addEventListener('change', () => {
+    state.manualAspectOverride = true;
+    updatePrompt();
+  });
+  $('#f-3d-story-mode')?.addEventListener('change', () => {
+    state.storyMode = $('#f-3d-story-mode').value;
+    updatePrompt();
+  });
+  $('#f-3d-host-vault')?.addEventListener('input', () => {
+    state.hostVaultId = $('#f-3d-host-vault').value.trim();
+    updatePrompt();
+  });
+  document.querySelectorAll('#story-style-picker .ss-tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.storyStyleTab = btn.dataset.group || 'A';
+      renderStoryStylePicker();
+    });
+  });
+  document.querySelectorAll('#ss-filter-row .ss-filter-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.storyStyleCat = btn.dataset.cat || 'all';
+      renderStoryStylePicker();
+    });
   });
   form.querySelectorAll('input, select, textarea').forEach((el) => syncFieldAria(el));
   form.addEventListener('blur', (e) => syncFieldAria(e.target, true), true);
@@ -2019,31 +2383,31 @@ function setupForm() {
     if (!brief) return;
     const isGw = willUseGeminiWebForBrief(brief.engine);
     const pauseAtStillsQa = Boolean($('#f-pause-stills')?.checked);
-    const guidedSteps = $('#f-guided-steps') ? Boolean($('#f-guided-steps').checked) : true;
+    const autoMilestones = getTab2AutoMilestones();
+    const guidedSteps = !(autoMilestones.story && autoMilestones.audio && autoMilestones.assets && autoMilestones.stills);
     const loadingText = isGw ? 'Đang đưa vào hàng đợi…' : 'Đang gửi Antigravity…';
     withButtonLoading($('#send-ag'), loadingText, async () => {
       const r = await post('/api/antigravity/start', {
         ...brief,
+        autoMilestones,
         pauseAtStillsQa,
         guidedSteps,
         asyncQueue: true,
       });
       if (r.ok && r.queued && r.engine === 'gemini_web') {
         state.activeCreateJobId = r.jobId;
-        const isShadiaoGuided = brief.engine === 'shadiao-bear' && guidedSteps;
+        const batchMsg = r.batchCount >= 2 ? ` (Batch ${r.batchCount} tập)` : '';
         setBriefReceipt({
           status: 'ok',
-          title: `🚀 Đang tạo tập "${r.episodeId}" (Gemini Web · 0 token AGY)`,
-          detail: isShadiaoGuided
-            ? 'Quy trình 3 bước: Bước 1 Tạo Nội dung & Giọng đọc → Bước 2 AI Tạo & Duyệt Nhân vật/Bối cảnh/Chiêu thức → Bước 3 Duyệt & Render MP4.'
-            : pauseAtStillsQa
-              ? 'Đang chạy nền — sẽ tự tạm dừng sau Stills QA để bạn duyệt ảnh trước khi render MP4.'
-              : 'Đang chạy tự động trọn gói: Kịch bản → Audio → Ảnh → Render MP4 → Master (-14 LUFS).',
-          nextStep: 'Đã chuyển sang Tab Tiến trình để bạn theo dõi trực tiếp từng bước (cửa sổ Gemini Web sẽ tự thu gọn sau khi viết xong).',
+          title: `🚀 Đang tạo${batchMsg} "${r.episodeId}" (Gemini Web · 0 token AGY)`,
+          detail: guidedSteps
+            ? 'Quy trình 4 mốc duyệt thủ công: 1. Kịch bản → 2. Audio → 3. Nhân vật/Bối cảnh 1-Thread → 4. Stills QA → Render MP4.'
+            : 'Đang chạy tự động các mốc đã bật Auto ra final.mp4.',
+          nextStep: 'Đã chuyển sang Tab Tiến trình để bạn bấm vào từng bước xem/duyệt trực tiếp.',
           openQueueJobId: r.jobId,
           allowNextVideo: true,
         });
-        toast(`🚀 Đã bắt đầu tạo "${r.episodeId}" — đang mở Tiến trình trực tiếp!`, 'ok', {
+        toast(`🚀 Đã bắt đầu tạo${batchMsg} "${r.episodeId}" — đang mở Tiến trình trực tiếp!`, 'ok', {
           actionLabel: '⚡ Xem tiến trình',
           onAction: () => openQueueSubtab(r.jobId),
         });
@@ -5076,6 +5440,22 @@ function renderStage() {
     }
 
     actions.append(btn);
+    if (!isDubEp && step.action === 'render' && e.hasFinalMp4 && (e.engine === 'threejs-2d3d' || e.engine === 'shadiao-bear' || e.engine === 'hyperframes-remotion')) {
+      const rerenderAllBtn = document.createElement('button');
+      rerenderAllBtn.type = 'button';
+      rerenderAllBtn.className = 'btn btn-sm';
+      rerenderAllBtn.style.cssText = 'border-color:#10b981;color:#6ee7b7;font-weight:600;';
+      rerenderAllBtn.textContent = isUiEn ? '🔄 Re-Render & Master (0 tok)' : '🔄 Render lại + Master (0 tok)';
+      rerenderAllBtn.title = isUiEn
+        ? 'Re-render video and export final.mp4 using existing audio & painted cast (0 AI tokens, $0)'
+        : 'Render lại toàn bộ video và tự động xuất final.mp4 từ giọng đọc & ảnh nhân vật đã có (0 AI token, $0)';
+      rerenderAllBtn.addEventListener('click', () => {
+        runAction(e.id, 'render', rerenderAllBtn.textContent, {
+          onDone: () => runAction(e.id, 'master', isUiEn ? 'Master -14 LUFS' : 'Xuất bản Master -14 LUFS'),
+        });
+      });
+      actions.append(rerenderAllBtn);
+    }
     if (step.action === 'master' && e.hasFinalMp4) {
       const newVerBtn = document.createElement('button');
       newVerBtn.type = 'button';
@@ -5290,11 +5670,40 @@ function setupDesktopHooks() {
 
 /* ---------- Boot ---------- */
 function willUseGeminiWebForBrief(engine) {
+  const tabChoice = document.querySelector('input[name="tab2-ai-mode"]:checked')?.value;
+  if (tabChoice === 'gemini_web') return true;
+  if (tabChoice === 'legacy_dev') return false;
+  if (tabChoice === 'hybrid') return engine !== 'shadiao-bear';
   const mode = state.overview?.llm?.aiExecutionMode || 'antigravity';
   if (mode === 'gemini_web') return true;
   if (mode === 'hybrid') return engine !== 'shadiao-bear';
   return false;
 }
+
+document.querySelectorAll('input[name="tab2-ai-mode"]').forEach((radio) => {
+  radio.addEventListener('change', async () => {
+    const val = radio.value;
+    state.tab2ForceLegacyDev = val === 'legacy_dev';
+    syncTab2ModeSelectorUi();
+    if (val === 'gemini_web' || val === 'hybrid') {
+      try {
+        const res = await post('/api/llm/config', { aiExecutionMode: val });
+        if (res.ok && state.overview?.llm) {
+          state.overview.llm.aiExecutionMode = res.aiExecutionMode;
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+    applyBridgeText();
+    updatePrompt();
+  });
+});
+
+['#f-auto-story', '#f-auto-audio', '#f-auto-assets', '#f-auto-stills', '#f-shadiao-batch-topics'].forEach((sel) => {
+  $(sel)?.addEventListener('input', () => updatePrompt());
+  $(sel)?.addEventListener('change', () => updatePrompt());
+});
 
 function applyBridgeText() {
   if (!state.overview) return;
@@ -5334,6 +5743,7 @@ function applyBridgeText() {
   document.querySelectorAll('#llm-mode-switch button').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.llmMode === mode));
   });
+  syncTab2ModeSelectorUi();
   const dotState = gwStatus.busy ? 'busy' : gwStatus.loggedIn ? 'on' : 'off';
   ['#gemini-web-dot', '#gemini-web-dot-modal'].forEach((sel) => {
     const dot = $(sel);
@@ -5344,11 +5754,12 @@ function applyBridgeText() {
     const dot = $(sel);
     if (dot) dot.dataset.state = agDotState;
   });
+  const tabChoice = getTab2SelectedAiChoice();
   const hSend = $('#h-send');
   const sendBtn = $('#send-ag');
-  if (isGwForThisEngine) {
+  if (isGwForThisEngine || tabChoice === 'gemini_web') {
     const enhTag = llm.geminiWebEnhanced !== false ? ' · Enhanced' : '';
-    const modeTag = mode === 'hybrid' ? 'Hybrid → ' : '';
+    const modeTag = mode === 'hybrid' && tabChoice !== 'gemini_web' ? 'Hybrid → ' : '';
     if (hSend) hSend.textContent = getUiLang() === 'en' ? `Send to ${modeTag}Gemini Web` : `Gửi cho ${modeTag}Gemini Web`;
     if (sendBtn) {
       sendBtn.textContent = getUiLang() === 'en'
@@ -5356,30 +5767,28 @@ function applyBridgeText() {
         : `🌐 Gửi ${modeTag}Gemini Web${enhTag} & Tự chạy (0 token AGY)`;
     }
     $('#send-hint').textContent = gwStatus.loggedIn
-      ? (mode === 'hybrid'
-          ? `Đang bật 🔀 Hybrid (${curEngine} → Gemini Web${enhTag}, 0 token AGY; riêng 3D sẽ tự gửi Antigravity).`
-          : `Đang bật 🌐 Gemini Web${enhTag} (đã đăng nhập sẵn) — Studio sẽ gửi sang Chrome rồi tự chạy validate/audio/stills CLI.`)
+      ? `Đang bật 🌐 Pure Gemini Web${enhTag} — 0 token Antigravity, tự vẽ 1-Thread Story Bible & dừng ở từng mốc duyệt.`
       : 'Đang định tuyến sang Gemini Web nhưng chưa đăng nhập — hãy bấm "⚙️ Cài đặt" trên header và bấm "🔑 Mở Chrome đăng nhập Gemini Web".';
   } else {
-    const isShadiaoHybrid = mode === 'hybrid' && curEngine === 'shadiao-bear';
+    const isShadiaoOneTurn = curEngine === 'shadiao-bear' && tabChoice !== 'legacy_dev';
     if (hSend) {
-      hSend.textContent = isShadiaoHybrid
-        ? 'Gửi cho Hybrid (Antigravity Skill → Gemini Web vẽ ảnh)'
+      hSend.textContent = isShadiaoOneTurn
+        ? 'Gửi cho Antigravity 1-Turn (~18K tok) → Local Queue'
         : mode === 'hybrid'
           ? 'Gửi cho Hybrid → Antigravity (3D)'
           : t('hSend');
     }
     if (sendBtn) {
-      sendBtn.textContent = isShadiaoHybrid
-        ? (getUiLang() === 'en' ? '🔀 Hybrid: 1-Shot Flash Writer → Local 0-Tok Pipeline' : '🔀 Hybrid: 1-Shot Flash viết DSL → Local tự chạy 0-Token')
+      sendBtn.textContent = isShadiaoOneTurn
+        ? (getUiLang() === 'en' ? '🔀 AGY 1-Turn Flash Writer (~18K) → Local Pipeline' : '🔀 AGY 1-Turn Flash viết DSL (~18K) → Local tự chạy 0-Token')
         : mode === 'hybrid'
           ? (getUiLang() === 'en' ? '⚡ Send 3D to Antigravity (Hybrid)' : '⚡ Gửi Antigravity dựng 3D (Hybrid)')
           : t('btnSendAg');
     }
-    $('#send-hint').textContent = isShadiaoHybrid
-      ? 'Đang bật 🔀 Hybrid 1-Shot tối ưu >300× token: Antigravity Flash chỉ đọc WRITER_PACK.md & viết story.dsl (1–2 turns) → Local Queue tự chạy 0-token toàn bộ (compile → audio → Gemini Web paint → QA → Render MP4 → STUDIO_MEMORY).'
+    $('#send-hint').textContent = isShadiaoOneTurn
+      ? 'Chế độ 1-Turn tối ưu ~400× token (0 read_file, 1 lượt viết story.dsl rồi DỪNG) → Local Queue tự chạy Audio, vẽ 1-Thread Gemini Web, QA & Render ở 0 AGY token.'
       : mode === 'hybrid'
-        ? 'Đang bật 🔀 Hybrid: mọi engine còn lại + 5 Subagent chạy mặc định qua Local 0-Token + Gemini Web / Flash-Lite API; chỉ dùng Antigravity Subagent khi chọn mode Antigravity thủ công.'
+        ? 'Đang bật 🔀 Hybrid: mọi engine còn lại + 5 Subagent chạy mặc định qua Local 0-Token + Gemini Web / Flash-Lite API.'
         : (on ? t('sendOnlineHint') : t('sendOfflineHint'));
   }
 }
@@ -5440,6 +5849,39 @@ $('#btn-blind-qa-web')?.addEventListener('click', () => {
         toast(`Blind QA xong: ${out.qa.verdict}`);
       } else {
         toast(out.error || 'Chấm QA thất bại.', 'error');
+      }
+    } finally {
+      stopPoll?.();
+      task.done();
+    }
+  });
+});
+
+$('#btn-auto-fix-qa')?.addEventListener('click', () => {
+  const epId = state.selectedEpisode;
+  if (!epId) return;
+  const btn = $('#btn-auto-fix-qa');
+  const resBox = $('#blind-qa-result');
+  const opId = `afqa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  withButtonLoading(btn, 'Đang tự động Fix QA (0 AGY tok)…', async () => {
+    const task = startGlobalTask({ title: `Tự động Fix QA (${epId})`, detail: 'Đang chạy Local Alpha Repair + Gemini Web QA…' });
+    let stopPoll = pollServerProgress(opId, (pr) => {
+      task.update?.({ pct: pr.pct, detail: pr.message });
+      if (pr.status !== 'running') { stopPoll?.(); stopPoll = null; }
+    });
+    try {
+      const out = await post(`/api/episodes/${encodeURIComponent(epId)}/auto-fix-qa`, { opId });
+      if (out?.ok) {
+        if (resBox) {
+          resBox.hidden = false;
+          const issueCount = out.qaMetrics?.issueCount ?? 0;
+          const badgeCls = out.verdict === 'PASS' && issueCount === 0 ? 'ok' : 'bad';
+          resBox.innerHTML = `<div><span class="badge ${badgeCls}">${out.verdict}</span> <strong>${out.summary || 'Đã hoàn tất Auto-Fix QA'}</strong> · <span class="hint">Lỗi 0-tok: ${issueCount} · Alpha sửa: ${out.alphaRepaired || 0}</span></div>`;
+        }
+        toast(`🛠 Auto-Fix QA xong: ${out.verdict}`, 'ok');
+        await loadEpisodes?.();
+      } else {
+        toast(out?.error || 'Tự động Fix QA thất bại.', 'error');
       }
     } finally {
       stopPoll?.();
@@ -5679,7 +6121,7 @@ async function boot() {
         suggestId();
         if (topic) $('#f-topic').value = topic;
         if (durationSec) {
-          const clamped = Math.min(300, Math.max(15, Math.round(durationSec)));
+          const clamped = Math.min(1200, Math.max(15, Math.round(durationSec)));
           state.targetDurationSec = clamped;
           $('#f-duration').value = String(clamped);
         }

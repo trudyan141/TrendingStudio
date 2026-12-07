@@ -19,6 +19,28 @@ import { drawShadiaoHud, drawShadiaoSubtitles, drawSpectatorCrowd } from './shad
  *  - 0-Token Auto Sub-Cut + Continuous Cinematic Drift (`camera_25d.js`)
  */
 
+function hasOpaqueCenterOcclusion(tex) {
+  try {
+    const img = tex?.image;
+    if (!img || !img.width || !img.height) return false;
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 36;
+    const ctx = c.getContext('2d');
+    if (!ctx) return false;
+    ctx.drawImage(img, 0, 0, 64, 36);
+    const data = ctx.getImageData(20, 8, 24, 20).data; // Central ~35% stage window
+    let opaque = 0;
+    const total = 24 * 20;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] > 40) opaque++;
+    }
+    return opaque / total > 0.08;
+  } catch {
+    return false;
+  }
+}
+
 function loadTextureAsync(loader, url) {
   if (!url) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -179,9 +201,10 @@ export function createShadiaoStageEngine({ glCanvas, hudCanvas, timeline }) {
         loadTextureAsync(texLoader, spec.foregroundImageUrl),
         loadTextureAsync(texLoader, spec.midPropImageUrl),
       ]);
+      const safeFgTex = fgTex && !hasOpaqueCenterOcclusion(fgTex) ? fgTex : null;
       bgLayerMap.set(bgId, {
         bgTex: bgTex || buildEmergencyFallbackBackdrop(spec),
-        fgTex,
+        fgTex: safeFgTex,
         propTex,
         ambientTint:
           spec.ambientTint ||
@@ -419,6 +442,7 @@ export function createShadiaoStageEngine({ glCanvas, hudCanvas, timeline }) {
         weaponSummon: Boolean(a.weaponSummon),
         defeatFade: Boolean(a.defeatFade),
         mouthState: actorViseme,
+        isSpeaking: isThisSpeaker,
         speakAmp: actorSpeakAmp,
         bodyTilt: m.bodyTilt,
         headTilt: m.headTilt,
@@ -453,6 +477,7 @@ export function createShadiaoStageEngine({ glCanvas, hudCanvas, timeline }) {
       actorBounds: { minX, maxX, count: activeActors.length, hasSystem: hasSystemActor },
       shakeStrength: shot.shakeStrength || 0,
       hitStopAtRatio: shot.hitStopAtRatio,
+      isOutro: Boolean(shot.isOutroCta),
     });
 
     // 4) Update 2.5D Distant Zombie Horde Layer ONLY on outdoor panic scenes (NEVER draw gossip audience heads in zombie!)
@@ -575,12 +600,43 @@ export function createShadiaoStageEngine({ glCanvas, hudCanvas, timeline }) {
 
     // Compute screen-space actor bounds BEFORE HUD & 2D VFX so System Hologram / VFX align cleanly!
     const visibleActorBounds = [];
+    const actorHeads = [];
     const projVec = new THREE.Vector3();
     const projHead = new THREE.Vector3();
     const projAtk = new THREE.Vector3(hasAttacker ? attackerX : speakerX, 1.55, 0.25).project(camera);
     const projTgt = new THREE.Vector3(hasTarget ? targetX : hasAttacker ? -attackerX : -speakerX, 1.55, 0.25).project(camera);
     const projSummon =
       summonWorldX !== null ? new THREE.Vector3(summonWorldX, summonWorldY, 0.25).project(camera) : null;
+    for (const a of activeActors) {
+      const rig = rigs.get(a.id);
+      if (!rig || !rig.mesh.visible) continue;
+      const charScaleY = Math.max(0.5, Number(rig.mesh.scale?.y || a.scale || 1));
+      projVec.copy(rig.mesh.position).add(new THREE.Vector3(0, 1.55 * charScaleY, 0)).project(camera);
+      projHead.copy(rig.mesh.position).add(new THREE.Vector3(0, 2.75 * charScaleY, 0)).project(camera);
+      const spec = charSpecs[a.id] || {};
+      const ndcX = Number(projVec.x.toFixed(3));
+      const headNdcY = Number(projHead.y.toFixed(3));
+      visibleActorBounds.push({
+        id: a.id,
+        y: Number(rig.mesh.position.y.toFixed(3)),
+        ndcX,
+        ndcY: Number(projVec.y.toFixed(3)),
+        headNdcY,
+        faceBoxY: typeof spec.faceBox?.y === 'number' ? Number(spec.faceBox.y.toFixed(3)) : null,
+        actionFaceBoxY: typeof spec.actionFaceBox?.y === 'number' ? Number(spec.actionFaceBox.y.toFixed(3)) : null,
+        bitmapReady: rig.isBitmapReady(),
+        articulatedNeck: rig.hasArticulatedNeck(),
+        poses: rig.hasMultiPose(),
+      });
+      actorHeads.push({
+        id: a.id,
+        emotion: a.emotion || 'deadpan',
+        isSpeaking: Boolean(spokenActorId && a.id === spokenActorId),
+        facing: a.facing ?? 1,
+        ndcX,
+        headNdcY,
+      });
+    }
     const screenCombatCtx = {
       attackerNdcX: projAtk.x,
       attackerNdcY: projAtk.y,
@@ -589,27 +645,8 @@ export function createShadiaoStageEngine({ glCanvas, hudCanvas, timeline }) {
       attackerWeapon: atkWeapon,
       summonNdcX: projSummon ? projSummon.x : undefined,
       summonNdcY: projSummon ? projSummon.y : undefined,
+      actorHeads,
     };
-    for (const a of activeActors) {
-      const rig = rigs.get(a.id);
-      if (!rig || !rig.mesh.visible) continue;
-      const charScaleY = Math.max(0.5, Number(rig.mesh.scale?.y || a.scale || 1));
-      projVec.copy(rig.mesh.position).add(new THREE.Vector3(0, 1.55 * charScaleY, 0)).project(camera);
-      projHead.copy(rig.mesh.position).add(new THREE.Vector3(0, 2.75 * charScaleY, 0)).project(camera);
-      const spec = charSpecs[a.id] || {};
-      visibleActorBounds.push({
-        id: a.id,
-        y: Number(rig.mesh.position.y.toFixed(3)),
-        ndcX: Number(projVec.x.toFixed(3)),
-        ndcY: Number(projVec.y.toFixed(3)),
-        headNdcY: Number(projHead.y.toFixed(3)),
-        faceBoxY: typeof spec.faceBox?.y === 'number' ? Number(spec.faceBox.y.toFixed(3)) : null,
-        actionFaceBoxY: typeof spec.actionFaceBox?.y === 'number' ? Number(spec.actionFaceBox.y.toFixed(3)) : null,
-        bitmapReady: rig.isBitmapReady(),
-        articulatedNeck: rig.hasArticulatedNeck(),
-        poses: rig.hasMultiPose(),
-      });
-    }
 
     // 6) Composite 2D Anime Overlays, Spectator Crowd, Calligraphy HUD, PiP Medallion & Clean Subtitles!
     hudCtx.clearRect(0, 0, fullW, fullH);

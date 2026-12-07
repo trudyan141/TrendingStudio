@@ -248,15 +248,30 @@ function createPieClock3D(params = {}) {
 
 function createBarChart3D(params = {}) {
   const g = new THREE.Group();
-  const values = Array.isArray(params.values) ? params.values.map(Number) : [0.4, 0.72, 1.15, 1.65];
+  const rawVals = params.values;
+  const values = Array.isArray(rawVals)
+    ? rawVals.map(Number)
+    : typeof rawVals === 'string'
+      ? rawVals.split(/[/;]/).map(Number).filter(Number.isFinite)
+      : [0.45, 0.82, 1.25, 1.75];
+  const safeVals = values.length > 0 ? values : [0.45, 0.82, 1.25, 1.75];
   const colors = Array.isArray(params.colors) ? params.colors : ['#64748b', '#38bdf8', '#f59e0b', '#10b981'];
-  const width = Math.max(1.8, values.length * 0.56 + 0.4);
+  const title = String(params.title || params.label || '').trim();
+  const width = Math.max(1.8, safeVals.length * 0.56 + 0.45);
   addOutlinedBox(g, width, 0.14, 0.85, '#1e293b', 0, 0.07, 0);
   addOutlinedBox(g, width, 1.95, 0.08, '#0f172a', 0, 1.05, -0.36);
 
-  const bars = values.map((v, i) => {
+  if (title) {
+    const header = createCrispBadge(width * 0.88, 0.36, '#0f172a', '#38bdf8', [
+      { text: title.slice(0, 26), y: 0.54, color: '#f8fafc', font: '900 76px sans-serif' },
+    ]);
+    header.position.set(0, 2.24, -0.3);
+    g.add(header);
+  }
+
+  const bars = safeVals.map((v, i) => {
     const h = Math.max(0.2, Math.min(2.1, v));
-    const bx = -((values.length - 1) * 0.52) / 2 + i * 0.52;
+    const bx = -((safeVals.length - 1) * 0.52) / 2 + i * 0.52;
     const mat = pbr(colors[i % colors.length], 0.35, 0.22);
     const bar = new THREE.Mesh(new THREE.BoxGeometry(0.34, h, 0.34), mat);
     bar.position.set(bx, 0.14 + h / 2, 0.04);
@@ -276,23 +291,25 @@ function createBarChart3D(params = {}) {
 
 function createPriceCounterBoard(params = {}) {
   const g = new THREE.Group();
-  const title = String(params.title ?? 'PROFIT');
-  const display = String(params.display ?? '+200%');
-  const accent = String(params.color ?? '#f59e0b');
-  addOutlinedBox(g, 1.9, 0.14, 0.55, '#334155', 0, 0.07, 0);
-  addCyl(g, 0.06, 0.07, 1.15, 10, '#475569', -0.68, 0.65, 0);
-  addCyl(g, 0.06, 0.07, 1.15, 10, '#475569', 0.68, 0.65, 0);
-  addOutlinedBox(g, 1.85, 0.98, 0.12, '#0f172a', 0, 1.38, 0);
+  const title = String(params.title ?? params.label ?? 'STATUS').replace(/_/g, ' ');
+  const display = String(params.display ?? params.value ?? params.subtitle ?? 'LIVE').replace(/_/g, ' ');
+  const accent = String(params.accent ?? params.color ?? '#f59e0b');
+  addOutlinedBox(g, 1.75, 0.12, 0.48, '#334155', 0, 0.06, 0);
+  addCyl(g, 0.055, 0.065, 0.95, 10, '#475569', -0.62, 0.54, 0);
+  addCyl(g, 0.055, 0.065, 0.95, 10, '#475569', 0.62, 0.54, 0);
+  addOutlinedBox(g, 1.72, 0.86, 0.12, '#0f172a', 0, 1.18, 0);
 
-  const badge = createCrispBadge(1.72, 0.84, '#0f172a', accent, [
-    { text: title, y: 0.3, color: '#cbd5e1', font: '700 72px sans-serif' },
-    { text: display, y: 0.68, color: accent, font: '900 132px sans-serif' },
+  const dispFontSize = display.length > 14 ? 76 : display.length > 8 ? 96 : 122;
+  const titleFontSize = title.length > 18 ? 54 : 68;
+  const badge = createCrispBadge(1.6, 0.74, '#0f172a', accent, [
+    { text: title.slice(0, 26), y: 0.3, color: '#cbd5e1', font: `700 ${titleFontSize}px sans-serif` },
+    { text: display.slice(0, 22), y: 0.68, color: accent, font: `900 ${dispFontSize}px sans-serif` },
   ]);
-  badge.position.set(0, 1.38, 0.075);
+  badge.position.set(0, 1.18, 0.075);
   g.add(badge);
 
   return finalizeGadget(g, 'prop', (t) => {
-    badge.position.y = 1.38 + Math.sin(t * 2.2) * 0.015;
+    badge.position.y = 1.18 + Math.sin(t * 2.2) * 0.015;
   });
 }
 
@@ -665,13 +682,34 @@ function createFloatingArrow3D(params = {}) {
 
 function createWarningSignPost(params = {}) {
   const g = new THREE.Group();
-  const label = String(params.label ?? '!');
-  addCyl(g, 0.055, 0.065, 2.1, 10, '#64748b', 0, 1.05, 0);
-  const badge = createCrispBadge(0.72, 0.72, '#facc15', '#0f172a', [
-    { text: label, y: 0.54, color: '#0f172a', font: '900 320px sans-serif' },
-  ]);
-  badge.position.set(0, 2.05, 0.07);
-  g.add(badge);
+  const rawLabel = String(params.label ?? params.title ?? 'NOTICE').replace(/_/g, ' ');
+  const sub = String(params.subtitle ?? params.sub ?? '').replace(/_/g, ' ');
+  const bg = String(params.bgColor ?? params.color ?? '#facc15');
+  const isLong = rawLabel.length > 3 || Boolean(sub);
+  addCyl(g, 0.055, 0.065, 2.0, 10, '#475569', 0, 1.0, 0);
+  addOutlinedBox(g, 0.42, 0.08, 0.42, '#334155', 0, 0.04, 0);
+
+  if (isLong) {
+    const w = Math.min(1.85, Math.max(1.15, rawLabel.length * 0.11));
+    const h = sub ? 0.72 : 0.56;
+    const fSize = rawLabel.length > 16 ? 56 : rawLabel.length > 10 ? 74 : 96;
+    addOutlinedBox(g, w + 0.08, h + 0.08, 0.09, '#0f172a', 0, 1.98, 0);
+    const lines = sub
+      ? [
+          { text: rawLabel.slice(0, 24), y: 0.36, color: '#0f172a', font: `900 ${fSize}px sans-serif` },
+          { text: sub.slice(0, 28), y: 0.72, color: '#7f1d1d', font: '800 56px sans-serif' },
+        ]
+      : [{ text: rawLabel.slice(0, 24), y: 0.54, color: '#0f172a', font: `900 ${fSize}px sans-serif` }];
+    const badge = createCrispBadge(w, h, bg, '#0f172a', lines);
+    badge.position.set(0, 1.98, 0.055);
+    g.add(badge);
+  } else {
+    const badge = createCrispBadge(0.76, 0.76, bg, '#0f172a', [
+      { text: rawLabel, y: 0.54, color: '#0f172a', font: '900 260px sans-serif' },
+    ]);
+    badge.position.set(0, 2.02, 0.07);
+    g.add(badge);
+  }
   return finalizeGadget(g, 'pole');
 }
 

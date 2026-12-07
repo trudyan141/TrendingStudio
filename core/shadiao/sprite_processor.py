@@ -169,7 +169,7 @@ def clean_cutout_rgba(img_path: Path, prefer_vision: bool = True) -> np.ndarray:
     return rgba
 
 
-def normalize_sprite_canvas(rgba: np.ndarray, out_w: int = 1024, out_h: int = 1280, pad_bottom: int = 28) -> np.ndarray:
+def normalize_sprite_canvas(rgba: np.ndarray, out_w: int = 1024, out_h: int = 1280, pad_bottom: int = 4) -> np.ndarray:
     """Crops tightly around opaque pixels and grounds the character strictly at y = out_h - pad_bottom."""
     alpha = rgba[:, :, 3]
     ys, xs = np.where(alpha > 24)
@@ -379,6 +379,7 @@ def detect_face_and_bangs(canvas_rgba: np.ndarray, bangs_out_path: Path | None =
     mouth_x = fx + fw * 0.5
     mouth_y = fy + fh * 0.72
     mouth_skin_hex = skin_hex
+    has_prebaked_open_mouth = False
     try:
         roi_my0 = max(0, fy)
         roi_my1 = min(h, fy + int(fh * 1.15))
@@ -445,40 +446,116 @@ def detect_face_and_bangs(canvas_rgba: np.ndarray, bangs_out_path: Path | None =
             best_my_rel = target_my
             best_mx_rel = eye_mid_x
             if band_y1 > band_y0 + 3:
-                for ry in range(band_y0, band_y1):
-                    xs_ok = np.where(
-                        (inner_skin[ry, :] > 0) & (np.abs(np.arange(inner_skin.shape[1]) - eye_mid_x) <= c_w * 0.16)
-                    )[0]
-                    if len(xs_ok) < 4:
-                        continue
-                    darkness = np.maximum(0.0, skin_lum - m_gray[ry, xs_ok])
-                    peak_d = float(darkness.max())
-                    if peak_d < 22.0:
-                        continue
-                    # Weighted centroid of the mouth stroke pixels on this row (centers wide smirks accurately!)
-                    strong = darkness >= (peak_d * 0.55)
-                    px_rel = float(xs_ok[strong].mean()) if np.any(strong) else float(xs_ok[int(np.argmax(darkness))])
-                    dist_pen = abs(ry - target_my) * 0.55 + abs(px_rel - eye_mid_x) * 0.85
-                    score = peak_d - dist_pen
-                    if score > best_score:
-                        best_score = score
-                        best_my_rel = float(ry)
-                        best_mx_rel = px_rel
+                # 1) Priority: detect bright white-teeth grin cluster via HSV (low sat, high val) so wide smirks center 100%
+                band_bgr = m_bgr[band_y0:band_y1, :]
+                band_hsv = cv2.cvtColor(band_bgr, cv2.COLOR_BGR2HSV)
+                x_coords = np.arange(inner_skin.shape[1])[None, :]
+                search_mask = (inner_skin[band_y0:band_y1, :] > 0) & (np.abs(x_coords - eye_mid_x) <= c_w * 0.28)
+                teeth_bin = ((band_hsv[:, :, 1] < 45) & (band_hsv[:, :, 2] > 205) & search_mask).astype(np.uint8) * 255
+                teeth_bin = cv2.morphologyEx(teeth_bin, cv2.MORPH_CLOSE, np.ones((3, 7), np.uint8))
+                n_t, _, st_t, _ = cv2.connectedComponentsWithStats(teeth_bin, connectivity=8)
+                if n_t > 1:
+                    for tlbl in range(1, n_t):
+                        ta = int(st_t[tlbl, cv2.CC_STAT_AREA])
+                        if ta < 40:
+                            continue
+                        tx_c = float(st_t[tlbl, cv2.CC_STAT_LEFT]) + float(st_t[tlbl, cv2.CC_STAT_WIDTH]) * 0.5
+                        ty_c = float(band_y0) + float(st_t[tlbl, cv2.CC_STAT_TOP]) + float(st_t[tlbl, cv2.CC_STAT_HEIGHT]) * 0.5
+                        t_score = 200.0 + min(200.0, float(ta)) - abs(ty_c - target_my) * 1.2 - abs(tx_c - eye_mid_x) * 0.5
+                        if t_score > best_score:
+                            best_score = t_score
+                            best_my_rel = ty_c
+                            best_mx_rel = tx_c
+
+                # 2) Fallback: dark mouth line + bright edge energy
+                band_gray = m_gray[band_y0:band_y1, :]
+                dark_e = np.maximum(0.0, skin_lum - band_gray)
+                white_e = np.maximum(0.0, band_gray - skin_lum - 10.0) * 1.25
+                mouth_energy = dark_e + white_e
+                mouth_bin = ((mouth_energy >= 20.0) & search_mask).astype(np.uint8) * 255
+                mouth_bin = cv2.morphologyEx(mouth_bin, cv2.MORPH_CLOSE, np.ones((5, 9), np.uint8))
+                n_m, _, st_m, _ = cv2.connectedComponentsWithStats(mouth_bin, connectivity=8)
+                if n_m > 1 and best_score < 0:
+                    for mlbl in range(1, n_m):
+                        ma = int(st_m[mlbl, cv2.CC_STAT_AREA])
+                        if ma < 6:
+                            continue
+                        mx_c = float(st_m[mlbl, cv2.CC_STAT_LEFT]) + float(st_m[mlbl, cv2.CC_STAT_WIDTH]) * 0.5
+                        my_c = float(band_y0) + float(st_m[mlbl, cv2.CC_STAT_TOP]) + float(st_m[mlbl, cv2.CC_STAT_HEIGHT]) * 0.5
+                        dist_pen = abs(my_c - target_my) * 0.9 + abs(mx_c - eye_mid_x) * 0.55
+                        comp_score = min(120.0, float(ma)) * 0.65 - dist_pen
+                        if comp_score > best_score:
+                            best_score = comp_score
+                            best_my_rel = my_c
+                            best_mx_rel = mx_c
+                if best_score < 0:
+                    for ry in range(band_y0, band_y1):
+                        xs_ok = np.where(
+                            (inner_skin[ry, :] > 0) & (np.abs(np.arange(inner_skin.shape[1]) - eye_mid_x) <= c_w * 0.22)
+                        )[0]
+                        if len(xs_ok) < 4:
+                            continue
+                        energy_row = mouth_energy[ry - band_y0, xs_ok]
+                        peak_d = float(energy_row.max())
+                        if peak_d < 22.0:
+                            continue
+                        strong = energy_row >= (peak_d * 0.55)
+                        px_rel = float(xs_ok[strong].mean()) if np.any(strong) else float(xs_ok[int(np.argmax(energy_row))])
+                        dist_pen = abs(ry - target_my) * 0.55 + abs(px_rel - eye_mid_x) * 0.85
+                        score = peak_d - dist_pen
+                        if score > best_score:
+                            best_score = score
+                            best_my_rel = float(ry)
+                            best_mx_rel = px_rel
 
             mouth_x = float(roi_mx0) + best_mx_rel
             mouth_y = float(roi_my0) + best_my_rel
-            lx0 = max(0, int(mouth_x) - 18)
-            lx1 = min(w, int(mouth_x) + 18)
-            ly0 = max(0, int(mouth_y) - 14)
-            ly1 = min(h, int(mouth_y) + 14)
-            loc_bgr = canvas_rgba[ly0:ly1, lx0:lx1, :3]
-            loc_a = alpha[ly0:ly1, lx0:lx1]
-            if loc_bgr.size > 0:
+            # Hard anatomical clamp: mouth MUST stay inside lower faceBox (never drop onto collar/chest!)
+            mouth_x = max(float(fx + fw * 0.28), min(float(fx + fw * 0.72), mouth_x))
+            mouth_y = max(float(fy + fh * 0.56), min(float(min(int(h * 0.42), fy + int(fh * 0.94))), mouth_y))
+
+            # Sample chin/mouth skin from annular ring (8..28px) around mouthAnchor without rejecting warm/shaded chins!
+            lx0 = max(0, int(mouth_x) - 28)
+            lx1 = min(w, int(mouth_x) + 28)
+            ly0 = max(0, int(mouth_y) - 22)
+            ly1 = min(h, int(mouth_y) + 24)
+            loc_rgba = canvas_rgba[ly0:ly1, lx0:lx1]
+            if loc_rgba.size > 0:
+                loc_bgr = loc_rgba[:, :, :3]
+                loc_a = loc_rgba[:, :, 3]
+                loc_hsv = cv2.cvtColor(loc_bgr, cv2.COLOR_BGR2HSV)
+                loc_ycrcb = cv2.cvtColor(loc_bgr, cv2.COLOR_BGR2YCrCb)
+                yy_l, xx_l = np.mgrid[ly0:ly1, lx0:lx1]
+                r2 = (xx_l.astype(np.float32) - mouth_x) ** 2 + (yy_l.astype(np.float32) - mouth_y) ** 2
+                ring_mask = (r2 >= 64.0) & (r2 <= 784.0)
+                not_white_teeth = ~((loc_hsv[:, :, 1] < 26) & (loc_hsv[:, :, 2] > 232))
+                not_dark_ink = loc_ycrcb[:, :, 0] > 92
+                skin_chrom = (loc_ycrcb[:, :, 1] >= 124) & (loc_ycrcb[:, :, 1] <= 174) & (loc_ycrcb[:, :, 2] >= 80) & (loc_ycrcb[:, :, 2] <= 136)
                 loc_dist = np.linalg.norm(loc_bgr.astype(np.float32) - skin_vec_m[None, None, :], axis=2)
-                loc_pts = loc_bgr[(loc_a > 200) & (loc_dist < 42.0)]
-                if len(loc_pts) >= 12:
-                    lmed = np.median(loc_pts, axis=0).astype(int)
+                ring_pts = loc_bgr[(loc_a > 200) & ring_mask & not_white_teeth & not_dark_ink & skin_chrom & (loc_dist < 120.0)]
+                if len(ring_pts) < 16:
+                    ring_pts = loc_bgr[(loc_a > 200) & ring_mask & not_white_teeth & not_dark_ink & (loc_dist < 130.0)]
+                if len(ring_pts) >= 12:
+                    lmed = np.median(ring_pts, axis=0).astype(int)
                     mouth_skin_hex = f"#{lmed[2]:02x}{lmed[1]:02x}{lmed[0]:02x}"
+
+            # Detect pre-baked open mouth (white teeth or dark open cavity at mouth center)
+            ix0 = max(0, int(mouth_x) - 14)
+            ix1 = min(w, int(mouth_x) + 14)
+            iy0 = max(0, int(mouth_y) - 10)
+            iy1 = min(h, int(mouth_y) + 10)
+            inner_rgba = canvas_rgba[iy0:iy1, ix0:ix1]
+            if inner_rgba.size > 0:
+                in_bgr = inner_rgba[:, :, :3]
+                in_a = inner_rgba[:, :, 3] > 180
+                in_hsv = cv2.cvtColor(in_bgr, cv2.COLOR_BGR2HSV)
+                in_lum = cv2.cvtColor(in_bgr, cv2.COLOR_BGR2YCrCb)[:, :, 0].astype(np.float32)
+                chin_lum = float(cv2.cvtColor(np.uint8([[[int(mouth_skin_hex[5:7], 16), int(mouth_skin_hex[3:5], 16), int(mouth_skin_hex[1:3], 16)]]]), cv2.COLOR_BGR2YCrCb)[0, 0, 0])
+                teeth_px = in_a & (in_hsv[:, :, 1] < 36) & (in_hsv[:, :, 2] > 224) & (in_lum > chin_lum + 24.0)
+                cavity_px = in_a & (in_lum < 72.0)
+                in_tot = max(1, int(np.count_nonzero(in_a)))
+                if (np.count_nonzero(teeth_px) + np.count_nonzero(cavity_px)) / in_tot > 0.07:
+                    has_prebaked_open_mouth = True
     except Exception:
         pass
 
@@ -491,9 +568,11 @@ def detect_face_and_bangs(canvas_rgba: np.ndarray, bangs_out_path: Path | None =
         },
         "mouthAnchor": {
             "x": round(max(0.05, min(0.95, mouth_x / w)), 4),
-            "y": round(max(0.05, min(0.55, mouth_y / h)), 4),
+            "y": round(max(0.05, min(0.42, mouth_y / h)), 4),
         },
-        "skinColor": mouth_skin_hex,
+        "skinColor": skin_hex,
+        "mouthSkinColor": mouth_skin_hex,
+        "hasPrebakedOpenMouth": has_prebaked_open_mouth,
         "headAnchorY": round((fy + fh * 0.48) / h, 4),
         "hasBangsMask": has_bangs,
         "hasBeard": has_beard,
@@ -588,6 +667,10 @@ def rig_existing_character(front_path: Path, action_path: Path | None, out_dir: 
             meta["actionFaceBox"] = act_meta["faceBox"]
             if act_meta.get("mouthAnchor"):
                 meta["actionMouthAnchor"] = act_meta["mouthAnchor"]
+            if act_meta.get("skinColor"):
+                meta["actionSkinColor"] = act_meta["skinColor"]
+            if act_meta.get("mouthSkinColor"):
+                meta["actionMouthSkinColor"] = act_meta["mouthSkinColor"]
             if act_meta.get("hasBangsMask") and act_bangs_path.exists():
                 res["actionBangsMaskPath"] = str(act_bangs_path)
             res["poses"]["action"] = str(action_path)
@@ -656,6 +739,10 @@ def split_three_pose_sheet(sheet_path: Path, out_dir: Path, prefix: str) -> dict
                 result.setdefault("rigMeta", {})["actionFaceBox"] = act_meta["faceBox"]
                 if act_meta.get("mouthAnchor"):
                     result["rigMeta"]["actionMouthAnchor"] = act_meta["mouthAnchor"]
+                if act_meta.get("skinColor"):
+                    result["rigMeta"]["actionSkinColor"] = act_meta["skinColor"]
+                if act_meta.get("mouthSkinColor"):
+                    result["rigMeta"]["actionMouthSkinColor"] = act_meta["mouthSkinColor"]
                 if act_meta.get("hasBangsMask"):
                     result["actionBangsMaskPath"] = str(act_bangs_path)
 
@@ -678,6 +765,8 @@ def process_single_character(in_path: Path, out_dir: Path, prefix: str, pose: st
             "rigMeta": {
                 "actionFaceBox": act_meta["faceBox"],
                 "actionMouthAnchor": act_meta.get("mouthAnchor"),
+                "actionSkinColor": act_meta.get("skinColor"),
+                "actionMouthSkinColor": act_meta.get("mouthSkinColor"),
                 "hasBeard": act_meta.get("hasBeard", False),
             },
         }
@@ -739,6 +828,127 @@ def process_overlay_or_prop(in_path: Path, out_path: Path, mode: str) -> dict:
     return {"outPath": str(out_path), "width": int(rgba.shape[1]), "height": int(rgba.shape[0])}
 
 
+def check_alpha_quality(rgba: np.ndarray) -> dict:
+    """Verify 4 corners are transparent and opaque ratio is within valid cutout bounds."""
+    h, w = rgba.shape[:2]
+    alpha = rgba[:, :, 3]
+    corners = [
+        int(alpha[0, 0]),
+        int(alpha[0, max(0, w - 1)]),
+        int(alpha[max(0, h - 1), 0]),
+        int(alpha[max(0, h - 1), max(0, w - 1)]),
+    ]
+    corner_max = max(corners)
+    corners_transparent = corner_max < 15
+    opaque_ratio = float(np.count_nonzero(alpha > 32)) / float(max(1, h * w))
+    alpha_ok = corners_transparent and (0.06 <= opaque_ratio <= 0.85)
+    return {
+        "cornersTransparent": corners_transparent,
+        "cornerMaxAlpha": corner_max,
+        "opaqueRatio": round(opaque_ratio, 4),
+        "alphaOk": alpha_ok,
+    }
+
+
+def process_papercut_standee(
+    in_path: Path,
+    out_path: Path,
+    outline_px: int = 4,
+    max_height: int = 768,
+    extract_rig_meta: bool = False,
+    rig_out_path: Path | None = None,
+) -> dict:
+    """
+    Mini-Diorama Paper-Cut 2.5D Processor (`paper-cut` mode):
+    Removes chroma-green (#00FF00) or white background via `clean_cutout_rgba`, tight-crops,
+    resizes cleanly, adds crisp off-white paper-sticker outline (2-5px), verifies 4-corner
+    alpha quality, and optionally extracts `rigMeta` (`mouthAnchor`, `skinColor`, `hasBeard`).
+    """
+    rgba = clean_cutout_rgba(in_path, prefer_vision=True)
+    # Fallback: if Apple Vision failed to clear corners, retry with strict border flood-fill
+    q0 = check_alpha_quality(rgba)
+    if not q0["cornersTransparent"]:
+        bgr = cv2.imread(str(in_path), cv2.IMREAD_COLOR)
+        if bgr is not None:
+            rgba = chroma_or_white_cutout(bgr, "auto")
+
+    alpha = rgba[:, :, 3]
+    ys, xs = np.where(alpha > 28)
+    if len(xs) > 0:
+        pad = max(8, outline_px * 3)
+        y0 = max(0, int(ys.min()) - pad)
+        y1 = min(rgba.shape[0], int(ys.max()) + 1 + pad)
+        x0 = max(0, int(xs.min()) - pad)
+        x1 = min(rgba.shape[1], int(xs.max()) + 1 + pad)
+        rgba = rgba[y0:y1, x0:x1]
+
+    # Resize down if huge so Three.js WebGL textures stay crisp & fast
+    h, w = rgba.shape[:2]
+    if h > max_height and max_height > 64:
+        scale = max_height / float(h)
+        rgba = cv2.resize(rgba, (max(1, int(w * scale)), max_height), interpolation=cv2.INTER_AREA)
+
+    if outline_px > 0:
+        h, w = rgba.shape[:2]
+        pad = outline_px + 4
+        padded = np.zeros((h + pad * 2, w + pad * 2, 4), dtype=np.uint8)
+        padded[pad:pad + h, pad:pad + w] = rgba
+        mask = (padded[:, :, 3] > 60).astype(np.uint8) * 255
+        k = outline_px * 2 + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        dilated = cv2.dilate(mask, kernel, iterations=1)
+        dilated = cv2.GaussianBlur(dilated, (3, 3), 0.6)
+
+        # Composite original sprite over crisp off-white paper-cut border (#FAF8F5)
+        out = np.zeros_like(padded)
+        out[:, :, 0] = 245  # B
+        out[:, :, 1] = 248  # G
+        out[:, :, 2] = 250  # R
+        out[:, :, 3] = dilated
+
+        fg_a = (padded[:, :, 3].astype(np.float32) / 255.0)[:, :, None]
+        bg_a = (out[:, :, 3].astype(np.float32) / 255.0)[:, :, None]
+        comp_rgb = padded[:, :, :3].astype(np.float32) * fg_a + out[:, :, :3].astype(np.float32) * (1.0 - fg_a)
+        comp_a = np.clip(fg_a + bg_a * (1.0 - fg_a), 0.0, 1.0)
+        out[:, :, :3] = np.clip(comp_rgb, 0, 255).astype(np.uint8)
+        out[:, :, 3] = np.clip(comp_a[:, :, 0] * 255.0, 0, 255).astype(np.uint8)
+        rgba = out
+
+    alpha_stats = check_alpha_quality(rgba)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out_path), rgba)
+
+    result = {
+        "outPath": str(out_path),
+        "width": int(rgba.shape[1]),
+        "height": int(rgba.shape[0]),
+        "outlinePx": int(outline_px),
+        **alpha_stats,
+    }
+
+    if extract_rig_meta:
+        try:
+            meta = detect_face_and_bangs(rgba, bangs_out_path=None)
+            rig_meta = {
+                "faceBox": meta.get("faceBox"),
+                "mouthAnchor": meta.get("mouthAnchor"),
+                "skinColor": meta.get("skinColor"),
+                "mouthSkinColor": meta.get("mouthSkinColor"),
+                "hasBeard": bool(meta.get("hasBeard", False)),
+                "hasPrebakedOpenMouth": bool(meta.get("hasPrebakedOpenMouth", False)),
+                "width": int(rgba.shape[1]),
+                "height": int(rgba.shape[0]),
+            }
+            result["rigMeta"] = rig_meta
+            target_rig = rig_out_path or out_path.with_suffix(".rig.json")
+            target_rig.write_text(json.dumps(rig_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            result["rigMetaPath"] = str(target_rig)
+        except Exception as e:
+            result["rigMetaError"] = str(e)
+
+    return result
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -765,6 +975,17 @@ def main():
     p_rig.add_argument("--out-dir", required=True)
     p_rig.add_argument("--prefix", required=True)
 
+    p_pc = sub.add_parser("paper-cut")
+    p_pc.add_argument("--in", dest="inp", required=True)
+    p_pc.add_argument("--out", required=True)
+    p_pc.add_argument("--outline-px", type=int, default=4)
+    p_pc.add_argument("--max-height", type=int, default=768)
+    p_pc.add_argument("--rig-meta", action="store_true", help="Extract mouthAnchor, skinColor, hasBeard into .rig.json")
+    p_pc.add_argument("--rig-out", default="")
+
+    p_ca = sub.add_parser("check-alpha")
+    p_ca.add_argument("--in", dest="inp", required=True)
+
     args = p.parse_args()
     if args.cmd == "split-sheet":
         out = split_three_pose_sheet(Path(args.inp), Path(args.out_dir), args.prefix)
@@ -772,6 +993,23 @@ def main():
         out = process_single_character(Path(args.inp), Path(args.out_dir), args.prefix, pose=args.pose)
     elif args.cmd == "rig-existing":
         out = rig_existing_character(Path(args.front), Path(args.action) if args.action else None, Path(args.out_dir), args.prefix)
+    elif args.cmd == "paper-cut":
+        out = process_papercut_standee(
+            Path(args.inp),
+            Path(args.out),
+            outline_px=args.outline_px,
+            max_height=args.max_height,
+            extract_rig_meta=bool(args.rig_meta),
+            rig_out_path=Path(args.rig_out) if args.rig_out else None,
+        )
+    elif args.cmd == "check-alpha":
+        img = cv2.imread(str(args.inp), cv2.IMREAD_UNCHANGED)
+        if img is None:
+            out = {"alphaOk": False, "error": f"Cannot read image: {args.inp}"}
+        elif img.ndim < 3 or img.shape[2] < 4:
+            out = {"alphaOk": False, "cornersTransparent": False, "opaqueRatio": 1.0, "width": int(img.shape[1]), "height": int(img.shape[0])}
+        else:
+            out = {"width": int(img.shape[1]), "height": int(img.shape[0]), **check_alpha_quality(img)}
     else:
         out = process_overlay_or_prop(Path(args.inp), Path(args.out), args.mode)
 

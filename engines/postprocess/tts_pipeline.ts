@@ -43,6 +43,13 @@ export interface SfxEvent {
   volume?: number;
 }
 
+interface SpeechSegment {
+  speakerId: string;
+  text: string;
+  startSec?: number;
+  endSec?: number;
+}
+
 interface ScriptScene {
   id: number;
   beat: string;
@@ -51,6 +58,7 @@ interface ScriptScene {
   speaker: string;
   dialogueActor?: string;
   dialogueStartWordIndex?: number;
+  speechSegments?: SpeechSegment[];
   emotion?: string;
   prop_sign?: string;
   transition?: MotionTransitionId | string;
@@ -69,6 +77,12 @@ interface ScriptFile {
   title: string;
   engine?: VideoEngine;
   world?: string;
+  characterStyle?: string;
+  storyStyle?: string;
+  storyMode?: string;
+  hostVaultId?: string;
+  styleConfig?: Record<string, unknown>;
+  captionStyle?: Record<string, unknown>;
   motion?: MotionConfig;
   ai?: AiVideoConfig;
   shadiao?: ShadiaoConfig;
@@ -102,6 +116,12 @@ export interface Timeline {
   engine: VideoEngine;
   language?: string;
   world?: string;
+  characterStyle?: string;
+  storyStyle?: string;
+  storyMode?: string;
+  hostVaultId?: string;
+  styleConfig?: Record<string, unknown>;
+  captionStyle?: Record<string, unknown>;
   motion?: MotionConfig;
   ai?: AiVideoConfig;
   shadiao?: ShadiaoConfig;
@@ -159,13 +179,14 @@ function buildSceneSubtitleChunks(sceneId: number, words: WordBoundary[], sceneE
 
 interface PlannedSegment {
   sceneIndex: number;
+  speakerId: string;
   text: string;
   voiceId: string;
   pauseAfterMs: number;
   isDialoguePart: boolean;
 }
 
-function buildSceneSegments(
+export function buildSceneSegments(
   scene: ScriptScene,
   sceneIndex: number,
   voiceMap: Record<string, string>,
@@ -173,7 +194,28 @@ function buildSceneSegments(
   enableDialogueSplit: boolean,
   pauseMs: number
 ): PlannedSegment[] {
-  const mainVoice = voiceMap[scene.speaker] ?? defaultVoice;
+  // Multi-speaker segments inside the same scene (narrator vs direct cast dialogue)
+  if (enableDialogueSplit && Array.isArray(scene.speechSegments) && scene.speechSegments.length > 0) {
+    const validSegs = scene.speechSegments.filter((s) => typeof s.text === 'string' && s.text.trim().length > 0);
+    if (validSegs.length > 0) {
+      return validSegs.map((seg, idx) => {
+        const spId = (seg.speakerId || scene.speaker || 'narrator').trim();
+        const voiceId = voiceMap[spId] ?? defaultVoice;
+        const isLastInScene = idx === validSegs.length - 1;
+        return {
+          sceneIndex,
+          speakerId: spId,
+          text: seg.text.trim(),
+          voiceId,
+          pauseAfterMs: isLastInScene ? pauseMs : 85,
+          isDialoguePart: spId !== 'narrator',
+        };
+      });
+    }
+  }
+
+  const sceneSpeaker = (scene.speaker || 'narrator').trim();
+  const mainVoice = voiceMap[sceneSpeaker] ?? defaultVoice;
   const words = scene.narration.trim().split(/\s+/).filter(Boolean);
   const splitIdx = scene.dialogueStartWordIndex;
   const dlgActor = scene.dialogueActor;
@@ -191,6 +233,7 @@ function buildSceneSegments(
     return [
       {
         sceneIndex,
+        speakerId: sceneSpeaker,
         text: words.slice(0, splitIdx).join(' '),
         voiceId: mainVoice,
         pauseAfterMs: 72,
@@ -198,6 +241,7 @@ function buildSceneSegments(
       },
       {
         sceneIndex,
+        speakerId: dlgActor,
         text: words.slice(splitIdx).join(' '),
         voiceId: dlgVoice,
         pauseAfterMs: pauseMs,
@@ -209,15 +253,16 @@ function buildSceneSegments(
   return [
     {
       sceneIndex,
+      speakerId: sceneSpeaker,
       text: scene.narration.trim(),
       voiceId: mainVoice,
       pauseAfterMs: pauseMs,
-      isDialoguePart: false,
+      isDialoguePart: sceneSpeaker !== 'narrator',
     },
   ];
 }
 
-function extractAudioEnvelope30fps(mp3Path: string, fps = 30): number[] {
+function extractAudioEnvelope30fps(mp3Path: string, fps = 30, targetDurationSec?: number): number[] {
   try {
     const sampleRate = 9000; // exact integer multiple of 30fps -> 300 samples/frame
     const samplesPerFrame = Math.floor(sampleRate / fps);
@@ -247,12 +292,17 @@ function extractAudioEnvelope30fps(mp3Path: string, fps = 30): number[] {
     const sorted = rmsArr.filter((v) => v > 0.003).sort((a, b) => a - b);
     const refPeak = sorted.length > 10 ? sorted[Math.floor(sorted.length * 0.92)] : peakRms;
     const denom = Math.max(0.015, refPeak);
-    return rmsArr.map((rms) => {
+    const env = rmsArr.map((rms) => {
       const norm = Math.min(1, rms / denom);
       // Noise gate for pauses/breaths -> crisp closed mouth between words!
       if (norm < 0.09) return 0;
       return Number(Math.pow(norm, 0.82).toFixed(3));
     });
+    if (typeof targetDurationSec === 'number' && targetDurationSec > 0) {
+      const expectedFrames = Math.ceil(targetDurationSec * fps);
+      while (env.length < expectedFrames) env.push(0);
+    }
+    return env;
   } catch {
     return [];
   }
@@ -423,7 +473,7 @@ async function main() {
         });
       }
 
-      const audioEnvelope = extractAudioEnvelope30fps(mp3Path, 30);
+      const audioEnvelope = extractAudioEnvelope30fps(mp3Path, 30, finalDur);
       const timeline = {
         title: script.title,
         engine: script.engine ?? 'threejs-2d3d',
@@ -504,11 +554,20 @@ async function main() {
 
   const rawVoiceDefaults = script.voice_defaults ?? {};
   const normalizedVoiceDefaults: Record<string, string> = {};
+  const normalizeVoiceVal = (val: string): string =>
+    engine === 'edge' && val in VOICE_PRESETS
+      ? VOICE_PRESETS[val as keyof typeof VOICE_PRESETS]
+      : val;
+
+  // Read voices from BOTH `cast[id].voice` AND `voice_defaults` (`voice_defaults` overrides if explicitly edited)
+  for (const [castId, spec] of Object.entries(script.cast ?? {})) {
+    if (spec && typeof spec.voice === 'string' && spec.voice.trim()) {
+      normalizedVoiceDefaults[castId] = normalizeVoiceVal(spec.voice.trim());
+    }
+  }
   for (const [role, val] of Object.entries(rawVoiceDefaults)) {
-    if (engine === 'edge' && val in VOICE_PRESETS) {
-      normalizedVoiceDefaults[role] = VOICE_PRESETS[val as keyof typeof VOICE_PRESETS];
-    } else {
-      normalizedVoiceDefaults[role] = val;
+    if (typeof val === 'string' && val.trim() && role !== 'rate') {
+      normalizedVoiceDefaults[role] = normalizeVoiceVal(val.trim());
     }
   }
 
@@ -572,6 +631,7 @@ async function main() {
     const scene = script.scenes[i];
     const startSec = Number(cursorSec.toFixed(4));
     const sceneWords: WordBoundary[] = [];
+    const timedSegments: SpeechSegment[] = [];
     let dialogueAtSec: number | undefined;
     let lastSpeechEnd = startSec;
 
@@ -580,13 +640,15 @@ async function main() {
       const res = synthResults[pIdx];
       pIdx++;
 
-      if (seg.isDialoguePart) {
-        dialogueAtSec = Number(cursorSec.toFixed(4));
+      const segStartSec = Number(cursorSec.toFixed(4));
+      if (seg.isDialoguePart && dialogueAtSec === undefined) {
+        dialogueAtSec = segStartSec;
       }
       const mappedWords: WordBoundary[] = res.wordBoundaries.map((w) => ({
         text: w.text,
         start: Number((w.start + cursorSec).toFixed(4)),
         end: Number((w.end + cursorSec).toFixed(4)),
+        speakerId: seg.speakerId,
       }));
       sceneWords.push(...mappedWords);
       allWords.push(...mappedWords);
@@ -594,6 +656,12 @@ async function main() {
       audioChunks.push(res.audio);
       cursorSec += res.durationSec;
       lastSpeechEnd = Number(cursorSec.toFixed(4));
+      timedSegments.push({
+        speakerId: seg.speakerId,
+        text: seg.text,
+        startSec: segStartSec,
+        endSec: lastSpeechEnd,
+      });
 
       if (seg.pauseAfterMs > 0) {
         const silenceBuf = createSilentMp3Buffer(seg.pauseAfterMs);
@@ -620,10 +688,11 @@ async function main() {
 
     timelineScenes.push({
       ...scene,
+      ...(timedSegments.length > 0 ? { speechSegments: timedSegments } : {}),
       startSec,
       endSec,
       durationSec: Number((endSec - startSec).toFixed(4)),
-      voiceId: voiceMap[scene.speaker] ?? defaultMale,
+      voiceId: voiceMap[scene.speaker || 'narrator'] ?? defaultMale,
       words: sceneWords,
     });
   }
@@ -643,6 +712,12 @@ async function main() {
     engine: script.engine ?? 'threejs-2d3d',
     language: script.language ?? 'vi',
     world: script.world,
+    ...(script.characterStyle ? { characterStyle: script.characterStyle } : {}),
+    ...(script.storyStyle ? { storyStyle: script.storyStyle } : {}),
+    ...(script.storyMode ? { storyMode: script.storyMode } : {}),
+    ...(script.hostVaultId ? { hostVaultId: script.hostVaultId } : {}),
+    ...(script.styleConfig ? { styleConfig: script.styleConfig } : {}),
+    ...(script.captionStyle ? { captionStyle: script.captionStyle } : {}),
     motion: script.motion,
     ai: script.ai,
     shadiao: script.shadiao,
@@ -725,7 +800,7 @@ async function main() {
       // ignore cleanup
     }
   }
-  const audioEnvelope = extractAudioEnvelope30fps(mp3Path, 30);
+  const audioEnvelope = extractAudioEnvelope30fps(mp3Path, 30, timeline.totalDurationSec);
   const timelineWithMeta = {
     ...timeline,
     ttsEngine: engine,
@@ -756,7 +831,10 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isMainEntry = Boolean(process.argv[1] && /tts_pipeline\.(ts|js|mjs)$/.test(process.argv[1]));
+if (isMainEntry) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

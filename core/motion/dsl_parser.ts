@@ -106,7 +106,7 @@ export function parseMotionDsl(dslText: string): ParsedMotionDsl {
         theme: (THEME_SET.has(rawTheme) ? rawTheme : 'editorial_dark') as MotionThemeId,
         kicker: kv.kicker || (cols[3] && !cols[3].includes('=') ? cols[3] : 'DATA INSIGHT'),
         language: rawLang.startsWith('en') ? 'en' : 'vi',
-        targetDurationSec: Number.isFinite(dur) && dur >= 10 && dur <= 300 ? Math.round(dur) : 45,
+        targetDurationSec: Number.isFinite(dur) && dur >= 8 && dur <= 1200 ? Math.round(dur) : 45,
         bgm: kv.bgm,
         voice: kv.voice,
         subtitleStyle: kv.sub === 'classic_stroke' ? 'classic_stroke' : 'kinetic_pill',

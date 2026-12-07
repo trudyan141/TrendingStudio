@@ -307,23 +307,32 @@ async function main() {
             camera: string;
             hudOverlapHead?: boolean;
             blowoutRatio?: number;
-            actors: Array<{ id: string; y: number; ndcX: number; faceBoxY?: number | null; actionFaceBoxY?: number | null }>;
+            actors: Array<{ id: string; y: number; ndcX: number; headNdcY?: number; faceBoxY?: number | null; actionFaceBoxY?: number | null }>;
           };
 
+          const sc = timeline.scenes.find((x) => Number(x.id) === Number(metrics.sceneId));
           const isSoloClose = metrics.camera === 'closeup_speaker' || metrics.camera === 'crash_zoom' || metrics.camera === 'crash_zoom_punch';
+          const isCombat = Boolean(sc?.shadiaoShot?.isCombat);
+          const isOutro = Boolean(sc?.shadiaoShot?.isOutroCta);
           const visibleActors = metrics.actors || [];
           const frameWarnings: string[] = [];
           for (let ai = 0; ai < visibleActors.length; ai++) {
             const a = visibleActors[ai];
             const absX = Math.abs(a.ndcX);
             if (a.y < -0.02) frameWarnings.push(`actor_below_floor:${a.id}`);
+            if (typeof a.headNdcY === 'number' && a.headNdcY > 0.93) {
+              frameWarnings.push(`head_top_clipped:${a.id}:${a.headNdcY}`);
+            }
             if (typeof a.faceBoxY === 'number' && a.faceBoxY > 0.33) frameWarnings.push(`facebox_too_low:${a.id}:${a.faceBoxY}`);
             if (typeof a.actionFaceBoxY === 'number' && a.actionFaceBoxY > 0.33) frameWarnings.push(`action_facebox_too_low:${a.id}:${a.actionFaceBoxY}`);
-            if (isSoloClose && ai > 0) {
-              // Secondary actor in close-up must be EITHER cleanly inside (<=0.85) OR cleanly off-frame (>=1.15), never half-sliced on edge!
+            if (isOutro && absX > 0.92) {
+              frameWarnings.push(`outro_clipped:${a.id}:${a.ndcX}`);
+            } else if (!isCombat && !isSoloClose && visibleActors.length >= 2 && absX > 0.96) {
+              frameWarnings.push(`actor_offscreen_in_duo:${a.id}:${a.ndcX}`);
+            } else if (isSoloClose && ai > 0) {
               if (absX > 0.85 && absX < 1.15) frameWarnings.push(`actor_edge_clipped:${a.id}`);
-            } else if (absX > 0.85) {
-              frameWarnings.push(`actor_off_center:${a.id}`);
+            } else if (absX > 0.88) {
+              frameWarnings.push(`actor_off_center:${a.id}:${a.ndcX}`);
             }
           }
           if (metrics.hudOverlapHead) frameWarnings.push('hud_overlaps_head');

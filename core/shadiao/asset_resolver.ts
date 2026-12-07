@@ -1,4 +1,6 @@
 import MiniSearch from 'minisearch';
+import { resolveVisualStyleProfile } from '../llm/visual_style_prompts.js';
+import { readTrendSettings } from '../trends/radar.js';
 import { matchBearFacePresetFromText } from './bear_face_catalog.js';
 import {
   cosineFloat32,
@@ -16,6 +18,7 @@ import type {
   ShadiaoBackgroundSpec,
   ShadiaoCharacterSpec,
   ShadiaoGenre,
+  ShadiaoVfxCode,
   VaultAssetCategory,
   VaultAssetItem,
 } from './types.js';
@@ -133,6 +136,7 @@ export function toCleanEnglishVisualDesc(
   const sanitizeSafety = (s: string) =>
     s
       .replace(/\b(blood|bloody|gore|gory|corpse|rotting|decomposed|flesh|kill|murder|loli|nude|naked|zombie corpse)\b/gi, 'stylized mutant')
+      .replace(/\b(smug\s+sneer|evil\s+grin|wide\s+grin|open\s+mouth|baring\s+teeth|laughing|smiling\s+widely|grinning|sneering)\b/gi, 'calm closed-mouth expression')
       .replace(/\s+/g, ' ')
       .trim();
 
@@ -196,13 +200,13 @@ function resolveCharacterGenreActionAndBack(ch: ShadiaoCharacterSpec): {
   if (ch.genre === 'modern') {
     return {
       genreStyle:
-        'High-detail East-Asian modern urban 2D manhua Q-version Chibi illustration (2.3-head proportion), stylish layered streetwear or business outfit, crisp ink outlines, refined cel-shading',
+        'High-detail East-Asian modern urban 2D manhua Q-version Chibi illustration (2.3-head proportion), stylish layered streetwear or winter/business outfit, crisp ink outlines, refined cel-shading',
       actionHint:
         ch.role === 'system'
           ? 'floating cheerfully with glowing neon hologram sparkles'
           : ch.role === 'antagonist'
-            ? 'arrogantly pointing forward with an exaggerated smug grin'
-            : 'dynamic expressive comedy-action stance pointing dramatically or clenching fist',
+            ? 'arrogantly pointing forward with a cold condescending brow while keeping mouth cleanly closed'
+            : 'dynamic expressive comedy-action stance pointing dramatically or clenching fist while keeping mouth closed',
       backHint: 'back of hair, modern jacket/shirt, and casual trousers',
       defaultVisualEn: `stylish ${ch.age} ${ch.gender} modern urban anime character in layered casual jacket`,
     };
@@ -237,52 +241,67 @@ function resolveCharacterGenreActionAndBack(ch: ShadiaoCharacterSpec): {
   };
 }
 
-export function buildCharacterImagePrompt(ch: ShadiaoCharacterSpec): string {
-  const { genreStyle, actionHint, backHint, defaultVisualEn } = resolveCharacterGenreActionAndBack(ch);
+export function buildCharacterImagePrompt(
+  ch: ShadiaoCharacterSpec,
+  opts?: { sheetMode?: 'single' | 'three_pose'; faceStyleOverride?: ShadiaoCharacterSpec['faceStyle'] },
+): string {
+  const { actionHint, backHint, defaultVisualEn } = resolveCharacterGenreActionAndBack(ch);
   const visualEn = toCleanEnglishVisualDesc(ch.visualEn, ch.description, defaultVisualEn);
+  const effFaceStyle = opts?.faceStyleOverride ?? ch.faceStyle ?? 'full_chibi';
+  const profile = resolveVisualStyleProfile('shadiao-bear', effFaceStyle);
+  const sheetMode = opts?.sheetMode ?? 'single';
+
+  if (sheetMode === 'three_pose') {
+    return [
+      `Wide 16:9 2D character turnaround sprite sheet showing EXACTLY 3 separate full-body poses of the SAME single character arranged cleanly side-by-side in 1 horizontal row with generous empty spacing between them (no overlap, no grid borders, no boxes, no text):`,
+      `(Left) Front-facing standing idle pose looking slightly right;`,
+      `(Center) Expressive action pose (${actionHint});`,
+      `(Right) Full 180-degree back-view standing pose showing the ${backHint}.`,
+      `Style: ${profile.characterStylePrompt}.`,
+      `Character appearance (${ch.gender}, ${ch.age}, genre: ${ch.genre}): ${visualEn}.`,
+      `Keep mouth cleanly closed in a calm neutral line (NO open mouth, NO teeth showing) across all poses so lip-sync animation overlays cleanly.`,
+      `Consistent outfit, hair, and proportions across all 3 poses. ${profile.isolationSuffix}`,
+    ].join(' ');
+  }
 
   return [
-    `Wide 16:9 2D game character turnaround sprite sheet showing EXACTLY 3 separate full-body poses of the SAME single cartoon character arranged cleanly side-by-side in 1 horizontal row with generous empty spacing between them (no overlap, no grid borders, no boxes, no text):`,
-    `(Left) Front-facing standing idle pose looking slightly right;`,
-    `(Center) Expressive action pose (${actionHint});`,
-    `(Right) Full 180-degree back-view standing pose showing the ${backHint}.`,
-    `${genreStyle}.`,
-    `Character appearance (${ch.gender}, ${ch.age}): ${visualEn}.`,
-    `Consistent outfit, hair, and proportions across all 3 poses. PURE FLAT SOLID CHROMA GREEN (#00FF00) background with ZERO shadows on the background, ZERO floor line, ZERO text, ZERO labels, ZERO watermark.`,
+    `Generate a single 2D cartoon character illustration (${ch.gender}, ${ch.age}, genre: ${ch.genre}): ${visualEn}.`,
+    `Style: ${profile.characterStylePrompt}.`,
+    `Pose: ${profile.characterFrontPosePrompt}.`,
+    profile.isolationSuffix,
   ].join(' ');
 }
 
 export function buildSinglePoseCharacterPrompt(
   ch: ShadiaoCharacterSpec,
   pose: 'front' | 'action' | 'back',
+  faceStyleOverride?: ShadiaoCharacterSpec['faceStyle'],
 ): string {
-  const { genreStyle, actionHint, backHint, defaultVisualEn } = resolveCharacterGenreActionAndBack(ch);
+  const { actionHint, backHint, defaultVisualEn } = resolveCharacterGenreActionAndBack(ch);
   const visualEn = toCleanEnglishVisualDesc(ch.visualEn, ch.description, defaultVisualEn);
+  const effFaceStyle = faceStyleOverride ?? ch.faceStyle ?? 'full_chibi';
+  const profile = resolveVisualStyleProfile('shadiao-bear', effFaceStyle);
   const poseClause =
     pose === 'front'
-      ? 'Single centered full-body front-facing standing idle pose looking slightly right, feet fully visible.'
+      ? profile.characterFrontPosePrompt
       : pose === 'action'
-        ? `Single centered full-body dynamic action pose (${actionHint}), feet fully visible, matching the exact same character outfit and hair.`
-        : `Single centered full-body 180-degree back-view standing pose showing the ${backHint}, feet fully visible, matching the exact same character outfit and hair.`;
+        ? `single centered full-body dynamic action pose (${actionHint}), calm closed neutral mouth ready for lip-sync, feet fully visible, matching the exact same character outfit and hair`
+        : `single centered full-body 180-degree back-view standing pose showing the ${backHint}, feet fully visible, matching the exact same character outfit and hair`;
 
   return [
-    `Clean 2D anime/manhua character game sprite illustration (no real people, stylized cartoon art):`,
-    poseClause,
-    `${genreStyle}.`,
-    `Character appearance (${ch.gender}, ${ch.age}): ${visualEn}.`,
-    `PURE FLAT SOLID CHROMA GREEN (#00FF00) background with ZERO shadows on the background, ZERO floor line, ZERO text, ZERO labels, ZERO watermark.`,
+    `Generate a single 2D cartoon character illustration (${ch.gender}, ${ch.age}, genre: ${ch.genre}): ${visualEn}.`,
+    `Style: ${profile.characterStylePrompt}.`,
+    `Pose: ${poseClause}.`,
+    profile.isolationSuffix,
   ].join(' ');
 }
 
-export function buildBackgroundImagePrompt(bg: ShadiaoBackgroundSpec): string {
-  const genreStyle =
-    bg.genre === 'xianxia'
-      ? 'Masterpiece 2D Chinese Xianxia Donghua / Guofeng painted background illustration (16:9 widescreen), delicate architectural ink linework with rich watercolor-cel shading, soft misty jade mountains, tranquil atmospheric depth, professional anime studio quality'
-      : bg.genre === 'xuanhuan'
-        ? 'Masterpiece 2D East-Asian Xuanhuan fantasy painted background illustration (16:9 widescreen), ancient arcane monoliths, glowing floating runes, epic atmospheric depth, anime studio quality'
-        : bg.genre === 'zombie'
-          ? 'Masterpiece 2D post-apocalyptic ruined city anime background illustration (16:9 widescreen), overgrown broken concrete architecture, moody cinematic lighting, crisp architectural detail'
-          : 'Masterpiece 2D modern East-Asian anime interior/city background illustration (16:9 widescreen), crisp architectural perspective, warm cinematic lighting';
+export function buildBackgroundImagePrompt(
+  bg: ShadiaoBackgroundSpec,
+  faceStyle?: ShadiaoCharacterSpec['faceStyle'],
+): string {
+  const profile = resolveVisualStyleProfile('shadiao-bear', faceStyle ?? 'full_chibi');
+  const genreStyle = profile.backgroundStyleByGenre(bg.genre);
   const defaultBgEn =
     bg.genre === 'zombie'
       ? 'post-apocalyptic ruined concrete street and shelter entrance with moody dramatic sky'
@@ -301,6 +320,8 @@ export function buildBackgroundImagePrompt(bg: ShadiaoBackgroundSpec): string {
 }
 
 export function buildForegroundOverlayPrompt(bg: ShadiaoBackgroundSpec): string {
+  const isIceOrSnow = /ice|snow|frost|blizzard|băng|tuyết|đông/i.test(`${bg.id} ${bg.description} ${bg.visualEn ?? ''}`);
+  const isMarketOrHall = /market|store|warehouse|siêu thị|kho/i.test(`${bg.id} ${bg.description} ${bg.visualEn ?? ''}`);
   const motif =
     bg.genre === 'xianxia'
       ? /pavilion|dinh|truc|bamboo|ho|pond/i.test(`${bg.id} ${bg.description}`)
@@ -308,21 +329,36 @@ export function buildForegroundOverlayPrompt(bg: ShadiaoBackgroundSpec): string 
         : 'ancient carved stone temple pillar edges on the far left and far right borders with subtle mist and overhanging pine/bamboo branches in the top corners'
       : bg.genre === 'zombie'
         ? 'rusted broken concrete rebar pillars and hanging wires framing the far left and far right edges'
-        : 'clean architectural doorway columns and soft curtains framing the far left and far right edges';
+        : bg.genre === 'modern'
+          ? isIceOrSnow
+            ? 'jagged frozen steel doorframe edges and frosted icicles clinging along only the far left and far right edges'
+            : isMarketOrHall
+              ? 'sleek modern metal supermarket aisle end-cap pillars framing only the far left and far right edges'
+              : 'sleek modern architectural glass-and-wood room pillar edges framing only the far left and far right edges'
+          : 'clean architectural doorway columns framing the far left and far right edges';
+  const styleLine =
+    bg.genre === 'modern' || bg.genre === 'zombie'
+      ? 'Crisp 2D modern anime/manhua ink linework and clean cel shading (NO ancient curtains, NO classical tassels).'
+      : 'Crisp 2D Guofeng donghua ink linework and soft shading matching a Chinese animation.';
   return [
     `Wide 16:9 2D anime/manhua foreground framing overlay asset.`,
-    `Draw ONLY ${motif}, leaving the ENTIRE middle 68% of the frame COMPLETELY EMPTY.`,
+    `Draw ONLY ${motif}, leaving the ENTIRE middle 74% of the frame COMPLETELY EMPTY.`,
     `Fill the entire empty middle area with PURE FLAT SOLID CHROMA GREEN (#00FF00) for clean alpha cutout.`,
-    `Crisp 2D Guofeng donghua ink linework and soft shading matching a Chinese Xianxia animation.`,
+    styleLine,
     `ZERO characters, ZERO people, ZERO text, ZERO watermark.`,
   ].join(' ');
 }
 
-export function buildMidPropPrompt(propLabel: string, genre: ShadiaoGenre): string {
+export function buildMidPropPrompt(
+  propLabel: string,
+  genre: ShadiaoGenre,
+  faceStyle?: ShadiaoCharacterSpec['faceStyle'],
+): string {
+  const profile = resolveVisualStyleProfile('shadiao-bear', faceStyle ?? 'full_chibi');
   return [
-    `Single isolated 2D Chinese ${genre} donghua/manhua stage prop illustration: ${propLabel}.`,
-    `Clean eye-level 3/4 view, crisp dark ink outlines, refined cel-shading matching high-end 2D Chinese animation.`,
-    `Centered on a PURE FLAT SOLID CHROMA GREEN (#00FF00) background with ZERO ground shadow, ZERO characters, ZERO text, ZERO watermark.`,
+    `Generate a single isolated 2D ${genre} stage prop illustration: ${propLabel}.`,
+    `Style: ${profile.propStylePrompt}.`,
+    profile.isolationSuffix,
   ].join(' ');
 }
 
@@ -454,7 +490,10 @@ export function resolveEpisodeAssets(
         selectedAssetId: lockedAsset.id,
         selectedFilePath: lockedAsset.filePath,
         selectedSource: lockedAsset.source,
-        suggestedPrompt: buildCharacterImagePrompt(ch),
+        suggestedPrompt: buildCharacterImagePrompt(ch, {
+          sheetMode: 'single',
+          faceStyleOverride: seriesEntry.faceStyle ?? ch.faceStyle ?? script.shadiao.faceStyle,
+        }),
         alternatives: [],
         faceStyle: seriesEntry.faceStyle ?? ch.faceStyle ?? script.shadiao.faceStyle,
         voiceId: seriesEntry.voiceId ?? script.voice_defaults[charId],
@@ -568,7 +607,10 @@ export function resolveEpisodeAssets(
       selectedAssetId: chosen?.id,
       selectedFilePath: chosen?.filePath,
       selectedSource: chosen?.source,
-      suggestedPrompt: buildCharacterImagePrompt(ch),
+      suggestedPrompt: buildCharacterImagePrompt(ch, {
+        sheetMode: 'single',
+        faceStyleOverride: ch.faceStyle ?? script.shadiao.faceStyle,
+      }),
       alternatives,
       faceStyle: ch.faceStyle ?? script.shadiao.faceStyle,
       voiceId: script.voice_defaults[charId],
@@ -658,7 +700,8 @@ export function resolveEpisodeAssets(
       selectedAssetId: chosen?.id,
       selectedFilePath: chosen?.filePath,
       selectedSource: chosen?.source,
-      suggestedPrompt: buildBackgroundImagePrompt(bg),
+      suggestedPrompt: buildBackgroundImagePrompt(bg, script.shadiao.faceStyle),
+      ...(bg.variantOfBgId ? { variantOfBgId: bg.variantOfBgId } : {}),
       alternatives: ranked.slice(0, 5).map((r) => ({
         assetId: r.item.id,
         name: r.item.name,
@@ -775,6 +818,10 @@ export function applyCastingDeckToScript(
         if (asset.rigMeta.actionFaceBox) ch.actionFaceBox = asset.rigMeta.actionFaceBox;
         if (asset.rigMeta.actionMouthAnchor) ch.actionMouthAnchor = asset.rigMeta.actionMouthAnchor;
         if (asset.rigMeta.skinColor) ch.skinColor = asset.rigMeta.skinColor;
+        if (asset.rigMeta.mouthSkinColor) ch.mouthSkinColor = asset.rigMeta.mouthSkinColor;
+        if (asset.rigMeta.actionSkinColor) ch.actionSkinColor = asset.rigMeta.actionSkinColor;
+        if (asset.rigMeta.actionMouthSkinColor) ch.actionMouthSkinColor = asset.rigMeta.actionMouthSkinColor;
+        if (typeof asset.rigMeta.hasPrebakedOpenMouth === 'boolean') ch.hasPrebakedOpenMouth = asset.rigMeta.hasPrebakedOpenMouth;
         if (typeof asset.rigMeta.hasBeard === 'boolean') ch.hasBeard = asset.rigMeta.hasBeard;
         if (asset.rigMeta.heightScale) ch.heightScale = asset.rigMeta.heightScale;
       }
@@ -809,6 +856,29 @@ export function applyCastingDeckToScript(
           ground: asset.palette.ground ?? '#64748b',
           accent: asset.palette.accent,
         };
+      }
+    } else if (slot.slotType === 'vfx') {
+      const overrideRole = `slot_vfx:${slot.id}`;
+      const chosenPath =
+        slot.selectedFilePath && !slot.selectedFilePath.includes('://')
+          ? slot.selectedFilePath
+          : asset && !asset.filePath.includes('://')
+            ? asset.filePath
+            : '';
+      const isImageOverride = Boolean(chosenPath && /\.(png|jpe?g|webp)$/i.test(chosenPath));
+      for (const sc of script.scenes) {
+        const shot = sc.shadiaoShot;
+        if (!shot) continue;
+        const existing = (shot.customVfxTextures ?? []).filter((t) => t.role !== overrideRole);
+        if (isImageOverride && Array.isArray(shot.vfx) && shot.vfx.includes(slot.id as ShadiaoVfxCode)) {
+          existing.push({
+            path: chosenPath,
+            role: overrideRole,
+            tint: slot.vfxTint || undefined,
+            scale: typeof slot.vfxScale === 'number' ? slot.vfxScale : 0.46,
+          });
+        }
+        shot.customVfxTextures = existing.length > 0 ? existing : undefined;
       }
     }
   }
@@ -959,10 +1029,23 @@ export function enrichScenesWithVaultAssets(script: CompiledShadiaoScript): Comp
     }
 
     // 2) Auto-bind 1 clean transparent single-frame CC0 VFX PNG ONLY when scene lacks heavy 3D VFX
+    // AND the story's own worldRules/genre actually permit elemental/magic overlays (never inject magic_circle into realistic modern scenes!)
+    const powerSys = (script.shadiao.worldRules?.powerSystem ?? '').toLowerCase();
+    const allowSet = new Set((script.shadiao.worldRules?.visualAllow ?? []).map((x) => x.toLowerCase()));
+    const banSet = new Set((script.shadiao.worldRules?.visualBan ?? []).map((x) => x.toLowerCase()));
+    const isFantasyOrHybrid =
+      script.shadiao.genre === 'xianxia' ||
+      script.shadiao.genre === 'xuanhuan' ||
+      /hybrid|cultivat|magic|xianxia|xuanhuan|supernatural/i.test(powerSys);
     const hasHeavyBuiltinVfx = (shot.vfx || []).some((v) => BUILTIN_HEAVY_3D_VFX.has(v));
     if (!hasHeavyBuiltinVfx && !shot.customVfxTextures?.length && vfxPngPool.length > 0) {
       for (const cue of DYNAMIC_ELEMENTAL_VFX_CUES) {
         if (!cue.re.test(text)) continue;
+        if (banSet.has(cue.role)) continue;
+        const isMagicCue = cue.role === 'magic_circle' || cue.role === 'holy_aura' || cue.role === 'dark_void';
+        if (isMagicCue && !isFantasyOrHybrid && !allowSet.has(cue.role) && !allowSet.has('magic_array')) {
+          continue;
+        }
         const candidates = vfxPngPool.filter((it) => it.tags.includes(cue.role));
         if (candidates.length > 0) {
           const picked = candidates[i % candidates.length];
@@ -993,4 +1076,194 @@ export function enrichScenesWithVaultAssets(script: CompiledShadiaoScript): Comp
   }
 
   return script;
+}
+
+const VFX_CODE_DICTIONARY: Array<{
+  code: ShadiaoVfxCode;
+  labelVi: string;
+  keywords: RegExp;
+  defaultEn: string;
+}> = [
+  { code: 'lightning_tribulation', labelVi: 'Thiên Lôi Độ Kiếp', keywords: /sét|thiên lôi|lôi kiếp|sấm|lightning|thunder/i, defaultEn: 'crackling vertical anime lightning bolt strike with electric sparks' },
+  { code: 'sword_qi', labelVi: 'Kiếm Khí Trảm Nguyệt', keywords: /kiếm khí|trảm|chém|đao|sword|slash/i, defaultEn: 'crescent glowing anime sword slash arc wave with sparks' },
+  { code: 'ten_thousand_swords', labelVi: 'Vạn Kiếm Quy Tông', keywords: /vạn kiếm|mưa kiếm|kiếm trận|thousand sword/i, defaultEn: 'array of floating glowing spirit swords hovering in formation' },
+  { code: 'magic_array', labelVi: 'Trận Pháp Bát Quái / Ma Pháp 3D', keywords: /trận pháp|bát quái|ma pháp|vòng tròn|phù văn|magic|rune|circle/i, defaultEn: 'intricate glowing concentric arcane magic rune formation circle' },
+  { code: 'domain_dark', labelVi: 'Lĩnh Vực Cổ Giới (Đen-Đỏ)', keywords: /lĩnh vực|cổ giới|hố đen|hắc ám|vực thẳm|domain|void/i, defaultEn: 'pitch black void sphere surrounded by blazing crimson energy aura' },
+  { code: 'energy_clash', labelVi: 'Chưởng Lực Đọ Sức', keywords: /chưởng|đọ sức|đối đầu|tia năng lượng|beam|clash|kame/i, defaultEn: 'two opposing glowing energy beams colliding with electric burst' },
+  { code: 'aura_gold', labelVi: 'Hào Quang Vàng Đột Phá', keywords: /hào quang|đột phá|thánh quang|bùng khí|aura|gold|holy/i, defaultEn: 'radiant golden anime power-up energy aura pillar' },
+  { code: 'aura_dark', labelVi: 'Hắc Khí / Ma Khí', keywords: /hắc khí|ma khí|sát khí|tối|dark aura|shadow/i, defaultEn: 'swirling dark purple-black demonic anime aura flames' },
+  { code: 'explosion', labelVi: 'Vụ Nổ Xung Kích', keywords: /nổ|bom|lửa|hỏa|cầu lửa|explos|fire|blast/i, defaultEn: 'dramatic anime fireball explosion shockwave with embers' },
+  { code: 'gun_burst', labelVi: 'Liên Thanh Đạn Lửa', keywords: /súng|đạn|bắn|muzzle|gun|bullet|gatling/i, defaultEn: 'rapid muzzle flash gunfire tracers and glowing bullet streaks' },
+  { code: 'sniper_lock', labelVi: 'Tâm Ngắm Bắn Tỉa', keywords: /tâm ngắm|bắn tỉa|khóa mục tiêu|sniper|crosshair|target/i, defaultEn: 'futuristic glowing tactical sniper target lock reticle' },
+  { code: 'zombie_slash', labelVi: 'Vết Cào Móng Vuốt', keywords: /móng vuốt|vết cào|tang thi|claw|scratch/i, defaultEn: 'triple crimson beast claw slash marks ripping through air' },
+  { code: 'acid_cloud', labelVi: 'Độc Khí / Sương Axit', keywords: /độc|axit|khói độc|sương|acid|poison|toxic/i, defaultEn: 'bubbling neon green toxic poison gas splash cloud' },
+  { code: 'weapon_summon', labelVi: 'Triệu Hồi Vũ Khí', keywords: /triệu hồi|vũ khí|hiện ra|summon|materialize/i, defaultEn: 'cyan holographic summon ring materializing glowing energy sparks' },
+  { code: 'speedlines', labelVi: 'Vạch Tốc Độ Anime', keywords: /tốc độ|vạch|lướt|nhanh|speedline/i, defaultEn: 'dramatic radial anime action speedlines around edges' },
+  { code: 'impact_bw', labelVi: 'Chớp Va Chạm Trắng Đen', keywords: /trắng đen|va chạm|chớp|impact/i, defaultEn: 'high contrast black and white anime impact burst spikes' },
+  { code: 'comic_burst', labelVi: 'Sóng Va Chạm Comic', keywords: /xung kích|comic|shockwave|burst/i, defaultEn: 'anime shockwave ring burst with sharp debris sparks' },
+  { code: 'afterimage', labelVi: 'Tàn Ảnh Tốc Độ', keywords: /tàn ảnh|dịch chuyển|afterimage|blink/i, defaultEn: 'translucent speed afterimage dash streaks' },
+  { code: 'system_ding', labelVi: 'Thông Báo Hệ Thống', keywords: /hệ thống|bảng|đing|hologram|system|hud/i, defaultEn: 'glowing cyan cyber holographic system notification frame' },
+  { code: 'anger_vein', labelVi: 'Gân Nổi Giận Anime', keywords: /gân|nổi giận|tức|bốc hỏa|anger|vein/i, defaultEn: 'red comic anime anger cross vein pop symbol' },
+  { code: 'sweat_drop', labelVi: 'Giọt Mồ Hôi Anime', keywords: /mồ hôi|cạn lời|quê|sweat/i, defaultEn: 'glossy cyan anime sweat drop symbol' },
+  { code: 'question_marks', labelVi: 'Chấm Hỏi Ngơ Ngác', keywords: /chấm hỏi|hỏi|ngơ|question/i, defaultEn: 'yellow comic question marks floating' },
+  { code: 'crow_flyby', labelVi: 'Quạ Bay Qua Cạn Lời', keywords: /quạ|cạn lời|crow/i, defaultEn: 'black comic crow silhouette flying across sky' },
+];
+
+const VFX_COLOR_RULES: Array<{ re: RegExp; hex: string; nameEn: string }> = [
+  { re: /\b(tím|purple|violet|lôi tím)\b/i, hex: '#a855f7', nameEn: 'neon violet purple' },
+  { re: /\b(đỏ|red|crimson|huyết|máu)\b/i, hex: '#ef4444', nameEn: 'blazing crimson red' },
+  { re: /\b(xanh dương|xanh lam|cyan|băng|ice|lạnh|blue)\b/i, hex: '#38bdf8', nameEn: 'electric ice cyan-blue' },
+  { re: /\b(vàng|gold|kim|hoàng kim|yellow)\b/i, hex: '#facc15', nameEn: 'radiant golden yellow' },
+  { re: /\b(xanh lá|lục|độc|green|emerald|matrix)\b/i, hex: '#22c55e', nameEn: 'vivid emerald neon green' },
+  { re: /\b(cam|lửa|amber|orange|claude)\b/i, hex: '#fb923c', nameEn: 'glowing amber orange' },
+  { re: /\b(hồng|pink|hoa đào|sakura)\b/i, hex: '#f472b6', nameEn: 'vibrant sakura pink' },
+  { re: /\b(trắng|bạc|white|silver)\b/i, hex: '#f8fafc', nameEn: 'pure silver white' },
+];
+
+export interface VfxEditAnalysisResult {
+  targetVfxCode: ShadiaoVfxCode;
+  tint?: string;
+  scale?: number;
+  vaultAsset?: VaultAssetItem;
+  texturePromptEn: string;
+  descriptionVi: string;
+  reasonVi: string;
+  decidedBy: 'gemini_ai' | 'local_code';
+}
+
+export function buildVfxTexturePrompt(instruction: string, fallbackCode: string, tintHex?: string): string {
+  const dict = VFX_CODE_DICTIONARY.find((d) => d.code === fallbackCode);
+  const colorObj = tintHex ? VFX_COLOR_RULES.find((c) => c.hex === tintHex) : VFX_COLOR_RULES.find((c) => c.re.test(instruction));
+  const enSubject = toCleanEnglishVisualDesc('', instruction, dict?.defaultEn ?? 'dramatic glowing anime combat VFX energy');
+  const colorClause = colorObj ? `${colorObj.nameEn} palette, ` : '';
+  return `Isolated 2D East-Asian anime/manhua combat VFX sprite effect: ${colorClause}${enSubject}. Centered inside frame on a PURE FLAT PITCH-BLACK (#000000) background so additive screen blending removes background cleanly. Crisp glowing energy arcs and particles, ZERO characters, ZERO humans, ZERO faces, ZERO text, ZERO borders, ZERO watermarks.`;
+}
+
+export async function analyzeVfxEditIntent(opts: {
+  currentVfxCode: ShadiaoVfxCode;
+  instruction: string;
+  genre: ShadiaoGenre;
+  preferAi?: boolean;
+}): Promise<VfxEditAnalysisResult> {
+  const clean = opts.instruction.trim();
+  const matchedColor = VFX_COLOR_RULES.find((c) => c.re.test(clean));
+  const scaleMatch = /\b(to hơn|lớn hơn|khổng lồ|phóng to|bigger|huge)\b/i.test(clean)
+    ? 0.62
+    : /\b(nhỏ hơn|nhẹ hơn|gọn|smaller|subtle)\b/i.test(clean)
+      ? 0.34
+      : undefined;
+
+  // Local 0-token rule + semantic analysis
+  const matchedRule = VFX_CODE_DICTIONARY.find((d) => d.keywords.test(clean));
+  let targetVfxCode: ShadiaoVfxCode = matchedRule?.code ?? opts.currentVfxCode;
+  let tint = matchedColor?.hex;
+  let scale = scaleMatch;
+  let descriptionVi = matchedRule ? `${matchedRule.labelVi} — ${clean}` : clean || `Hiệu ứng ${targetVfxCode}`;
+  let reasonVi = matchedRule
+    ? `Source code khớp từ khóa sang mã engine "${matchedRule.code}"${tint ? ` + màu ${tint}` : ''}.`
+    : `Giữ mã "${targetVfxCode}" và tìm texture phù hợp trong Kho${tint ? ` + màu ${tint}` : ''}.`;
+  let texturePromptEn = buildVfxTexturePrompt(clean, targetVfxCode, tint);
+  let decidedBy: 'gemini_ai' | 'local_code' = 'local_code';
+  let vaultQuery = clean;
+
+  // Optional Gemini 3.5 Flash-Lite intent analysis when API key is configured
+  const settings = readTrendSettings();
+  const apiKey = (process.env.GEMINI_API_KEY || settings.geminiApiKey || '').trim();
+  if (opts.preferAi !== false && apiKey && clean) {
+    const validCodes = VFX_CODE_DICTIONARY.map((d) => `${d.code} (${d.labelVi})`).join(', ');
+    const sysPrompt =
+      `You are a VFX director for a 2D/2.5D anime engine.\n` +
+      `Current VFX code: "${opts.currentVfxCode}", genre: "${opts.genre}".\n` +
+      `User edit request: "${clean}".\n` +
+      `Available engine VFX codes: ${validCodes}.\n` +
+      `Return STRICT JSON only (no markdown): {"targetVfxCode":"<one of the exact codes above>","tint":"<#rrggbb or empty>","scale":<0.3..0.68 or null>,"vaultQuery":"<short 2-4 word EN/VI search query for texture overlay or empty>","texturePromptEn":"<concise English prompt for isolated glowing anime VFX on #000000 black background, zero characters/text>","descriptionVi":"<short Vietnamese description>","reasonVi":"<short 1-sentence Vietnamese explanation>"}`;
+    const candidates = [
+      (settings.geminiVisionModel || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+      'gemini-3.1-flash-lite',
+    ];
+    for (const model of [...new Set(candidates)]) {
+      try {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: sysPrompt }] }],
+              generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
+            }),
+            signal: AbortSignal.timeout(15_000),
+          },
+        );
+        if (!resp.ok) continue;
+        const json = (await resp.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        const parsed = JSON.parse(rawText.replace(/^```json\s*|\s*```$/g, '').trim()) as {
+          targetVfxCode?: string;
+          tint?: string;
+          scale?: number | null;
+          vaultQuery?: string;
+          texturePromptEn?: string;
+          descriptionVi?: string;
+          reasonVi?: string;
+        };
+        const validSet = new Set(VFX_CODE_DICTIONARY.map((d) => d.code));
+        if (parsed.targetVfxCode && validSet.has(parsed.targetVfxCode as ShadiaoVfxCode)) {
+          targetVfxCode = parsed.targetVfxCode as ShadiaoVfxCode;
+        }
+        if (typeof parsed.tint === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.tint.trim())) {
+          tint = parsed.tint.trim();
+        }
+        if (typeof parsed.scale === 'number' && Number.isFinite(parsed.scale)) {
+          scale = Math.max(0.28, Math.min(0.68, parsed.scale));
+        }
+        if (typeof parsed.vaultQuery === 'string') vaultQuery = parsed.vaultQuery.trim();
+        if (typeof parsed.texturePromptEn === 'string' && parsed.texturePromptEn.trim()) {
+          texturePromptEn = parsed.texturePromptEn.trim();
+        }
+        if (typeof parsed.descriptionVi === 'string' && parsed.descriptionVi.trim()) {
+          descriptionVi = parsed.descriptionVi.trim();
+        }
+        if (typeof parsed.reasonVi === 'string' && parsed.reasonVi.trim()) {
+          reasonVi = parsed.reasonVi.trim();
+        }
+        decidedBy = 'gemini_ai';
+        break;
+      } catch {
+        // try next fallback model
+      }
+    }
+  }
+
+  // Search Vault for a matching overlay PNG texture when user asks for specific visual/color or custom texture
+  let vaultAsset: VaultAssetItem | undefined;
+  if (vaultQuery) {
+    const hits = await searchVaultSemantic(vaultQuery, { category: 'vfx', limit: 12 }).catch(() => []);
+    const pngHit = hits.find(
+      (h) =>
+        h.item.filePath.endsWith('.png') &&
+        !h.item.filePath.includes('://') &&
+        !h.item.tags.includes('spritesheet') &&
+        !h.item.tags.includes('opaque_bg') &&
+        h.score >= 0.28,
+    );
+    if (pngHit && (tint || !matchedRule || pngHit.score >= 0.45)) {
+      vaultAsset = pngHit.item;
+    }
+  }
+
+  return {
+    targetVfxCode,
+    tint,
+    scale,
+    vaultAsset,
+    texturePromptEn,
+    descriptionVi,
+    reasonVi,
+    decidedBy,
+  };
 }

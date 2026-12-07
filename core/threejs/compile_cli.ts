@@ -21,6 +21,7 @@ async function main() {
   const epDir = dirname(dslPath);
   const outScriptPath = resolve(getFlag('--out') ?? join(epDir, 'script.json'));
   const outPlanPath = resolve(getFlag('--plan') ?? join(dirname(outScriptPath), 'world_plan.json'));
+  const outBoardPath = resolve(dirname(outPlanPath), 'director_board.json');
 
   const dslText = readFileSync(dslPath, 'utf8');
   const res = await compileWorldDsl(dslText, { episodeDir: epDir });
@@ -28,6 +29,7 @@ async function main() {
   mkdirSync(dirname(outScriptPath), { recursive: true });
   writeFileSync(outScriptPath, JSON.stringify(res.script, null, 2));
   writeFileSync(outPlanPath, JSON.stringify(res.worldPlan, null, 2));
+  writeFileSync(outBoardPath, JSON.stringify(res.directorBoard, null, 2));
 
   console.log(
     JSON.stringify(
@@ -35,6 +37,7 @@ async function main() {
         ok: true,
         scriptPath: outScriptPath,
         worldPlanPath: outPlanPath,
+        directorBoardPath: outBoardPath,
         stats: res.stats,
         solverReport: res.worldPlan.solverReport,
         warnings: res.warnings,

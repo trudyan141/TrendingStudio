@@ -208,24 +208,60 @@ export const SHOT_PRESETS = {
     };
   },
 
-  // 3. Macro Insert Gentle Push-In (steady gimbal, 0° horizon)
-  macro_dive_in({ target = [0, 0.6, 0], azimuthDeg = -14, elevationDeg = 16, startDist = 1.9, endDist = 1.25, rollDeg = 0 } = {}) {
+  // 3. Macro Insert Gentle Push-In (ECU_PROP: 1.8m-3.0m locked on Hero Prop)
+  macro_dive_in({ target = [0, 0.6, 0], azimuthDeg = -22, elevationDeg = 20, startDist = 2.8, endDist = 1.95, rollDeg = 0 } = {}) {
     return {
       shotIntent: 'macro_insert',
       logDolly: {
         target,
         startDist,
         endDist,
-        startAz: azimuthDeg - 3,
-        endAz: azimuthDeg,
-        startEl: elevationDeg + 2,
+        startAz: azimuthDeg - 5,
+        endAz: azimuthDeg + 3,
+        startEl: elevationDeg + 3,
         endEl: elevationDeg,
       },
-      fov: [42, 38],
+      fov: [42, 37],
       rollDeg,
       easing: 'sineInOut',
       handheld: 0,
-      dof: { bokehScale: 2.4, dynamicRangeFactor: 0.5 },
+      dof: { bokehScale: 2.5, dynamicRangeFactor: 0.48 },
+    };
+  },
+
+  // 3b. Prop Close-Up Orbit (ECU_PROP: 1.8m-3.0m dramatic tabletop orbit around Hero Prop)
+  prop_closeup_orbit({ target = [0, 0.6, 0], startAz = -28, endAz = 24, elevationDeg = 22, distance = 2.35 } = {}) {
+    const midAz = (startAz + endAz) * 0.5;
+    return {
+      shotIntent: 'macro_insert',
+      pos: [
+        computePolarCameraPos(target, { azimuthDeg: startAz, elevationDeg: elevationDeg + 2, distance: distance * 1.06 }),
+        computePolarCameraPos(target, { azimuthDeg: midAz, elevationDeg, distance: distance * 0.95 }),
+        computePolarCameraPos(target, { azimuthDeg: endAz, elevationDeg: Math.max(12, elevationDeg - 2), distance }),
+      ],
+      look: [target, target, target],
+      fov: [41, 38, 39],
+      rollDeg: 0,
+      easing: 'sineInOut',
+      handheld: 0,
+      dof: { bokehScale: 2.6, dynamicRangeFactor: 0.46 },
+    };
+  },
+
+  // 3c. Intimate Single-Speaker Close-Up (SINGLE_CU: 2.9m-4.0m framing dialogueActor face/chest)
+  speaker_closeup({ target = [0, 1.28, 0], azimuthDeg = 18, elevationDeg = 6, distance = 3.3 } = {}) {
+    return {
+      shotIntent: 'hero_framing',
+      pos: [
+        computePolarCameraPos(target, { azimuthDeg, elevationDeg, distance: distance * 1.06 }),
+        computePolarCameraPos(target, { azimuthDeg: azimuthDeg * 0.7, elevationDeg: Math.max(3, elevationDeg - 1), distance: distance * 0.92 }),
+      ],
+      look: [target, [target[0], target[1] + 0.04, target[2]]],
+      fov: [40, 37],
+      rollDeg: 0,
+      easing: 'sineInOut',
+      handheld: 0,
+      dof: { bokehScale: 2.35, range: 2.8 },
     };
   },
 
@@ -248,25 +284,27 @@ export const SHOT_PRESETS = {
     };
   },
 
-  // 5. Worm's-Eye Low-Angle Hero Vertical Tilt (smooth tripod/crane lift, 0° horizon)
-  low_angle_hero({ target = [0, 2.2, -1], startAz = -14, endAz = 6, distance = 8.2, startY = 0.55, endY = 1.1 } = {}) {
-    const p0 = computePolarCameraPos(target, { azimuthDeg: startAz, elevationDeg: 4, distance });
-    const p2 = computePolarCameraPos(target, { azimuthDeg: endAz, elevationDeg: 9, distance: distance * 1.03 });
+  // 5. Dramatic Low-Angle Hero Tilt (LOW_HERO: 3.8m-5.2m with true 12°-18° upward tilt!)
+  low_angle_hero({ target = [0, 1.38, 0], azimuthDeg = null, startAz = null, endAz = null, distance = 4.4, startY = 0.45, endY = 0.95 } = {}) {
+    const sAz = startAz ?? (azimuthDeg !== null ? azimuthDeg - 8 : -16);
+    const eAz = endAz ?? (azimuthDeg !== null ? azimuthDeg + 8 : 10);
+    const p0 = computePolarCameraPos(target, { azimuthDeg: sAz, elevationDeg: 0, distance });
+    const p2 = computePolarCameraPos(target, { azimuthDeg: eAz, elevationDeg: 4, distance: distance * 0.96 });
     p0[1] = startY;
     p2[1] = endY;
     return {
       shotIntent: 'hero_framing',
       pos: [p0, [(p0[0] + p2[0]) * 0.5, (startY + endY) * 0.5, (p0[2] + p2[2]) * 0.52], p2],
       look: [
-        [target[0], Math.max(0.9, target[1] - 0.6), target[2]],
-        target,
-        [target[0], target[1] + 0.9, target[2]],
+        [target[0], Math.max(1.25, target[1]), target[2]],
+        [target[0], target[1] + 0.08, target[2]],
+        [target[0], target[1] + 0.18, target[2]],
       ],
-      fov: [50, 54, 57],
+      fov: [46, 48, 49],
       rollDeg: 0,
       easing: 'sineInOut',
       handheld: 0,
-      dof: { bokehScale: 1.4, range: 7.5 },
+      dof: { bokehScale: 1.65, range: 5.2 },
     };
   },
 
@@ -317,40 +355,76 @@ export const SHOT_PRESETS = {
     };
   },
 
-  // 9. Over-The-Shoulder Dialogue Two-Shot
-  ots_dialogue({ speaker = [0.6, 1.25, 0.2], shoulder = [-0.8, 1.2, 1.2], sideOffset = -0.65, backDist = 2.8 } = {}) {
-    const dir = new THREE.Vector3(speaker[0] - shoulder[0], 0, speaker[2] - shoulder[2]).normalize();
-    const right = new THREE.Vector3(-dir.z, 0, dir.x);
-    const base = new THREE.Vector3(shoulder[0], shoulder[1] + 0.18, shoulder[2])
-      .addScaledVector(dir, -backDist)
-      .addScaledVector(right, sideOffset);
-    const end = base.clone().addScaledVector(dir, 0.45).addScaledVector(right, sideOffset * -0.15);
+  // 9. True Over-The-Shoulder Dialogue Two-Shot (TRUE_OTS: 3.4m-4.8m, 28°-45° diagonal angle!)
+  ots_dialogue({ target = null, distance = 4.1, azimuthDeg = 34, elevationDeg = 9, speaker = null, shoulder = null, sideOffset = -0.82, backDist = 2.4 } = {}) {
+    if (speaker && shoulder) {
+      const sp = speaker;
+      const sh = shoulder;
+      const dx = sp[0] - sh[0];
+      const dz = sp[2] - sh[2];
+      const sep = Math.hypot(dx, dz);
+      if (sep > 0.25) {
+        const dir = new THREE.Vector3(dx, 0, dz).normalize();
+        const right = new THREE.Vector3(-dir.z, 0, dir.x);
+        // Ensure camera sits on the front-facing (+Z) side of the 2D standees so faces are NEVER viewed edge-on!
+        const candA = new THREE.Vector3(sh[0], sh[1] + 0.22, sh[2])
+          .addScaledVector(dir, -backDist)
+          .addScaledVector(right, sideOffset);
+        const candB = new THREE.Vector3(sh[0], sh[1] + 0.22, sh[2])
+          .addScaledVector(dir, -backDist)
+          .addScaledVector(right, -sideOffset);
+        const base = candA.z >= candB.z ? candA : candB;
+        const usedSide = candA.z >= candB.z ? sideOffset : -sideOffset;
+        // Blend slightly toward front +Z so 2D standee speaker stays nicely legible at 30°-42°
+        if (base.z < sp[2] + 1.4) {
+          base.z = sp[2] + Math.max(2.6, distance * 0.78);
+        }
+        const end = base.clone().addScaledVector(dir, 0.35).addScaledVector(right, usedSide * -0.12);
+        return {
+          shotIntent: 'prop_focus',
+          pos: [[base.x, Math.max(1.15, base.y), base.z], [end.x, Math.max(1.12, end.y - 0.04), end.z]],
+          look: [sp, sp],
+          fov: [40, 38],
+          rollDeg: 0,
+          easing: 'sineInOut',
+          handheld: 0,
+          dof: { bokehScale: 2.25, range: 3.1 },
+        };
+      }
+    }
+    const tgt = target || speaker || [0, 1.25, 0];
     return {
-      shotIntent: 'prop_focus',
-      pos: [[base.x, base.y, base.z], [end.x, end.y - 0.04, end.z]],
-      look: [speaker, speaker],
-      fov: [39, 37],
+      shotIntent: 'hero_framing',
+      pos: [
+        computePolarCameraPos(tgt, { azimuthDeg, elevationDeg, distance }),
+        computePolarCameraPos(tgt, { azimuthDeg: azimuthDeg - Math.sign(azimuthDeg || 1) * 6, elevationDeg: elevationDeg + 0.8, distance: distance * 0.93 }),
+      ],
+      look: [tgt, tgt],
+      fov: [41, 39],
       rollDeg: 0,
       easing: 'sineInOut',
       handheld: 0,
-      dof: { bokehScale: 2.2, range: 3.2 },
+      dof: { bokehScale: 2.0, range: 3.8 },
     };
   },
 
-  // 10. Reverse 3/4 Counter-Angle
-  reverse_angle({ target = [0, 1.3, 0], azimuthDeg = 32, elevationDeg = 14, distance = 7.4 } = {}) {
+  // 10. True Reverse 3/4 Counter-Angle (flips OTS axis to the opposite actor!)
+  reverse_angle({ target = [0, 1.26, 0], azimuthDeg = -36, elevationDeg = 10, distance = 4.0, speaker = null, shoulder = null, sideOffset = 0.82, backDist = 2.35 } = {}) {
+    if (speaker && shoulder) {
+      return SHOT_PRESETS.ots_dialogue({ target, distance, azimuthDeg, elevationDeg, speaker, shoulder, sideOffset, backDist });
+    }
     return {
       shotIntent: 'hero_framing',
       pos: [
         computePolarCameraPos(target, { azimuthDeg, elevationDeg, distance }),
-        computePolarCameraPos(target, { azimuthDeg: azimuthDeg - 8, elevationDeg: elevationDeg + 1.5, distance: distance * 0.94 }),
+        computePolarCameraPos(target, { azimuthDeg: azimuthDeg - Math.sign(azimuthDeg || 1) * 6, elevationDeg: elevationDeg + 1.0, distance: distance * 0.93 }),
       ],
       look: [target, target],
-      fov: [44, 42],
+      fov: [41, 39],
       rollDeg: 0,
       easing: 'sineInOut',
       handheld: 0,
-      dof: { bokehScale: 1.65, range: 5.2 },
+      dof: { bokehScale: 2.0, range: 3.8 },
     };
   },
 
@@ -373,12 +447,26 @@ export const SHOT_PRESETS = {
     };
   },
 
-  // 12. FPV Chase / Continuous Fly-Through (gentle banking only)
-  fpv_chase({ path = [[0, 5, 10], [0, 1.6, 2.5]], lookPath = [[0, 1.2, 0], [0, 0.4, 0]], bankDeg = 3 } = {}) {
+  // 12. FPV Chase / Continuous Fly-Through (gentle banking only; honors target/distance/azimuthDeg fallback!)
+  fpv_chase({ target = null, distance = 5.8, azimuthDeg = 10, path = null, lookPath = null, bankDeg = 2.5 } = {}) {
+    if (target && !path) {
+      const p0 = computePolarCameraPos(target, { azimuthDeg: azimuthDeg - 8, elevationDeg: 18, distance: distance * 1.12 });
+      const p1 = computePolarCameraPos(target, { azimuthDeg, elevationDeg: 11, distance: distance * 0.9 });
+      return {
+        shotIntent: 'hero_framing',
+        pos: [p0, p1],
+        look: [target, target],
+        fov: [48, 44],
+        rollDeg: [-bankDeg * 0.5, 0],
+        easing: 'sineInOut',
+        handheld: 0,
+        dof: { bokehScale: 1.6, range: 5.0 },
+      };
+    }
     return {
       shotIntent: 'prop_focus',
-      pos: path,
-      look: lookPath,
+      pos: path || [[0, 5, 10], [0, 1.6, 2.5]],
+      look: lookPath || [[0, 1.2, 0], [0, 0.4, 0]],
       fov: [54, 50],
       rollDeg: [-bankDeg, bankDeg * 0.4, 0],
       easing: 'sineInOut',
@@ -387,17 +475,34 @@ export const SHOT_PRESETS = {
     };
   },
 
-  // 13. Beam / Projectile Fly-Through
-  beam_fly_through({ startPt = [-4, 8, 8], endPt = [-0.5, 0.8, 1.6], lookTarget = [-0.5, 0.2, 1.1], bankDeg = 2.5 } = {}) {
+  // 13. Beam / Projectile Fly-Through (honors target/startDist/endDist/azimuthDeg fallback!)
+  beam_fly_through({ target = null, startDist = 7.2, endDist = 4.4, azimuthDeg = 12, startPt = null, endPt = null, lookTarget = null, bankDeg = 2.0 } = {}) {
+    if (target && !startPt && !endPt) {
+      const p0 = computePolarCameraPos(target, { azimuthDeg: azimuthDeg + 10, elevationDeg: 22, distance: startDist });
+      const p2 = computePolarCameraPos(target, { azimuthDeg, elevationDeg: 12, distance: endDist });
+      return {
+        shotIntent: 'hero_framing',
+        pos: [p0, p2],
+        look: [target, target],
+        fov: [48, 43],
+        rollDeg: [-bankDeg * 0.5, 0],
+        easing: 'sineInOut',
+        handheld: 0,
+        dof: { bokehScale: 1.8, dynamicRangeFactor: 0.65 },
+      };
+    }
+    const sPt = startPt || [-4, 8, 8];
+    const ePt = endPt || [-0.5, 0.8, 1.6];
+    const lTgt = lookTarget || [-0.5, 0.2, 1.1];
     const midPt = [
-      lerp(startPt[0], endPt[0], 0.55) - 0.5,
-      lerp(startPt[1], endPt[1], 0.55) + 0.4,
-      lerp(startPt[2], endPt[2], 0.55) + 0.5,
+      lerp(sPt[0], ePt[0], 0.55) - 0.5,
+      lerp(sPt[1], ePt[1], 0.55) + 0.4,
+      lerp(sPt[2], ePt[2], 0.55) + 0.5,
     ];
     return {
       shotIntent: 'prop_focus',
-      pos: [startPt, midPt, endPt],
-      look: [lookTarget, lookTarget, lookTarget],
+      pos: [sPt, midPt, ePt],
+      look: [lTgt, lTgt, lTgt],
       fov: [52, 48, 44],
       rollDeg: [-bankDeg, -bankDeg * 0.3, 0],
       easing: 'quadOut',
@@ -406,20 +511,22 @@ export const SHOT_PRESETS = {
     };
   },
 
-  // 14. Crash Zoom Punchline (clean optical push, no disorienting roll)
-  crash_zoom_punch({ target = [0, 1.35, 0], azimuthDeg = 8, elevationDeg = 8, distance = 6.5, startFov = 46, endFov = 32 } = {}) {
+  // 14. Crash Zoom Punchline (SINGLE_CU: aggressive push into speaker face!)
+  crash_zoom_punch({ target = [0, 1.3, 0], azimuthDeg = 14, elevationDeg = 6, distance = 3.6, startDist = null, endDist = null, startFov = 46, endFov = 35 } = {}) {
+    const d0 = startDist ?? Math.min(4.6, distance * 1.15);
+    const d1 = endDist ?? Math.max(2.6, distance * 0.78);
     return {
       shotIntent: 'prop_focus',
       pos: [
-        computePolarCameraPos(target, { azimuthDeg, elevationDeg, distance }),
-        computePolarCameraPos(target, { azimuthDeg: azimuthDeg * 0.6, elevationDeg: elevationDeg - 1, distance: distance * 0.84 }),
+        computePolarCameraPos(target, { azimuthDeg, elevationDeg, distance: d0 }),
+        computePolarCameraPos(target, { azimuthDeg: azimuthDeg * 0.5, elevationDeg: Math.max(3, elevationDeg - 1), distance: d1 }),
       ],
-      look: [target, target],
+      look: [target, [target[0], target[1] + 0.05, target[2]]],
       fov: [startFov, endFov],
       rollDeg: 0,
-      easing: 'quadOut',
+      easing: 'expoOut',
       handheld: 0,
-      dof: { bokehScale: 2.2, range: 3.2 },
+      dof: { bokehScale: 2.35, range: 2.8 },
     };
   },
 
@@ -440,21 +547,23 @@ export const SHOT_PRESETS = {
     };
   },
 
-  // 16. Vertical 9:16 Pedestal Crane Sweep
-  vertical_crane({ targetBottom = [0, 0.9, 0], targetTop = [0, 4.5, -1.2], azimuthDeg = -14, distance = 8.6, startY = 0.7, endY = 4.6 } = {}) {
-    const p0 = computePolarCameraPos(targetBottom, { azimuthDeg, elevationDeg: 4, distance });
-    const p2 = computePolarCameraPos(targetTop, { azimuthDeg: azimuthDeg + 10, elevationDeg: 18, distance: distance * 1.05 });
+  // 16. Vertical 9:16 Pedestal Crane Sweep (honors target when targetBottom/targetTop omitted!)
+  vertical_crane({ target = null, targetBottom = null, targetTop = null, azimuthDeg = -12, distance = 7.4, startY = 0.85, endY = 2.6 } = {}) {
+    const tBot = targetBottom || (target ? [target[0], Math.max(0.85, target[1] - 0.15), target[2]] : [0, 0.9, 0]);
+    const tTop = targetTop || (target ? [target[0], target[1] + 0.45, target[2]] : [0, 3.2, -0.8]);
+    const p0 = computePolarCameraPos(tBot, { azimuthDeg, elevationDeg: 6, distance });
+    const p2 = computePolarCameraPos(tTop, { azimuthDeg: azimuthDeg + 8, elevationDeg: 18, distance: distance * 1.04 });
     p0[1] = startY;
     p2[1] = endY;
     return {
       shotIntent: 'hero_framing',
       pos: [p0, [(p0[0] + p2[0]) * 0.5, (startY + endY) * 0.52, (p0[2] + p2[2]) * 0.5], p2],
       look: [
-        targetBottom,
-        [(targetBottom[0] + targetTop[0]) * 0.5, (targetBottom[1] + targetTop[1]) * 0.5, (targetBottom[2] + targetTop[2]) * 0.5],
-        targetTop,
+        tBot,
+        [(tBot[0] + tTop[0]) * 0.5, (tBot[1] + tTop[1]) * 0.5, (tBot[2] + tTop[2]) * 0.5],
+        tTop,
       ],
-      fov: [50, 53, 55],
+      fov: [46, 48, 50],
       rollDeg: 0,
       easing: 'sineInOut',
       handheld: 0,
@@ -462,8 +571,28 @@ export const SHOT_PRESETS = {
     };
   },
 
-  // 17. Lateral Foreground-Parallax Slider (smooth dolly rail, 0° horizon)
-  parallax_slider({ target = [0, 1.1, 0], y = 1.45, z = 7.6, fromX = -1.8, toX = 1.8, fov = 44 } = {}) {
+  // 17. Lateral Foreground-Parallax Slider (supports both polar target/distance/startAz/endAz AND explicit rail coords!)
+  parallax_slider({ target = [0, 1.1, 0], distance = null, startAz = null, endAz = null, elevationDeg = 12, y = 1.45, z = 7.6, fromX = -1.8, toX = 1.8, fov = 44 } = {}) {
+    if (distance !== null || startAz !== null || endAz !== null) {
+      const d = distance ?? 6.2;
+      const sAz = startAz ?? -12;
+      const eAz = endAz ?? 12;
+      const midAz = (sAz + eAz) * 0.5;
+      return {
+        shotIntent: 'hero_framing',
+        pos: [
+          computePolarCameraPos(target, { azimuthDeg: sAz, elevationDeg, distance: d }),
+          computePolarCameraPos(target, { azimuthDeg: midAz, elevationDeg: elevationDeg + 0.5, distance: d * 0.97 }),
+          computePolarCameraPos(target, { azimuthDeg: eAz, elevationDeg, distance: d }),
+        ],
+        look: [target, target, target],
+        fov: [fov, fov - 1, fov],
+        rollDeg: 0,
+        easing: 'sineInOut',
+        handheld: 0,
+        dof: { bokehScale: 1.75, range: 5.5 },
+      };
+    }
     return {
       shotIntent: 'hero_framing',
       pos: [[fromX, y, z], [0, y + 0.04, z - 0.15], [toX, y, z]],
@@ -599,6 +728,7 @@ export function applyDirectedCamera(plan, p, t, camera, pipeline = null) {
 
   return {
     shotIntent,
+    look: [look.x, look.y, look.z],
     focusDistance,
     focusRange,
     bokehScale,

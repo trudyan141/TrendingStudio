@@ -104,11 +104,49 @@ export interface SessionListItem {
 }
 
 export interface CacheMissBreakdown {
+  splitBrainRunner: number;
   modelSwitch: number;
   ttlExpired: number;
   serverCacheMiss: number;
   checkpointRewind: number;
   prefixInvalidated: number;
+}
+
+export type CacheMissCategory = keyof CacheMissBreakdown;
+
+export interface CacheMissEvent {
+  id: string;
+  seq: number;
+  stepIndex: number;
+  tsMs: number;
+  tsLabel: string;
+  nodeId: string;
+  nodeLabel: string;
+  tool: string;
+  summary: string;
+  prevModel: string;
+  model: string;
+  uncachedInput: number;
+  cacheRead: number;
+  outputTokens: number;
+  totalContext: number;
+  estimatedUsd: number;
+  elapsedSec: number;
+  category: CacheMissCategory;
+  reason: string;
+}
+
+export interface ModelTokenSummary {
+  model: string;
+  rawModel: string;
+  steps: number;
+  uncachedInput: number;
+  cacheRead: number;
+  outputTokens: number;
+  totalTokens: number;
+  cacheHitPct: number;
+  estimatedUsd: number;
+  spikes: number;
 }
 
 export interface TelemetrySnapshot {
@@ -130,6 +168,8 @@ export interface TelemetrySnapshot {
     stepCount: number;
     cacheMissSpikes: number;
     cacheMissBreakdown: CacheMissBreakdown;
+    hasSplitBrain: boolean;
+    serverRestartCount: number;
     errorCount: number;
     subagentCalls: number;
   };
@@ -137,6 +177,8 @@ export interface TelemetrySnapshot {
   nodes: NodeSummary[];
   edges: EdgeSummary[];
   recentOps: OperationItem[];
+  cacheMissEvents: CacheMissEvent[];
+  modelBreakdown: ModelTokenSummary[];
   replayEvents: ReplayEvent[];
 }
 
@@ -189,10 +231,14 @@ interface ParsedTranscript {
   stepCount: number;
   cacheMissSpikes: number;
   cacheMissBreakdown: CacheMissBreakdown;
+  cacheMissEvents: Array<Omit<CacheMissEvent, 'seq' | 'nodeId' | 'nodeLabel'> & { subNodeHint?: string }>;
+  modelStats: Map<string, { steps: number; uncachedInput: number; cacheRead: number; outputTokens: number; estimatedUsd: number; spikes: number }>;
+  serverRestartCount: number;
   errorCount: number;
   models: Set<string>;
   lastModel: string;
   prevPlannerTsMs: number;
+  prevPlannerStepIndex: number;
   prevStepType: string;
   prevUserHasMedia: boolean;
   lastAction: string;
@@ -241,6 +287,9 @@ export function shortModelName(model: string): string {
   if (m.includes('flash_lite') || m.includes('flash-lite')) return 'Flash-Lite';
   if (m.includes('flash')) return 'Flash';
   if (m.includes('neon') && m.includes('high')) return 'Neon High';
+  if (m.includes('neon') && m.includes('medium')) return 'Neon Med';
+  if (m.includes('neon') && m.includes('low')) return 'Neon Low';
+  if (m.includes('neon')) return 'Neon';
   if (m.includes('hydrogen') && m.includes('xhigh')) return 'Hydrogen XH';
   if (m.includes('hydrogen') && m.includes('high')) return 'Hydrogen H';
   if (m.includes('opus')) return 'Opus';
@@ -322,6 +371,7 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
 
 function emptyCacheBreakdown(): CacheMissBreakdown {
   return {
+    splitBrainRunner: 0,
     modelSwitch: 0,
     ttlExpired: 0,
     serverCacheMiss: 0,
@@ -350,10 +400,14 @@ function createEmptyParsed(cid: string, filePath: string): ParsedTranscript {
     stepCount: 0,
     cacheMissSpikes: 0,
     cacheMissBreakdown: emptyCacheBreakdown(),
+    cacheMissEvents: [],
+    modelStats: new Map(),
+    serverRestartCount: 0,
     errorCount: 0,
     models: new Set<string>(),
     lastModel: '',
     prevPlannerTsMs: 0,
+    prevPlannerStepIndex: 0,
     prevStepType: '',
     prevUserHasMedia: false,
     lastAction: 'Chờ thao tác...',
@@ -403,6 +457,7 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
     const model = String(d.model ?? '');
     const prevModel = state.lastModel;
     const prevTs = state.prevPlannerTsMs;
+    const prevStepIdx = state.prevPlannerStepIndex;
     const hadUserMedia = state.prevUserHasMedia;
     state.prevUserHasMedia = false;
     if (model) {
@@ -410,35 +465,70 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
       state.lastModel = model;
     }
     if (tsMs > 0) state.prevPlannerTsMs = tsMs;
+    if (stepIndex > 0) state.prevPlannerStepIndex = stepIndex;
 
+    const stepUsd = estimateTokenUsd(model, uIn, uCache, uOut);
     state.uncachedInput += uIn;
     state.cacheRead += uCache;
     state.outputTokens += uOut;
     state.latestContextTokens = uIn + uCache;
-    state.estimatedUsd += estimateTokenUsd(model, uIn, uCache, uOut);
+    state.estimatedUsd += stepUsd;
     state.stepCount += 1;
 
     const isSpike = uIn >= 50_000;
+    const modelKey = model || 'unknown';
+    const ms = state.modelStats.get(modelKey) ?? {
+      steps: 0,
+      uncachedInput: 0,
+      cacheRead: 0,
+      outputTokens: 0,
+      estimatedUsd: 0,
+      spikes: 0,
+    };
+    ms.steps += 1;
+    ms.uncachedInput += uIn;
+    ms.cacheRead += uCache;
+    ms.outputTokens += uOut;
+    ms.estimatedUsd += stepUsd;
+    if (isSpike) ms.spikes += 1;
+    state.modelStats.set(modelKey, ms);
+
     let cacheMissReason: string | undefined;
+    let cacheMissCategory: CacheMissCategory | undefined;
+    const elapsedMs = prevTs > 0 && tsMs > 0 ? tsMs - prevTs : 0;
+    const isOutOfOrder = (prevTs > 0 && tsMs > 0 && tsMs < prevTs) || (prevStepIdx > 0 && stepIndex > 0 && stepIndex < prevStepIdx);
+    const isSplitBrain =
+      (state.serverRestartCount > 0 && prevModel && model && prevModel !== model && (uCache > 0 || isOutOfOrder)) ||
+      (prevModel && model && prevModel !== model && isOutOfOrder);
+
     if (isSpike) {
       state.cacheMissSpikes += 1;
-      const elapsedMs = prevTs > 0 && tsMs > 0 ? tsMs - prevTs : 0;
-      if (prevModel && model && prevModel !== model) {
+      if (isSplitBrain) {
+        state.cacheMissBreakdown.splitBrainRunner += 1;
+        cacheMissCategory = 'splitBrainRunner';
+        const hitStr = uCache > 0 ? ` · kẹt checkpoint ${Math.round(uCache / 1000)}K` : ' · miss toàn bộ context';
+        cacheMissReason = `Chạy song song 2 luồng (server restart): ${shortModelName(prevModel)} ↔ ${shortModelName(model)}${hitStr}`;
+      } else if (prevModel && model && prevModel !== model) {
         state.cacheMissBreakdown.modelSwitch += 1;
+        cacheMissCategory = 'modelSwitch';
         cacheMissReason = `Đổi model: ${shortModelName(prevModel)} → ${shortModelName(model)}`;
       } else if (elapsedMs >= 3 * 60_000) {
         state.cacheMissBreakdown.ttlExpired += 1;
+        cacheMissCategory = 'ttlExpired';
         const mins = elapsedMs >= 10 * 60_000 ? String(Math.round(elapsedMs / 60_000)) : (elapsedMs / 60_000).toFixed(1);
         cacheMissReason = `Hết TTL cache (nghỉ ${mins}p)`;
       } else if (uCache > 0) {
         state.cacheMissBreakdown.checkpointRewind += 1;
+        cacheMissCategory = 'checkpointRewind';
         cacheMissReason = `Lệch checkpoint cache cũ (tính lại ${Math.round(uIn / 1000)}K đuôi · vẫn hit ${Math.round(uCache / 1000)}K)`;
       } else if (prevStepType !== 'USER_INPUT') {
         state.cacheMissBreakdown.serverCacheMiss += 1;
+        cacheMissCategory = 'serverCacheMiss';
         const ctxK = Math.round(uIn / 1000);
         cacheMissReason = `Miss KV-cache server tạm thời (context ${ctxK}K, không phải do ảnh)`;
       } else {
         state.cacheMissBreakdown.prefixInvalidated += 1;
+        cacheMissCategory = 'prefixInvalidated';
         cacheMissReason = hadUserMedia
           ? 'Vỡ prefix cache (lượt mới có ảnh / context mới)'
           : 'Vỡ prefix cache (lượt mới / nén hoặc đổi context)';
@@ -446,6 +536,36 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
     }
 
     const toolCalls = Array.isArray(d.tool_calls) ? (d.tool_calls as Array<Record<string, unknown>>) : [];
+    const firstTc = toolCalls[0];
+    const firstToolName = firstTc ? String(firstTc.name ?? 'tool') : 'response';
+    const firstToolArgs = firstTc && firstTc.args && typeof firstTc.args === 'object' ? (firstTc.args as Record<string, unknown>) : {};
+    const firstToolSummary = firstTc
+      ? summarizeToolCall(firstToolName, firstToolArgs)
+      : (d.thinking ? 'Phản hồi / Tổng hợp kết quả' : 'Hoàn tất lượt suy luận');
+    const firstToolCmd = firstToolName === 'run_command' ? unquoteArg(firstToolArgs.CommandLine) : '';
+    const firstSubNodeHint = firstTc ? classifyToolNode(firstToolName, firstToolCmd) ?? undefined : undefined;
+
+    if (isSpike && cacheMissCategory && cacheMissReason) {
+      state.cacheMissEvents.push({
+        id: `${state.cid}:${stepIndex}:spike:${state.cacheMissEvents.length}`,
+        stepIndex,
+        tsMs: tsMs || state.lastUpdatedMs,
+        tsLabel: formatTimeLabel(tsMs || state.lastUpdatedMs),
+        tool: firstToolName,
+        summary: firstToolSummary,
+        prevModel: shortModelName(prevModel),
+        model: shortModelName(model),
+        uncachedInput: uIn,
+        cacheRead: uCache,
+        outputTokens: uOut,
+        totalContext: uIn + uCache,
+        estimatedUsd: Number(stepUsd.toFixed(4)),
+        elapsedSec: Number((elapsedMs / 1000).toFixed(1)),
+        category: cacheMissCategory,
+        reason: cacheMissReason,
+        subNodeHint: firstSubNodeHint,
+      });
+    }
     if (toolCalls.length === 0) {
       const hasThinking = Boolean(d.thinking);
       const summary = hasThinking ? 'Phản hồi / Tổng hợp kết quả' : 'Hoàn tất lượt suy luận';
@@ -555,6 +675,9 @@ function applyTranscriptLine(state: ParsedTranscript, lineStr: string): void {
 
   if (typ === 'SYSTEM_MESSAGE') {
     const content = String(d.content ?? '');
+    if (/stopped due to server restart/i.test(content)) {
+      state.serverRestartCount += 1;
+    }
     const m = /sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(content);
     if (m) {
       const child = state.spawnedSubagents.get(m[1]);
@@ -843,12 +966,47 @@ export function buildSessionSnapshot(
   let subagentCalls = 0;
   const qaCounts = { total: 0, loopBack: 0 };
   const mergedBreakdown = emptyCacheBreakdown();
+  const allSpikes: CacheMissEvent[] = [];
+  const mergedModelStats = new Map<string, { steps: number; uncachedInput: number; cacheRead: number; outputTokens: number; estimatedUsd: number; spikes: number }>();
+  let totalServerRestarts = 0;
+
+  const mergeModelStatsFrom = (src: ParsedTranscript) => {
+    for (const [rawModel, st] of src.modelStats.entries()) {
+      const cur = mergedModelStats.get(rawModel) ?? {
+        steps: 0,
+        uncachedInput: 0,
+        cacheRead: 0,
+        outputTokens: 0,
+        estimatedUsd: 0,
+        spikes: 0,
+      };
+      cur.steps += st.steps;
+      cur.uncachedInput += st.uncachedInput;
+      cur.cacheRead += st.cacheRead;
+      cur.outputTokens += st.outputTokens;
+      cur.estimatedUsd += st.estimatedUsd;
+      cur.spikes += st.spikes;
+      mergedModelStats.set(rawModel, cur);
+    }
+  };
+
   if (root) {
+    mergedBreakdown.splitBrainRunner += root.cacheMissBreakdown.splitBrainRunner;
     mergedBreakdown.modelSwitch += root.cacheMissBreakdown.modelSwitch;
     mergedBreakdown.ttlExpired += root.cacheMissBreakdown.ttlExpired;
     mergedBreakdown.serverCacheMiss += root.cacheMissBreakdown.serverCacheMiss;
     mergedBreakdown.checkpointRewind += root.cacheMissBreakdown.checkpointRewind;
     mergedBreakdown.prefixInvalidated += root.cacheMissBreakdown.prefixInvalidated;
+    totalServerRestarts += root.serverRestartCount;
+    mergeModelStatsFrom(root);
+    for (const sp of root.cacheMissEvents) {
+      allSpikes.push({
+        ...sp,
+        seq: 0,
+        nodeId: sp.subNodeHint ?? 'coordinator',
+        nodeLabel: sp.subNodeHint ? (nodeMap.get(sp.subNodeHint)?.label ?? 'Coordinator') : 'Coordinator',
+      });
+    }
   }
 
   if (root) {
@@ -978,11 +1136,22 @@ export function buildSessionSnapshot(
         node.estimatedUsd = Number((node.estimatedUsd + cp.estimatedUsd).toFixed(4));
         node.stepCount += cp.stepCount;
         node.cacheMissSpikes += cp.cacheMissSpikes;
+        mergedBreakdown.splitBrainRunner += cp.cacheMissBreakdown.splitBrainRunner;
         mergedBreakdown.modelSwitch += cp.cacheMissBreakdown.modelSwitch;
         mergedBreakdown.ttlExpired += cp.cacheMissBreakdown.ttlExpired;
         mergedBreakdown.serverCacheMiss += cp.cacheMissBreakdown.serverCacheMiss;
         mergedBreakdown.checkpointRewind += cp.cacheMissBreakdown.checkpointRewind;
         mergedBreakdown.prefixInvalidated += cp.cacheMissBreakdown.prefixInvalidated;
+        totalServerRestarts += cp.serverRestartCount;
+        mergeModelStatsFrom(cp);
+        for (const sp of cp.cacheMissEvents) {
+          allSpikes.push({
+            ...sp,
+            seq: 0,
+            nodeId,
+            nodeLabel: node.label,
+          });
+        }
         totalErrors += cp.errorCount;
         if (cp.lastModel) node.model = shortModelName(cp.lastModel);
         if (cp.stepCount > 0 && cp.lastAction && childLastMs >= node.lastUpdatedMs) {
@@ -1259,6 +1428,29 @@ export function buildSessionSnapshot(
   const revision = `${targetCid ?? 'none'}:${latestUpdateMs}:${totalTokens}:${totalSteps}:${jobsSig}:${isLive ? 1 : 0}:${activeSig}`;
   const liveAction = activeNode ? `${activeNode.label}: ${activeNode.lastAction}` : coordNode.lastAction;
 
+  allSpikes.sort((a, b) => a.tsMs - b.tsMs || a.stepIndex - b.stepIndex);
+  allSpikes.forEach((sp, idx) => {
+    sp.seq = idx + 1;
+  });
+
+  const modelBreakdown: ModelTokenSummary[] = [...mergedModelStats.entries()]
+    .map(([rawModel, st]) => {
+      const denom = st.uncachedInput + st.cacheRead;
+      return {
+        model: shortModelName(rawModel),
+        rawModel,
+        steps: st.steps,
+        uncachedInput: st.uncachedInput,
+        cacheRead: st.cacheRead,
+        outputTokens: st.outputTokens,
+        totalTokens: st.uncachedInput + st.cacheRead + st.outputTokens,
+        cacheHitPct: denom > 0 ? Number(((st.cacheRead / denom) * 100).toFixed(1)) : 0,
+        estimatedUsd: Number(st.estimatedUsd.toFixed(2)),
+        spikes: st.spikes,
+      };
+    })
+    .sort((a, b) => b.totalTokens - a.totalTokens);
+
   return {
     ok: true,
     sessionId: targetCid ?? 'none',
@@ -1278,13 +1470,17 @@ export function buildSessionSnapshot(
       stepCount: totalSteps,
       cacheMissSpikes: totalSpikes,
       cacheMissBreakdown: mergedBreakdown,
+      hasSplitBrain: mergedBreakdown.splitBrainRunner > 0,
+      serverRestartCount: totalServerRestarts,
       errorCount: totalErrors,
       subagentCalls,
     },
     activeNodeId: activeNode?.id ?? null,
     nodes,
     edges,
-    recentOps: allOps.slice(0, 80),
+    recentOps: allOps.slice(0, 150),
+    cacheMissEvents: allSpikes,
+    modelBreakdown,
     replayEvents,
   };
 }

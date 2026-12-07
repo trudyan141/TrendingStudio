@@ -66,35 +66,32 @@ export function evaluateActorMotion({
   let dustX = x;
   let dustIntensity = 0.0;
 
-  // Base subtle organic breathing + speaking head articulation (neckPivot)
-  const breathe = Math.sin(t * 3.1) * (isBouncy ? 0.024 : 0.014);
+  // Base subtle organic breathing + speaking head articulation (neckPivot) — grounded, zero levitation bounce!
+  const breathe = Math.sin(t * 2.6) * (isBouncy ? 0.014 : 0.007);
   scaleY *= 1 + breathe;
-  scaleX *= 1 - breathe * 0.4;
+  scaleX *= 1 - breathe * 0.35;
 
   // Speaking head articulation driven by REAL 30fps audioEnvelope RMS (`speakAmp` 0..1)!
   if (speakAmp > 0.04) {
     if (isBouncy) {
-      // Expressive Shadiao comedy cadence
-      headTilt += Math.sin(t * 9.5) * 0.19 * speakAmp; // ~±11°
-      headNodY += Math.sin(t * 17.0) * 0.032 * speakAmp;
-      const bounce = Math.abs(Math.sin(t * 11.0)) * 0.075 * speakAmp;
+      // Expressive Shadiao comedy head cadence (grounded feet, no vertical hop!)
+      headTilt += Math.sin(t * 8.5) * 0.14 * speakAmp; // ~±8°
+      headNodY += -Math.abs(Math.sin(t * 13.0)) * 0.022 * speakAmp;
+      const bounce = Math.abs(Math.sin(t * 9.5)) * 0.028 * speakAmp;
       scaleY *= 1 + bounce;
-      scaleX *= 1 - bounce * 0.55;
-      if ((emotion === 'shock' || emotion === 'angry') && speakAmp > 0.65) {
-        y += Math.abs(Math.sin(t * 14.0)) * 0.11;
-      }
+      scaleX *= 1 - bounce * 0.45;
     } else {
-      // 2B anime_cinematic: crisp, natural, serious donghua head nod/tilt (±5°–8°)
-      headTilt += Math.sin(t * 6.8) * 0.115 * speakAmp; // ~±6.6°
-      headNodY += -Math.abs(Math.sin(t * 11.5)) * 0.018 * speakAmp;
+      // 2B anime_cinematic: crisp, natural, serious donghua head nod/tilt (±5°–6°)
+      headTilt += Math.sin(t * 6.5) * 0.095 * speakAmp; // ~±5.4°
+      headNodY += -Math.abs(Math.sin(t * 10.5)) * 0.014 * speakAmp;
       // Subtle assertive chest emphasis on loud syllables only
-      const accent = Math.max(0, speakAmp - 0.35) * 0.025;
+      const accent = Math.max(0, speakAmp - 0.42) * 0.014;
       scaleY *= 1 + accent;
       scaleX *= 1 - accent * 0.35;
     }
   } else {
     // Calm idle listening micro-tilt so non-speaking characters feel alive, not frozen statues
-    headTilt += Math.sin(t * 1.9 + startX) * 0.028;
+    headTilt += Math.sin(t * 1.9 + startX) * 0.024;
   }
 
   // =========================================================================
@@ -217,18 +214,18 @@ export function evaluateActorMotion({
     x = startX + (endX - startX) * easeOutCubic(p) + dir * 0.14 * snap;
     bodyTilt = -dir * 0.06 * snap;
   } else if (action === 'walk') {
-    const stride = Math.abs(Math.sin(t * 10.5));
-    y = startY + stride * 0.08;
-    bodyTilt = Math.sin(t * 10.5) * 0.04;
+    // Grounded stride: feet stay planted at y = startY while upper body sways subtly
+    y = startY;
+    bodyTilt = Math.sin(t * 9.5) * 0.032;
   } else if (action === 'kneel') {
-    const drop = smoothstep(0.0, 0.28, p);
-    // Grounded submissive crouch + clear forward bow keeping boots/knees cleanly readable above floor!
-    y = startY + 0.02 * drop;
-    x = startX + Math.sin(t * 36) * 0.018 * drop;
-    scaleY *= 1 - 0.14 * drop;
-    scaleX *= 1 + 0.06 * drop;
-    bodyTilt = dir * 0.16 * drop;
-    headTilt = dir * 0.14 * drop;
+    const drop = smoothstep(0.0, 0.24, p);
+    // Grounded submissive kneel + forward pleading bow keeping boots strictly planted at y = startY!
+    y = startY;
+    x = startX + Math.sin(t * 36) * 0.014 * drop;
+    scaleY *= 1 - 0.04 * drop;
+    scaleX *= 1 + 0.08 * drop;
+    bodyTilt = dir * 0.11 * drop;
+    headTilt = dir * 0.20 * drop;
   } else if (action === 'float_hover' || role === 'system') {
     y = startY + 0.06 + Math.sin(t * 3.8) * 0.065;
     bodyTilt = Math.sin(t * 2.1) * 0.04;

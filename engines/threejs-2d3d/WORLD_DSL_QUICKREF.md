@@ -1,33 +1,44 @@
-# Three.js Cinema Engine v3 — `WORLD-DSL` Quick Reference (`<= 1K` tok)
+# Three.js Cinema Engine v5.7 — `WORLD-DSL` Quick Reference (`19 Storytelling Styles · 8s–1200s · 100% $0 Local`)
 
-> **Golden Rule:** NEVER write 1,200-line `worlds/*.js` files per episode. Output **35–70 lines of pipe-delimited `WORLD-DSL`** (`~700–1,100` tokens) and compile at **0 tokens** via `npm run 3d:compile -- --dsl <ep>/world.dsl`. Legacy `worlds/*.js` v2 worlds remain 100% supported.
+> **Golden Rule:** Emit compact pipe-delimited `WORLD-DSL` v5.7 (duration `8s–1200s`; `>180s` uses Chaptered DSL on 1 Gemini Web thread) and compile at **0 tokens** via `npm run 3d:compile -- --dsl <ep>/world.dsl`. All **19 Storytelling Styles** (`S0` + `A1–A9` + `B1–B9`, defined in `core/threejs/story_styles.ts` and `.agents/skills/storytelling-style-director/SKILL.md`) run **100% at $0 Local + Gemini Web Free**.
 
-## 1. Hybrid 3-Tier Prop System (0-Token Resolution)
-1. **Tier 1A — CC0 3D `.glb` Vault (`1,172` models via Local ONNX, 0 tok):** Write any plain English/Vietnamese prop query (e.g. `sedan taxi`, `skyscraper office`, `pine tree`, `wooden desk`, `ambulance`, `factory chimney`, `golf flag`, `coffee cup`).
-2. **Tier 1B — 25 Parametric 3D Gadgets (`gadget:<name>`, 0 tok):**
-   - *Data (6):* `thermometer_gauge`, `analog_clock`, `pie_clock_3d`, `bar_chart_3d`, `price_counter_board`, `speedometer_dial`
-   - *Physics (7):* `energy_beam`, `airflow_streamlines`, `heat_shimmer_curls`, `impact_crater_patch`, `explosion_burst_3d`, `spotlight_cone`, `water_ripple_pool`
-   - *Story (7):* `coin_stack_pile`, `gold_bar_stack`, `magnifying_glass`, `blueprint_table`, `traffic_barrier`, `floating_arrow_3d`, `warning_sign_post`
-   - *Crowd/Stage (5):* `stadium_bleachers`, `conveyor_belt`, `wooden_crate_stack`, `glass_display_case`, `lab_wind_tunnel`
-3. **Tier 2 — 2.5D AI Sprite Cutout (`cutout:<prompt>`, \$0 Gemini Web Free):** For unique story objects not in the `.glb` Vault or 25 gadgets.
-4. **Tier 3 — Escape Hatch (`custom:<rel.js>`, `<= 50` lines JS):** ONLY when a unique 3D mechanical animation cannot be built with Tiers 1–2.
+## 1. 3-Tier Universal Stage (`set:<id>`, `set:new:<id>`, or `set:ai_panorama:<EN setting>`)
+- **12 Starter 360° Kits** (use ONLY when semantically matched!):
+  - *Indoor Enclosed (6):* `cafe_interior`, `science_lab`, `modern_office`, `airport_terminal`, `workshop_attic`, `studio_cyclorama`
+  - *Outdoor Complete (6):* `vibrant_high_street`, `european_old_town`, `suburban_park_avenue`, `industrial_port_airfield`, `night_neon_district`, `nature_valley_cliff`
+- **360° GroundedSkybox AI Panorama (`set:ai_panorama:<EN setting>`):** For ANY setting outside the 12 kits (rural countryside, cornfield, dirt road, desert, ancient village, ocean, space...), **NEVER force into `vibrant_high_street`** — use `set:ai_panorama:<EN description>` (painted `$0` via Gemini Web 1-Thread + Three.js `GroundedSkybox` + shadow-catching PBR floor).
+- **AI Autonomous Creation:** Or use `set:new:<new_id>` on `STAGE` + one `SET_KIT_SPEC|{...json...}` line.
 
-## 2. WORLD-DSL Line Grammar (1 Record Per Line)
+## 2. Expressive B6+ Character DNA & Auto-Promote `ai_25d` Species
+- Always emit **`LOOK_BRIEF|<era, setting, palette & silhouette direction>`** right after `META|`. NEVER repeat default host name `"Minh Đức"` unless explicitly requested.
+- **`vector_pro` *(DEFAULT)*:** Native rigs for `human`, `cat`, `dog`, `rat`, `cow`, `bird`, `ogre`, `robot` + distinct face archetypes (`head=`, `eyes=`, `brows=`, `ink=`) + 1–2 story-specific `CHAR_PART_SPEC` lines.
+- **Auto-Promote `ai_25d` for Any Other Species:** Any species outside native `vector_pro` (`goat`, `dinosaur`, `shark`, `alien`, `horse`, `dragon`...) is **NEVER coerced to `human`** — compiler auto-promotes that cast member to an `ai_25d` standee painted `$0` via Gemini Web using `visual=` + `LOOK_BRIEF`.
+
+## 3. 4-Class Physical Props, Multi-Voice Lip-Sync & Word-Timed `CUTAWAY|`
+- **4-Class Prop Bounds (`LayoutGPT` meters):**
+  1. `ENVIRONMENT` (road, path, field, river, landscape): **FORBIDDEN as vertical 90° cutout** — routed to `GroundedSkybox` or flat `GROUND_DECAL` (`y = 0.02`).
+  2. `HANDHELD / SMALL` (`size=small`, `0.45m–0.65m`): map, phone, letter, book, badge, key, cup.
+  3. `PROP / MEDIUM` (`size=medium`, `1.10m–1.55m`): signpost, fence, desk, motorbike, clock, board.
+  4. `STRUCTURE / LARGE` (`size=large`, `1.85m–2.60m`): car, truck, tree, gate, stall — auto-placed `z <= 0.4` (never blocking foreground).
+- **Multi-Voice & Strict Lip-Sync:** Separate `narrator` from character dialogue (`castId`, attributed quotes `Name: "..."`, or `[narrator]: ... [castId]: ...`). During `narrator` words, actors on stage **NEVER move mouths**; during `castId` words, ONLY that actor moves mouth (with audio-envelope silence clamp).
+- **Word-Timed Narrator Cutaway:** Use `CUTAWAY|S<n>|<startRatio>-<endRatio>|illustration:<EN prompt>|caption=<short>` to show 2D diagrams/explanations during `narrator` segments, cutting cleanly back to 3D when a character speaks.
+- **5 True Shot Sizes & Safe `S1` Camera:** Opening narrator scene `S1` with actors establishes with `WIDE_DIORAMA`/`LOW_HERO` first (never `macro_dive_in` at `0:00`); `ECU_PROP` capped `<= 35%`; `TRUE_OTS` runs LOS occlusion avoidance; `moveTo` checks swept AABB collisions.
+
+## 4. WORLD-DSL v5.7 Line Grammar (8s–1200s + 19 Styles + Story Mode + Host Lock)
 ```text
-META|<Title>|<world_id>|<vi|en>|<9:16|16:9>|<durSec>|bgm=<file>|voice=<narrator>
-STAGE|<stageId>|<mood>|<backdrop>|<groundMat>|particles=<#hex>
-CAST|<id>|<Name>|<tall|chubby|slim|short|normal>|<suit_tie|polo_lanyard|uniform|apron|bomber|sweater|safety_vest|hoodie|cardigan>|<none|bob_clip|inventor_tufts|side_part|spiky|bun|curly_crop>|<#hex>|voice=<preset>
-PROP|<id>|<stageId>|<glb query | gadget:name | prefab:name | cutout:prompt | custom:rel.js>|<PLACEMENT>|scale=1|color=#hex|params=k:v
-CROWD|<id>|<stageId>|<6..24>|<CROWD_ARC(targetId,radius,spreadDeg)>|style=<commuters|spectators|workers|panic|bleachers>
-S1|<stageId>|<beat>|<camPreset[+cut2Preset][@targetPropId]>|<narrator|castId>|<emotion>|<sfx>|<actorId@PLACEMENT:pose:facing;...>|Spoken line
+META|<Title>|<world_id>|<vi|en>|<9:16|16:9>|<8..1200>|bgm=<file>|style=<vector_pro|ai_25d|ai_stickman>|storyStyle=<S0|A1..A9|B1..B9>|storyMode=<auto|paradox_twist|step_explainer|emotional_story|satire_comedy|horror_survival|history_chronicle>|host=<optionalVaultId>|art=<style>
+LOOK_BRIEF|<Era, setting, color mood & cast silhouette direction>
+STAGE|<stageId>|<mood>|set:<kitId | ai_panorama:<EN 360 setting> | new:id>|<groundMat>|particles=#hex|muralTitle=<Sign>|muralPrompt=<EN art prompt>
+SET_KIT_SPEC|{"id":"...","name":"...","kind":"indoor_enclosed|outdoor_street|...","architecture":{...},"perimeterDressing":[...],"skyAndHorizon":{...}}
+CHAR_PART_SPEC|{"id":"...","slot":"hair|hat|facial_hair|outfit|held_item|species","tags":["..."],"shapes":[{"type":"circle|rect|polygon|path","..."}]}
+CAST|<id>|<Name>|<bodyType>|<outfit>|<hairStyle>|<#hex>|head=<...>|eyes=<...>|brows=<...>|species=<human|cow|goat|dinosaur|...>|hat=<...>|beard=<...>|held=<...>|asset=<new:id|vault:id>|tags=<a,b>|visual=<EN 2D cartoon description>
+PROP|<id>|<stageId>|<cutout:prompt | gadget:name | exact glb query | vault:id>|<PLACEMENT>|size=<small|medium|large>|scale=1|color=#hex|scenes=<1,2>|title=<...>|value=<...>
+CROWD|<id>|<stageId>|<6..14>|<CROWD_ARC(targetId,3.4,110)>|style=<commuters|spectators|workers|panic|bleachers>
+SPLIT|<stageId>|<Left A>|<Right B>|leftSub=<...>|rightSub=<...>|leftColor=#ef4444|rightColor=#10b981
+CUTAWAY|S<sceneNum>|<startRatio>-<endRatio>|illustration:<EN 2D editorial illustration prompt>|caption=<Optional label>
+CALLOUT|<sceneNum>|<2-4 WORD PUNCHLINE>|subtitle=<...>|style=<alert|info|success|gold|neon>|target=<propId>
+S1|<stageId>|<beat>|<cam1+cam2@heroPropId>|<narrator|castId>|<emotion>|<sfx>|<actor@GROUND(-0.9,0.9)->GROUND(-0.2,0.9):walk->talk:right:emote=exclaim>|Spoken line
 ```
 
-## 3. Allowed Enums & 0-Token Spatial Constraints
-- **Moods:** `crisp_daylight`, `london_heatwave`, `cool_shade_relief`, `golden_hour`, `cyber_lab`, `noir_rain`, `cozy_cafe`, `studio_miniature`
-- **Backdrops:** `london_city`, `alpine_valley`, `suburban_town`, `industrial_airfield`, `coastal_cliff`, `indoor`, `none`
-- **Grounds:** `asphalt`, `pavement`, `brick`, `wood`, `turf`, `metal`, `tile`
-- **Placements (auto-grounded `y>=0`, auto-collision-free Box3):** `GROUND(x,z)`, `AT(x,y,z)`, `ON_TOP(targetId)`, `BEHIND(targetId,dist)`, `IN_FRONT(targetId,dist)`, `LEFT_OF(targetId,dist)`, `RIGHT_OF(targetId,dist)`, `LANE_FLOW(x|z,lanePos,count,1|-1)`, `CROWD_ARC(targetId,radius,spreadDeg)`
-- **Camera Presets (match beat intent, vary scale tiers):** `far_to_macro_dive`, `macro_to_landscape_reveal`, `macro_dive_in`, `birds_eye_god`, `diorama_tilt_shift`, `low_angle_hero`, `vertical_crane`, `parallax_slider`, `beam_fly_through`, `fpv_chase`, `orbit_arc`, `ots_dialogue`, `reverse_angle`, `crash_zoom_punch`, `dolly_zoom_vertigo`
-
-## 4. Surgical Blind QA Patching (Never Rewrite Whole File!)
-When Blind QA fails, return ONLY the **2–5 changed DSL lines** (same key e.g. `S4|...`, `PROP|car1|...`, or `DEL|PROP|pole1`).
+## 5. Script-Aware Vision QA & Strict `local_metrics` Gate
+Vision QA receives full narration + `director_board` Hero Props and enforces `CRITICAL: CONTENT_VISUAL_MISMATCH`. If Vision QA falls back to `local_metrics`, any remaining `OCCLUDED_ACTOR` or `CLIPPED_EDGE` forces `verdict: "FAIL"` and triggers 0-token `autoFixWorldDslFromMetrics` (zero fake-PASS).

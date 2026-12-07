@@ -49,11 +49,11 @@ const GENRE_BG_PALETTES: Record<ShadiaoGenre, NonNullable<ShadiaoBackgroundSpec[
 const VOICE_ROLE_TO_VIENEU: Record<ShadiaoVoiceRole, string> = {
   narrator: 'Minh Đức',
   mc_witty: 'Hải Đăng',
-  villain_arrogant: 'Quốc Bảo',
+  villain_arrogant: 'Thái Sơn',
   elder_reverb: 'Thiền Tâm Đức',
   system_robot: 'Ngọc Huyền',
-  girl_cute: 'Thu Hà',
-  crowd_gossip: 'Tuấn Kiệt',
+  girl_cute: 'Trúc Ly',
+  crowd_gossip: 'Adam bựa',
 };
 
 const VOICE_ROLE_TO_EDGE_EN: Record<ShadiaoVoiceRole, string> = {
@@ -331,8 +331,9 @@ export function compileShadiaoDslToScript(
   let prevCam: ShadiaoCamera25D | null = null;
 
   const scenes = parsed.scenes.map((s, idx) => {
-    const isSpeakerChar = s.speakerId !== 'narrator' && Boolean(characters[s.speakerId]);
-    const primaryId = isSpeakerChar ? s.speakerId : mcId;
+    // OUTRO CTA is ALWAYS spoken by the narrator (never a story character moving their mouth!)
+    const isSpeakerChar = !s.isOutroCta && s.speakerId !== 'narrator' && Boolean(characters[s.speakerId]);
+    const primaryId = s.speakerId !== 'narrator' && characters[s.speakerId] ? s.speakerId : mcId;
     const explicitTargetId = s.targetId && characters[s.targetId] && s.targetId !== primaryId ? s.targetId : '';
     // If TARGET:<charId> is provided, ALWAYS stage that exact opponent; otherwise infer from narration mentions or fallback to rivalId/mcId
     const mentionedCharId =
@@ -464,8 +465,8 @@ export function compileShadiaoDslToScript(
                   ? leftX
                   : rightX
                 : 0;
-      const baseY = primaryRole === 'system' ? 0.78 : isFloating ? 0.26 : 0;
-      const toY = primaryRole === 'system' ? 0.84 : baseY;
+      const baseY = primaryRole === 'system' ? 0.68 : isFloating ? 0.26 : 0;
+      const toY = primaryRole === 'system' ? 0.74 : baseY;
       const travelDx =
         primaryRole === 'system'
           ? isWide
@@ -486,7 +487,7 @@ export function compileShadiaoDslToScript(
                       : dirSign * (isWide ? 0.16 : 0.08);
       const toX = clampSafeX(startX + travelDx);
       const primaryZ = primaryRole === 'system' ? 0.24 : isOtsScene ? 1.05 : 0.35;
-      const baseScale = primaryRole === 'system' ? 0.58 : characters[primaryId]?.age === 'child' ? 0.72 : 1.0;
+      const baseScale = primaryRole === 'system' ? 0.78 : characters[primaryId]?.age === 'child' ? 0.72 : 1.0;
 
       const primaryWeapon =
         primaryId === mcId &&
@@ -541,9 +542,9 @@ export function compileShadiaoDslToScript(
         primaryIsAttacking &&
         primaryRole !== 'system' &&
         !(primaryRole === 'ally' && secondaryId === mcId);
-      const secBaseScale = secRole === 'system' ? 0.56 : characters[secondaryId]?.age === 'child' ? 0.72 : 1.0;
-      const secBaseY = secRole === 'system' ? 0.78 : 0;
-      const secToY = secRole === 'system' ? 0.84 : secBaseY;
+      const secBaseScale = secRole === 'system' ? 0.76 : characters[secondaryId]?.age === 'child' ? 0.72 : 1.0;
+      const secBaseY = secRole === 'system' ? 0.68 : 0;
+      const secToY = secRole === 'system' ? 0.74 : secBaseY;
       const secToX = isTargetHit
         ? clampSafeX(secX - secDirSign * (isWide ? 0.95 : 0.42))
         : secRole === 'system'
@@ -663,6 +664,7 @@ export function compileShadiaoDslToScript(
       aspectRatio: parsed.aspectRatio,
       faceStyle: parsed.faceStyle,
       motionStyle: opts?.motionStyle ?? 'anime_cinematic',
+      ...(parsed.worldRules ? { worldRules: parsed.worldRules } : {}),
       seriesId: opts?.seriesId,
       episodeNumber: opts?.episodeNumber,
       inputMode: opts?.inputMode ?? 'idea',

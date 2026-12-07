@@ -320,10 +320,28 @@
                 </label>
               </div>
 
-              <div id="anim-picker">
-                <h3 data-i18n="hSamples">Tập mẫu Hoạt hình 2D trong cảnh 3D</h3>
-                <p class="hint" data-i18n="samplesHint">Bấm một tập để xem lại video ngay ở màn hình bên phải.</p>
-                <div class="sample-list" id="anim-samples"></div>
+              <div id="story-style-picker">
+                <div class="ss-header">
+                  <div>
+                    <h3>🎨 Chọn phong cách &amp; Dạng kể chuyện (19 kiểu · 100% 0đ Local + Gemini Web)</h3>
+                    <p class="hint">S0 là 3D Diorama gốc + 18 phong cách mới (Nhóm A Điện ảnh &amp; Nhóm B Đồ họa 2D). Bấm chọn để tự đổi gợi ý chủ đề, giọng &amp; nhạc.</p>
+                  </div>
+                </div>
+                <div id="ss-featured-s0" class="ss-featured-s0"></div>
+                <div class="ss-tabs-bar" role="tablist" aria-label="Phân loại phong cách kể chuyện">
+                  <button type="button" class="ss-tab-btn" role="tab" data-group="A" aria-selected="true">🎬 Thế giới &amp; Điện ảnh (A1–A9 · 9 kiểu)</button>
+                  <button type="button" class="ss-tab-btn" role="tab" data-group="B" aria-selected="false">✏️ Đồ họa &amp; Giải thích 2D (B1–B9 · 9 kiểu)</button>
+                </div>
+                <div class="ss-filter-row" id="ss-filter-row" role="group" aria-label="Lọc nhanh theo thể loại">
+                  <button type="button" class="ss-filter-pill" data-cat="all" aria-pressed="true">Tất cả</button>
+                  <button type="button" class="ss-filter-pill" data-cat="explainer" aria-pressed="false">📐 Giải thích</button>
+                  <button type="button" class="ss-filter-pill" data-cat="psychology" aria-pressed="false">🧠 Tâm lý</button>
+                  <button type="button" class="ss-filter-pill" data-cat="comedy" aria-pressed="false">😂 Hài</button>
+                  <button type="button" class="ss-filter-pill" data-cat="thriller" aria-pressed="false">🕯️ Bí ẩn</button>
+                  <button type="button" class="ss-filter-pill" data-cat="history" aria-pressed="false">🏛️ Lịch sử</button>
+                  <button type="button" class="ss-filter-pill" data-cat="story" aria-pressed="false">💛 Cảm xúc</button>
+                </div>
+                <div class="ss-grid" id="ss-grid"></div>
               </div>
 
               <div id="ai-picker" hidden>
@@ -388,14 +406,17 @@
 
               <div class="wide auto-box" id="auto-options" hidden>
                 <div class="field-block">
-                  <label data-i18n="lblAutoDur">Thời lượng (Tự động A–Z)</label>
-                  <div class="dur-row" id="auto-dur-row" role="group" aria-label="Thời lượng cho chế độ tự động">
-                    <button type="button" class="dur-btn auto-dur-btn" data-sec="0" aria-pressed="true" data-i18n="autoDur0">Tự động (AI chọn)</button>
-                    <button type="button" class="dur-btn auto-dur-btn" data-sec="15" aria-pressed="false" data-i18n="dur15">15 giây</button>
-                    <button type="button" class="dur-btn auto-dur-btn" data-sec="30" aria-pressed="false" data-i18n="dur30">30 giây</button>
-                    <button type="button" class="dur-btn auto-dur-btn" data-sec="60" aria-pressed="false" data-i18n="dur60">60 giây</button>
-                    <button type="button" class="dur-btn auto-dur-btn" data-sec="90" aria-pressed="false" data-i18n="dur90">90 giây</button>
+                  <label data-i18n="lblAutoDur">Thời lượng (Tự động A–Z · 8s–20 phút)</label>
+                  <div class="dur-row" id="auto-dur-row" role="group" aria-label="Thời lượng cho chế độ tự động"></div>
+                  <div class="dur-custom-bar" id="auto-dur-custom" hidden>
+                    <input id="f-auto-dur-num" type="number" min="1" max="1200" step="1" value="90" aria-label="Số thời lượng tùy chỉnh">
+                    <select id="f-auto-dur-unit" aria-label="Đơn vị thời lượng">
+                      <option value="sec" selected>Giây</option>
+                      <option value="min">Phút</option>
+                    </select>
+                    <span class="hint">8 giây – 20 phút (1200s)</span>
                   </div>
+                  <p class="hint" id="auto-dur-estimate"></p>
                 </div>
                 <div id="auto-p3-row" hidden>
                   <label for="f-auto-provider"><span data-i18n="lblAutoProv">Nguồn tạo Video AI</span>
@@ -416,15 +437,56 @@
 
               <div class="wide form-grid" id="manual-fields">
                 <div class="wide field-block">
-                  <label for="f-duration" data-i18n="lblDurTarget">Thời lượng mục tiêu (giây)</label>
-                  <span id="dur-hint" class="hint" data-i18n="durHint">Từ 8 đến 300 giây (tối đa 5 phút). Clip AI ngắn 8–20 giây (2–3 cảnh Veo), Shorts chuẩn ≤ 60 giây.</span>
+                  <label for="f-duration" data-i18n="lblDurTarget">Thời lượng mục tiêu (8 giây – 20 phút / 1200s)</label>
+                  <span id="dur-hint" class="hint" data-i18n="durHint">Chọn mốc chuẩn nền tảng (hover/bấm ? để xem chi tiết) hoặc nhập tùy chỉnh bằng Giây / Phút. Video >3p tự kích hoạt Chaptered DSL &amp; Resume Render.</span>
                   <div class="dur-row" id="form-dur-row" role="group" aria-label="Chọn nhanh thời lượng"></div>
-                  <input id="f-duration" name="targetDurationSec" type="number" min="8" max="300" step="1" value="60" required aria-describedby="dur-hint" data-error="dur-error">
+                  <div class="dur-custom-bar" id="manual-dur-custom">
+                    <input id="f-duration" name="targetDurationSec" type="number" min="8" max="1200" step="1" value="90" required aria-describedby="dur-hint" data-error="dur-error">
+                    <select id="f-duration-unit" aria-label="Đơn vị thời lượng">
+                      <option value="sec" selected>Giây</option>
+                      <option value="min">Phút</option>
+                    </select>
+                    <span class="hint" id="f-dur-unit-hint">= 90 giây</span>
+                  </div>
                   <div id="dur-error" class="error-msg">
-                    <span role="img" aria-label="Error">!</span> <span data-i18n="durError">Nhập thời lượng từ 8 đến 300 giây.</span>
+                    <span role="img" aria-label="Error">!</span> <span data-i18n="durError">Nhập thời lượng từ 8 đến 1200 giây (20 phút).</span>
                   </div>
                   <p class="hint" id="form-dur-estimate"></p>
+                  <p class="hint dur-warn" id="form-dur-warn" hidden></p>
                 </div>
+
+                <fieldset class="wide" id="threejs-fields">
+                  <legend>🎨 Tuỳ chọn Hoạt hình 2D/3D (Cinema Engine v5.7 · 19 Phong cách · 0đ Local)</legend>
+                  <label for="f-3d-story-mode"><span>Kiểu kể chuyện (Story Mode · Độc lập với hình ảnh)</span>
+                    <select id="f-3d-story-mode" name="storyMode">
+                      <option value="auto" selected>✨ Mặc định theo phong cách đang chọn</option>
+                      <option value="paradox_twist">⚡ Nghịch lý &amp; Twist bất ngờ</option>
+                      <option value="step_explainer">📐 Giải thích từng bước (Explainer)</option>
+                      <option value="emotional_story">💛 Kể chuyện cảm xúc &amp; Chữa lành</option>
+                      <option value="satire_comedy">😂 Hài châm biếm &amp; Cà khịa</option>
+                      <option value="horror_survival">🕯️ Kinh dị, Bí ẩn &amp; Sinh tồn</option>
+                      <option value="history_chronicle">🏛️ Lịch sử &amp; Thần thoại kể lại</option>
+                    </select>
+                  </label>
+                  <label for="f-3d-char-style"><span>Phong cách nhân vật 2D</span>
+                    <select id="f-3d-char-style" name="characterStyle">
+                      <option value="vector_pro" selected>⚡ Người Que Chi Tiết (Vector 2D Pro · Mặc định · Khớp tay chân &amp; Lip-sync gốc)</option>
+                      <option value="ai_25d">🎨 AI 2.5D Illustrated (Standee Paper-Cut · Tùy chọn phụ)</option>
+                      <option value="ai_stickman">🏃 AI Người Que Standee (Stickman Diorama · Đầu trắng viền đen đậm)</option>
+                    </select>
+                  </label>
+                  <label for="f-3d-aspect"><span>Tỷ lệ khung hình (Tự chọn theo thời lượng · Chỉnh tay không bị ghi đè)</span>
+                    <select id="f-3d-aspect" name="threejsAspect">
+                      <option value="9:16" selected>9:16 Dọc (Shorts / TikTok / Reels ≤90s)</option>
+                      <option value="16:9">16:9 Ngang (YouTube / Facebook Watch ≥3p)</option>
+                    </select>
+                  </label>
+                  <label for="f-3d-host-vault" id="f-3d-host-wrap" class="wide" hidden>
+                    <span>🔒 Khóa Nhân Vật Chủ Kênh (Channel Host Lock · Lưu Vault cho B5 / A2)</span>
+                    <input id="f-3d-host-vault" name="hostVaultId" type="text" placeholder="Nhập Vault ID nhân vật chủ kênh (VD: host_mc_chinh) — để trống nếu tạo mới">
+                  </label>
+                  <p class="hint wide">✨ 100% 0đ Local + Gemini Web Free (KHÔNG dùng Veo trả phí). Hỗ trợ 19 phong cách (S0, A1–A9, B1–B9), Voxel 3D, Pixel 320×180 &amp; Whiteboard vẽ từng nét.</p>
+                </fieldset>
 
                 <fieldset class="wide" id="motion-fields">
                   <legend data-i18n="legPhase2">Tuỳ chọn Đồ họa chuyển động</legend>
@@ -469,12 +531,13 @@
 
                 <fieldset class="wide" id="shadiao-fields" hidden>
                   <legend>🐼 Tuỳ chọn Hoạt hình Gấu / Truyện 2D (10x Tối ưu Token + Kho Tài Nguyên Chung)</legend>
-                  <label for="f-shadiao-genre"><span>Thể loại truyện</span>
+                  <label for="f-shadiao-genre"><span>Định hướng thế giới / Thể loại</span>
                     <select id="f-shadiao-genre" name="shadiaoGenre">
-                      <option value="xianxia">Tiên Hiệp / Tu Tiên (Hệ Thống · Trận Pháp)</option>
-                      <option value="xuanhuan">Huyền Huyễn / Dị Năng (Thức Tỉnh · Ma Pháp)</option>
-                      <option value="zombie">Mạt Thế Zombie / Sinh Tồn (Súng · Biến Dị)</option>
-                      <option value="modern">Đô Thị Hài / Tổng Tài (Vả Mặt · Công Sở)</option>
+                      <option value="auto" selected>🤖 Tự động theo Nội dung (Content-Driven · Khuyên dùng)</option>
+                      <option value="modern">Đô Thị Hài / Niên Đại / Công Sở (gợi ý ban đầu)</option>
+                      <option value="xianxia">Tiên Hiệp / Tu Tiên (gợi ý ban đầu)</option>
+                      <option value="xuanhuan">Huyền Huyễn / Dị Năng (gợi ý ban đầu)</option>
+                      <option value="zombie">Mạt Thế Zombie / Sinh Tồn (gợi ý ban đầu)</option>
                     </select>
                   </label>
                   <label for="f-shadiao-aspect"><span>Tỷ lệ khung hình</span>
@@ -488,7 +551,8 @@
                     <select id="f-shadiao-face" name="shadiaoFace">
                       <option value="full_chibi" selected>100% Chibi Anime (Mặt AI sắc nét + Lip-sync mượt · Khuyên dùng)</option>
                       <option value="hybrid_flip">Hybrid Lật Mặt (Anime + Lật mặt Gấu khi twist hài)</option>
-                      <option value="full_bear">100% Mặt Gấu / 熊猫头 (Tối đa tấu hài)</option>
+                      <option value="full_bear">100% Mặt Gấu / 熊猫头 (Hoạt hình Gấu Pro · Tối đa tấu hài)</option>
+                      <option value="stickman">🏃 Người Que Pro / 火柴人 (Stickman 2D hành động &amp; hài)</option>
                     </select>
                   </label>
                   <label for="f-shadiao-motion"><span>Phong cách chuyển động 2D</span>
@@ -511,6 +575,13 @@
                   </label>
                   <div class="wide" id="shadiao-comic-ocr-slot"></div>
                   <div class="wide" id="shadiao-series-slot"></div>
+                  <details class="wide" id="shadiao-batch-details">
+                    <summary>🚀 Tạo hàng loạt (Batch 2–10 tập trong 1 lượt Flash ~4.5K tok/tập — tuỳ chọn)</summary>
+                    <label for="f-shadiao-batch-topics" class="wide" style="margin-top:6px">
+                      <span>Danh sách chủ đề mỗi tập (mỗi dòng 1 tập; để trống nếu tạo 1 tập theo ô Chủ đề phía trên)</span>
+                      <textarea id="f-shadiao-batch-topics" rows="3" placeholder="Tập 1: Tận thế băng hà ở chung cư&#10;Tập 2: Mở khóa kho lạnh bằng hệ thống&#10;Tập 3: Hàng xóm phản bội trả giá"></textarea>
+                    </label>
+                  </details>
                 </fieldset>
 
                 <div class="wide field-block">
@@ -568,10 +639,35 @@
 
             <div class="send-panel" aria-labelledby="h-send">
               <h2 id="h-send" data-i18n="hSend">Gửi cho Antigravity</h2>
+              <div class="tab2-mode-box" id="tab2-mode-box" role="radiogroup" aria-label="Chọn chế độ chạy AI">
+                <label class="tab2-mode-opt">
+                  <input type="radio" name="tab2-ai-mode" value="gemini_web">
+                  <span>🌐 <strong>Pure Gemini Web</strong> <small>(0 AGY tok · Tự động toàn bộ miễn phí)</small></span>
+                </label>
+                <label class="tab2-mode-opt">
+                  <input type="radio" name="tab2-ai-mode" value="hybrid">
+                  <span>🔀 <strong>Antigravity 1-Turn</strong> <small>(~18K/tập · Batch ~4.5K/tập · Bám Series 9.5/10)</small></span>
+                </label>
+                <label class="tab2-mode-opt">
+                  <input type="radio" name="tab2-ai-mode" value="legacy_dev">
+                  <span>🛠 <strong>Legacy Dev</strong> <small>(~2–8M tok · Chỉ để debug code)</small></span>
+                </label>
+                <p class="tab2-mode-guide" id="tab2-mode-guide">Chất lượng vẽ Nhân vật, Bối cảnh 1-Thread &amp; Lip-Sync giống hệt nhau ở cả Pure Gemini Web và Antigravity 1-Turn vì cùng dùng 1 Local Queue.</p>
+              </div>
               <p class="hint" id="send-hint"></p>
-              <label class="q-check send-pause-check" title="Khi tạo Hoạt hình Gấu (Shadiao) bằng Gemini Web: chia rõ 3 bước (1. Tạo Nội dung -> dừng duyệt -> 2. AI tạo Nhân vật & Bối cảnh + Stills QA -> dừng ở màn hình Assets -> 3. Duyệt & Render MP4). Bỏ tích để chạy thẳng 1 mạch.">
+              <div class="tab2-milestone-box" id="tab2-milestone-box" title="Mặc định tắt hết (Thủ công): dừng tại từng mốc để bạn mở xem truyện, nghe audio, duyệt/vẽ lại từng nhân vật &amp; bối cảnh, rồi mới bấm Tiếp tục.">
+                <div class="tab2-milestone-title">🛂 Chế độ duyệt từng bước (bỏ tích = dừng duyệt thủ công):</div>
+                <div class="tab2-milestone-grid">
+                  <label class="q-check"><input type="checkbox" id="f-auto-story"> <span>Auto 1. Kịch bản</span></label>
+                  <label class="q-check"><input type="checkbox" id="f-auto-audio"> <span>Auto 2. Audio</span></label>
+                  <label class="q-check"><input type="checkbox" id="f-auto-assets"> <span>Auto 3. Nhân vật &amp; BG</span></label>
+                  <label class="q-check"><input type="checkbox" id="f-auto-stills"> <span>Auto 4. Stills QA</span></label>
+                  <label class="q-check" title="Mặc định tắt: dừng ở Mốc 4 để bạn tự xem lỗi và bấm nút Tự động Fix QA (0 AGY tok). Bật để tự sửa lỗi tách nền & patch DSL tối đa 2 vòng."><input type="checkbox" id="f-auto-qafix"> <span>🛠 Auto Fix QA</span></label>
+                </div>
+              </div>
+              <label class="q-check send-pause-check" hidden>
                 <input type="checkbox" id="f-guided-steps" checked>
-                <span>🧭 Chia 3 bước có màn hình Duyệt (Nội dung → Assets &amp; Chiêu thức → Video)</span>
+                <span>🧭 Chia bước có màn hình Duyệt</span>
               </label>
               <label class="q-check send-pause-check" title="Khi tạo tự động (Gemini Web), tự tạm dừng ngay sau bước Stills QA để bạn duyệt ảnh trước khi render MP4. Bỏ tích để tự động render trọn gói ra final.mp4.">
                 <input type="checkbox" id="f-pause-stills">
@@ -691,7 +787,10 @@
             <div class="blind-qa-panel" id="blind-qa-panel" hidden>
               <div class="stepper-head">
                 <h3>🔍 Blind Director QA (Gemini Web · 0 token AGY)</h3>
-                <button type="button" class="btn btn-sm primary" id="btn-blind-qa-web">🔍 Chấm ảnh Stills QA bằng Gemini Web</button>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm primary" id="btn-blind-qa-web">🔍 Chấm ảnh Stills QA bằng Gemini Web</button>
+                  <button type="button" class="btn btn-sm" id="btn-auto-fix-qa" title="Chạy Local Alpha Repair (.venv) + Gemini Web Blind QA Patch + chụp lại Stills hoàn toàn 0 AGY token">🛠 Tự động Fix QA (0 AGY tok)</button>
+                </div>
               </div>
               <div id="blind-qa-result" class="blind-qa-result" hidden></div>
             </div>
@@ -824,6 +923,12 @@
                 <h3 data-i18n="hRecentOps">Thao tác gần nhất</h3>
                 <div id="ag-feed-filter" class="ag-feed-filter" hidden></div>
               </div>
+              <div class="ag-feed-chips" id="ag-feed-chips" role="group" aria-label="Filter operations">
+                <button type="button" class="ag-chip is-active" data-feed-mode="all" id="ag-chip-all">Tất cả</button>
+                <button type="button" class="ag-chip" data-feed-mode="spikes" id="ag-chip-spikes">⚠ Vỡ cache</button>
+                <button type="button" class="ag-chip" data-feed-mode="errors" id="ag-chip-errors">Lỗi</button>
+                <button type="button" class="ag-chip" data-feed-mode="cli" id="ag-chip-cli">CLI 0-Tok</button>
+              </div>
               <div class="ag-op-feed" id="ag-op-feed" aria-live="off"></div>
             </aside>
           </div>
@@ -831,6 +936,23 @@
       </div>
     </div>
   </main>
+
+  <dialog id="ag-inspector-dialog" class="ag-inspector-dialog" closedby="any" aria-labelledby="ag-inspector-title">
+    <div class="ag-inspector-head">
+      <div>
+        <h1 id="ag-inspector-title" data-i18n="dlgInspectorTitle">Chi tiết Token &amp; Vỡ Cache</h1>
+        <p id="ag-inspector-sub" class="hint"></p>
+      </div>
+      <form method="dialog">
+        <button class="btn btn-sm" autofocus data-i18n="dlgClose">Đóng</button>
+      </form>
+    </div>
+    <div class="ag-inspector-tabs" role="tablist" aria-label="Telemetry Inspector Tabs">
+      <button type="button" role="tab" id="ag-tab-spikes" class="ag-inspector-tab is-active" aria-selected="true" data-inspector-tab="spikes">⚠ Vỡ Cache</button>
+      <button type="button" role="tab" id="ag-tab-tokens" class="ag-inspector-tab" aria-selected="false" data-inspector-tab="tokens">📊 Phân tích Token &amp; Model</button>
+    </div>
+    <div id="ag-inspector-body" class="ag-inspector-body"></div>
+  </dialog>
 
   <dialog id="media-dialog" closedby="any" aria-labelledby="media-dialog-title">
     <h1 id="media-dialog-title" data-i18n="dlgMediaTitle">Xem ảnh</h1>

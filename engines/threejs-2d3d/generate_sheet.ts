@@ -2,6 +2,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
+import { loadAllCustomCharParts } from '../../core/threejs/character_vault.js';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -39,8 +40,30 @@ function startServer(sceneDir: string, threeDir: string): Promise<{ url: string;
 
 async function main() {
   const scriptPath = resolve(getFlag('--script') ?? 'workspace/output/demo_01/script.json');
-  const outPng = resolve(getFlag('--out') ?? resolve(dirname(scriptPath), 'bang_nhan_vat.png'));
-  const scriptData = JSON.parse(readFileSync(scriptPath, 'utf8'));
+  const epDir = dirname(scriptPath);
+  const outPng = resolve(getFlag('--out') ?? resolve(epDir, 'bang_nhan_vat.png'));
+  const scriptData = JSON.parse(readFileSync(scriptPath, 'utf8')) as Record<string, unknown>;
+
+  // Load customCharParts from 3d_char_vault + episode world_plan.json so bang_nhan_vat.png matches 3D 100%
+  const vaultParts = loadAllCustomCharParts();
+  let planParts: Record<string, unknown> = {};
+  const planPath = resolve(epDir, 'world_plan.json');
+  if (existsSync(planPath)) {
+    try {
+      const plan = JSON.parse(readFileSync(planPath, 'utf8')) as { customCharParts?: Record<string, unknown> };
+      if (plan.customCharParts && typeof plan.customCharParts === 'object') {
+        planParts = plan.customCharParts;
+      }
+    } catch {
+      // ignore malformed plan
+    }
+  }
+  const customCharParts = { ...vaultParts, ...planParts };
+
+  const castCount =
+    scriptData.cast && typeof scriptData.cast === 'object' ? Object.keys(scriptData.cast as object).length : 1;
+  const width = castCount >= 6 ? 2040 : castCount === 5 ? 1840 : 1600;
+  const height = 1020;
 
   const server = await startServer(resolve('engines/threejs-2d3d'), resolve('node_modules/three/build'));
   const chromePath = existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
@@ -52,16 +75,19 @@ async function main() {
     headless: true,
     args: ['--no-sandbox'],
   });
-  const page = await browser.newPage({ viewport: { width: 1600, height: 960 } });
+  const page = await browser.newPage({ viewport: { width, height } });
   await page.goto(server.url, { waitUntil: 'networkidle' });
-  await page.evaluate((data) => {
-    (window as unknown as { renderSheet: (d: unknown) => void }).renderSheet(data);
-  }, scriptData);
+  await page.evaluate(
+    (payload) => {
+      (window as unknown as { renderSheet: (d: unknown) => void }).renderSheet(payload);
+    },
+    { scriptData, customCharParts, width, height },
+  );
   await page.screenshot({ path: outPng });
 
   await browser.close();
   server.close();
-  console.log(JSON.stringify({ ok: true, outPng }));
+  console.log(JSON.stringify({ ok: true, outPng, castCount, customPartsLoaded: Object.keys(customCharParts).length }));
 }
 
 main().catch((err) => {

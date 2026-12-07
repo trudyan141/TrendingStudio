@@ -1,72 +1,31 @@
-# Workspace Rules — `TrendingStudio` (Option C Hybrid)
+# Workspace Rules — `TrendingStudio`
 
-0. **Mandatory Cross-Session Memory (`workspace/STUDIO_MEMORY.md`) — NEVER SKIP:**
-   - **Auto-Read on Task Start:** On the VERY FIRST turn of ANY new chat or task — creating a video, scanning viral trends, building/updating a format/engine, adding features, or fixing a bug — **automatically read `workspace/STUDIO_MEMORY.md`** before planning or editing, WITHOUT waiting for the user to remind you.
-   - **Mandatory Write-Back Before Completion:** Whenever you create/finish a video, fix a bug, change CLI/workflows, or add/modify a format/engine, **always update `workspace/STUDIO_MEMORY.md`** (Episode Registry, Format Status & Change Log, Commands, or Golden Cheat Sheet) before delivering your final response so every fresh chat inherits complete, accurate state (`< 2K` tokens).
+> Chi tiết kỹ thuật & dev checklist xem tại [ENGINE_HANDBOOK.md](docs/ENGINE_HANDBOOK.md) *(chỉ đọc khi sửa code engine hoặc thêm format; KHÔNG cần đọc khi tạo tập video)*.
 
-This workspace implements a 3-layer modular AI video production pipeline compatible with both **Antigravity** and **Claude Code**:
+0. **Cross-Session Memory (`workspace/STUDIO_MEMORY.md`):**
+   - Đọc `workspace/STUDIO_MEMORY.md` đầu phiên khi làm task mới/tạo tập; cập nhật ngắn gọn khi hoàn thành tập hoặc sửa code/CLI.
+   - Riêng chế độ tạo tập **1-Turn (`WRITER_PACK_COMPACT`)**: chỉ viết `story.dsl` từ prompt được nhúng sẵn rồi DỪNG NGAY (không đọc thêm `.ts/.js/.py` hay sửa engine code).
 
-1. **Layer 1 — Trend Radar, Reference Analysis & Scripting (`.agents/skills/` & `core/`):**
-   - Scan multi-platform trends at **0 tokens** (`npm run trends:scan`, `core/trends/`) across priority (`YouTube Shorts`, `TikTok`, `Bilibili`, `Douyin`) and extended sources (`Reddit`, `Google Trends`, `Weibo`, `Zhihu`, plus URL inspection for Reels/X).
-   - Download & extract single viral videos (`npm run trends:inspect` / `core/analyze/inspect_single_video.py`) or reference channels (`yt-dlp` + `faster-whisper` + single `4x4` contact sheet) at 0 tokens before passing compact files to `channel-analyst` (`Model: "flash"`) to emit `VIRAL_DNA.json` or `STYLE_SPEC.md`/`SCRIPT_FORMULA.md`.
-   - Save reusable discovered formats into `workspace/formats/registry.json` (`core/formats/registry.ts`) with `matchSignals` + Export/Import Backup so future trend scans auto-tag matching formats at 0 tokens.
-2. **Layer 2 — Pluggable Render Engines (`engines/`):**
-   - **Hoạt hình 2D trong cảnh 3D (`engines/threejs-2d3d/`):** Procedural 2D characters in 3D scenes with continuous camera drift (0 API cost).
-   - **Đồ họa chuyển động & Số liệu (`engines/hyperframes-remotion/`):** Motion graphics, charts, explainers, finance/news templates (0 API cost).
-   - **Video AI điện ảnh (`engines/ai-video/`):** Google Flow Credit / Veo 3.1 / Kling AI generation connectors with mandatory cost confirmation gate & multi-shot continuity anchors.
-   - **Tauri v2 Desktop Wrapper (`desktop-tauri/`):** Lightweight macOS / Windows / Linux desktop app wrapping `studio/server.ts` with 1-click boot, Always-on-Top monitor HUD, and System Tray.
-3. **Layer 3 — Audio, Subtitles & QA (`core/tts/` & `engines/postprocess/`):**
-   - Prefer local Apache-2.0 **VieNeu-TTS** (`core/tts/vieneu-tts.ts` via `--engine vieneu`, 25 North/Central/South preset voices + `faster-whisper` word alignment + multi-voice `dialogueActor` split, SHA-256 cached) for commercial/YouTube-safe voiceovers; keep `core/tts/edge-tts.ts` as fast fallback.
-   - Mix clean YouTube Audio Library or CC0 BGM (`workspace/assets/bgm/`) normalized independently to **`-30 LUFS`** (`~15.5 dB` below voiceover pre-normalized to `-14.5 LUFS`) with vocal-pocket EQ and sidechain ducking + transition/beat SFX (`workspace/assets/sfx/`), then normalize final master audio to **`-14 LUFS`** (`true peak <= -1.0 dBTP`) via `ffmpeg`.
-   - Always generate a `4x4` contact-sheet QA grid and inspect rendered frames before delivering `final.mp4`.
-4. **Visual-Narration & Physics Integrity Rules (Mandatory Before Rendering):**
-   - **Episode Variety & Anti-Repetition (YouTube YPP Safe):** Diversify pacing, hook motifs, background color palettes, mood lighting, and camera choreography across consecutive episodes — never repeat the same hook formula, color scheme, or fixed camera rhythm two videos in a row.
-   - **Crowd / Quantity Parity:** Whenever narration describes a crowd or quantity (*"hành lang đông đúc"*, *"cả thị trấn"*, *"hàng loạt"*, *"tăng gấp đôi"*), render a realistic crowd (`6–10+` staggered figures or exact object multiples) — never 2 isolated people.
-   - **Zero-Collision Traffic & Walkers:** Moving cars, planes, and pedestrians must use phase-separated lanes or active yielding so vehicles never clip through each other or pedestrians across all frames.
-   - **Visual-First Staging:** Prefer animated 3D objects and crisp `CanvasTexture` vector graphics (`prefabs.js`) over text walls or system Unicode emoji glyphs; keep camera sightlines clear of poles/trees and anchor feet at `y >= 0`.
-   - **Content-Driven Shot & Cast Sizing (Never Fixed Cut or Character Count):** Let each story's natural time jumps, location shifts, and actual roles dictate BOTH how many shots (`scenes`, e.g., 5–14) and how many named hero characters (`cast`, e.g., 2–6+) a video uses — never hardcode `6` or `12` cuts or `5` characters.
-   - **Object & Character Continuity:** Visual traits established earlier (e.g. wing bullet holes, thin metal patches, armor plates, props, outfits) MUST persist faithfully across all subsequent shots until the story ends. Use realistic metallic/charcoal textures for damage rather than bright polka-dots.
-   - **Video AI điện ảnh Multi-Shot Continuity (`ai-video`):** NEVER generate 4+ disconnected Text-to-Video clips. Always define `ai.anchors` (`1–3` Master Anchors for character/environment/prop via Nano Banana 2 / Image mode) + `ai.worldContext`, and assign `aiShot.continuityMode` (`ingredients`, `chain_last_frame`, `first_last_frame`, or `extend`) per cut; extract end-frames with `npm run ai:anchors -- --timeline <timeline.json> --extract-chain`.
-5. **Blind Director QA Loop & Guardrails (Option B+ Protocol):**
-   - Always render `--stills-only` first (`stills_qa.jpg` + `qa_metrics.json` 0-token Box3/Frustum/Raycast checks) before full MP4 rendering.
-   - Invoke the isolated `director-qa` subagent (`.agents/agents/director-qa.md`, read-only blind review passing ONLY `stills_qa.jpg`, `script.json`, and `qa_metrics.json` — never code reasoning).
-   - Track rounds deterministically via `npm run qa:gate` (`qa_state.json`): `maxRounds = 2` (or `3` if scenes >= 9). Enforce `CRITICAL + MAJOR` in Rounds 1–2; waive non-blocking aesthetic `MAJOR` issues at Round 3 if `CRITICAL == 0`. Halt immediately if a `CRITICAL` issue repeats across 2 rounds (`Circuit Breaker`).
-   - **Self-Upgrade & Final Audit Receipt:** When a systemic error pattern is caught, upgrade `prefabs.js`, `AGENTS.md`, or `validate_script.ts` so future videos never repeat it, and always include a transparent **QA Audit Report** (bugs caught/fixed + any remaining aesthetic notes) alongside `final.mp4`.
-6. **5-Agent Studio Routing (`core/agents/team_routing.json` & `.agents/agents/`):**
-   - `Coordinator` (main agent) routes tasks through 5 specialized subagents via minimal File Contracts (never forwarding bulky chat history):
-     - `channel-analyst` (`Model: "flash"` / Claude `sonnet` + `medium`) -> `STYLE_SPEC.md`, `SCRIPT_FORMULA.md`
-     - `script-architect` (`Model: "inherit"` / Claude `opus` + `medium`) -> `CONTENT_PROPOSAL.md`, `script.json`
-     - `scene-builder` (`Model: "inherit"` / Claude `sonnet` + `high`) -> `worlds/*.js`, `stills_qa.jpg`, `qa_metrics.json`
-     - `director-qa` (`Model: "inherit"` / Claude `opus` + `high`, `Read-Only`) -> JSON verdict (`max 3 issues`)
-     - `pipeline-runner` (`Model: "flash_lite"` / Claude `haiku` + `low`) -> `final.mp4`, `qa_grid.jpg`, audio LUFS receipt
-7. **Token & Session Efficiency Rules (Mandatory Across Episodes):**
-   - **1 Video / 1 Phase = 1 Fresh Chat** *(or run `/compact` between tasks)*: At the start of any new chat/task (video, phase, or bug fix), automatically read `workspace/STUDIO_MEMORY.md` (`<2K` tokens) to inherit all prior episode anti-repetition history, Phase status, bug fixes, 3D/audio golden rules, and CLI workflows without loading old scripts/worlds. Always update `workspace/STUDIO_MEMORY.md` whenever an episode, Phase, feature, or bug fix lands.
-   - **Task-Matched Model Selection:** Pick a **High** tier model (`Hydrogen/Neon High` or `Opus`) for new story design / 3D world creation / Blind QA; use **Flash / Medium** when tweaking existing audio/voice/BGM/SFX, running `remux`, adjusting minor coordinates, or driving renders.
-   - **Always Lock Native `arm64` Node:** Prefix all CLI commands with `./scripts/env_node.sh` so zsh subshells never fail with `npm not found` or slip into Rosetta `x64` Node.
-   - **Audio Gate 0-Video Before 3D Render:** Run `./scripts/env_node.sh npm run audio:preview -- --script workspace/output/<ep>/script.json` first and confirm `shortsSafe: true` (`<= 59.5s`) + clear speech BEFORE building/rendering full 3D video.
-   - **Smart Drift-Aware Remux (`npm run remux`):** For audio tweaks after `video_raw.mp4` exists, run `./scripts/env_node.sh npm run remux -- --dir workspace/output/<ep> --check-only` first. If `SAFE_REMUX` (`totalDelta <= 0.5s`, `maxSceneDrift <= 0.5s`) or minor drift acceptable to the user, run `npm run remux` (3 seconds, 0 3D re-render) and report exact drifted scenes + `rerenderCommand` so the user decides.
-8. **Multi-Mode Execution Parity & Extensible Engine Contracts (Mandatory On Every Engine/Format Change):**
-   - `TrendingStudio` supports multiple AI execution modes (`antigravity`, `hybrid`, `gemini_web`, plus future backends like Claude Code / Local MLX / Direct API).
-   - **Single Source of Truth (`core/llm/engine_contracts.ts`):** Whenever you upgrade an existing video engine (e.g., Three.js Cinema v2) OR add a brand-new video format/engine, you MUST update or register its contract in `core/llm/engine_contracts.ts` (version, `quickRefPath`, `supportFiles`, `preferredReferenceWorlds`, `hybridTarget`, `promptRules`, `codeContractLines`, `visionQaChecklist`) AND its concise `*_QUICKREF.md` (`< 2K` tokens) so **ALL execution modes** (`Antigravity`, `Hybrid`, `Gemini Web`, and any future backend) automatically stay 100% synchronized with zero prompt drift.
-   - Never hardcode engine-specific prompt rules or reference files separately inside `studio/server.ts` or `orchestrator.ts` — always read from `getEngineContract(engineId)` / `resolveExecutionRoute(mode, engineId)`.
-9. **Tab 3 Manage & Edit Parity Guarantee (Mandatory For Every New Video Type Or Creation Upgrade — NEVER SKIP):**
-   - **Every video in Tab 3 (Quản lý & Render) MUST be editable with full Create-to-Edit parity AND non-destructive versioning:**
-     - **Shared Component Rule (`dedicated_module`):** Any standalone workflow with its own project folder (like `localized-dub` -> `studio/dub.js#mountDubPanel`, `movie-recap` -> `studio/recap.js#mountRecapPanel`, or any future standalone studio) MUST be built as ONE shared mountable UI module used by BOTH creation and Tab 3 (`manageMode: true`), so every feature added to creation automatically appears in Tab 3 with zero drift.
-     - **Schema-Driven Rule (`script_studio`):** Any `script.json`-based engine (`threejs-2d3d`, `hyperframes-remotion`, `ai-video`, custom DNA formats, or any future engine) MUST declare every user-editable field in `manageEditor.configFields` & `manageEditor.sceneFields` inside `core/llm/engine_contracts.ts` (plus `renderNpmScript` if it adds a new render CLI). Whenever you add a new option to Tab 2 Create or upgrade an engine schema, you MUST add that field to `engine_contracts.ts` in the SAME commit so `studio/episode_editor.js` renders and saves it automatically in Tab 3.
-     - **Non-Destructive Versioning Rule:** Old rendered videos MUST remain 100% untouched when upgraded or re-edited into a new version — every engine MUST support `manageEditor.forkEndpoint` (`_v2`, `_v3`… independent episode) AND multi-version MP4 output (`--new-version` / `v2.mp4`, `v3.mp4`…).
-     - **Storage Discovery Rule:** If a new video type stores projects outside `workspace/output/`, you MUST register its `manageEditor.storageRoot` in `core/llm/engine_contracts.ts` AND scan it in `listEpisodes()` (`studio/server.ts`) + clean it up in `DELETE /api/episodes/:id`.
-     - **Mandatory Verification Gate:** Before completing ANY task that adds a new video format/engine or modifies creation/editing options, ALWAYS run `./scripts/env_node.sh npm run check:parity` alongside `npx tsc --noEmit` and confirm 0 errors.
-10. **Current AI Model Stack Guardrail (NEVER Hardcode Obsolete `gemini-2.5-*` Defaults):**
-    - Always read the user's active Gemini API model dynamically from `readTrendSettings().geminiVisionModel` (configured in `#set-gemini-model`, `studio/index.html`) rather than guessing model names from training weights.
-    - **Canonical Active Gemini 3.x Stack (Verified in Codebase):**
-      - **Text / Vision Default:** `gemini-3.5-flash-lite` (fallback chain: `gemini-3.8-flash` -> `gemini-3.6-flash` -> `gemini-3.1-flash-lite`). NEVER default to obsolete `gemini-2.5-flash` / `gemini-2.5-flash-lite` in code, docs, or reports.
-      - **Image Generation / Remaster (Nano Banana 2):** `gemini-3.1-flash-image` (or free `Gemini Web` / `Google Flow` persistent browser profile).
-      - **Gemini TTS Fallback:** `gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts`.
-    - Before mentioning any Gemini model name in code or documentation, grep `studio/index.html` (`#set-gemini-model`) and `core/recap/recap_director.ts` first to confirm it matches the active registry.
-11. **Mandatory Pre-Heavy-Token Cost Warning Gate, Zero-Image-Bloat QA & Gemini-Web-First Image Priority (NEVER SKIP):**
-    - **Pre-Heavy-Token Warning Gate:** Before executing ANY heavy-token action below, STOP, state the exact estimated token/model cost, and wait for user approval first:
-      1. Calling `image-generator` (`>= 1` image): MUST try **Gemini Web Free (`gemini_web` / `npm run shadiao:paint`)** FIRST (0 Antigravity tokens, \$0), then `gemini_api` (`gemini-3.1-flash-image`); ONLY if both fail, ask user approval to invoke `image-generator` strictly with `Model: "flash"` (NEVER `inherit`/High).
-      2. Reading images (`read_file` on PNG/JPG) or Vision QA: **NEVER** `read_file` raw high-res PNG/JPGs directly into the main chat context (`Zero-Image-Bloat Rule`). Always pack QA frames locally at 0 tokens via `scripts/pack_qa_sheet.py` into **ONE** compressed JPEG (`1280px, q=72`) and inspect via a single `research` subagent on `Model: "flash"` returning concise text JSON. If a direct main-chat image read is ever needed, ask approval first.
-      3. Spawning `>= 2` parallel subagents, or any subagent on `Model: "inherit"` / `"pro"`.
-      4. Crossing `> 20` tool calls in one chat or starting a major new coding phase: proactively warn the user to `/compact` or open a fresh chat to prevent `O(N²)` context bloat.
-      5. Running `>= 2` render/debug iterations inside a High-tier chat: offer the exact 0-token CLI / Web UI command first.
+1. **Runtime & CLI Discipline:**
+   - Mọi lệnh Node/npm PHẢI chạy qua `./scripts/env_node.sh` (khóa native `arm64`).
+   - Trước khi render 3D: chạy `audio:preview` kiểm tra `shortsSafe` & độ rõ tiếng. Tweak audio sau khi đã có `video_raw.mp4` dùng `npm run remux -- --check-only` trước.
+   - `shadiao-bear` chạy qua Local Queue (`compile -> audio -> Gemini Web 1-Thread paint -> stills QA -> render -> -14 LUFS master -> STUDIO_MEMORY`) ở 0 AGY token.
+
+2. **Quality & Continuity Non-Negotiables:**
+   - Đa dạng hóa hook, bảng màu, camera giữa các tập (YPP Safe); không lặp khuôn mẫu 2 tập liền.
+   - Crowd Parity (`6–10+` người khi tả đám đông), Zero-Collision, Content-Driven Shots/Cast, Object & Character Continuity (trừ phi flashback trong Series).
+   - `ai-video` nhiều shot bắt buộc có `ai.anchors` + `continuityMode` per cut (`npm run ai:anchors -- --extract-chain`).
+
+3. **Engine & Tab 3 Manage & Edit Parity Guarantee (Khi dev thêm/sửa Engine):**
+   - Mọi thay đổi engine/schema PHẢI đồng bộ trong `core/llm/engine_contracts.ts` (`promptRules`, `manageEditor`, `forkEndpoint`, `storageRoot`) + `*_QUICKREF.md`, không hardcode rải rác trong `studio/server.ts`.
+   - Bắt buộc verify `./scripts/env_node.sh npx tsc --noEmit` + `./scripts/env_node.sh npm run check:parity` = 0 lỗi trước khi kết thúc task dev.
+
+4. **Active Gemini 3.x Stack (Không dùng `gemini-2.5-*`):**
+   - Text / Vision: `gemini-3.5-flash-lite` (fallback: `gemini-3.8-flash` -> `gemini-3.6-flash` -> `gemini-3.1-flash-lite`), đọc động từ `readTrendSettings().geminiVisionModel`.
+   - Image Gen / Remaster: `gemini-3.1-flash-image` hoặc **Gemini Web Free** / Google Flow.
+   - TTS Fallback: `gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts` (ưu tiên VieNeu-TTS local).
+
+5. **Token Cost Gate & Zero-Image-Bloat QA:**
+   - Ảnh AI ưu tiên **Gemini Web Free (`gemini_web`)** trước (0 AGY tok, \$0), rồi `gemini_api` (`gemini-3.1-flash-image`); chỉ gọi `image-generator` (`Model: "flash"`) khi cả 2 thất bại và được user duyệt.
+   - Cấm `read_file` ảnh PNG/JPG thô trực tiếp vào main chat: luôn nén qua `scripts/pack_qa_sheet.py` hoặc dùng Gemini Web / `gemini-3.5-flash-lite` API cho Vision QA.
+   - Xin phép user trước khi spawn `>=2` subagent, dùng `Model: "inherit"/"pro"`, hoặc vượt `>20` tool calls; nhắc `/compact` nếu ngữ cảnh dài.

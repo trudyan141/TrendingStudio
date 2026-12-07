@@ -2,10 +2,11 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { generateImageViaGeminiWeb } from '../llm/gemini_web.js';
+import { resolveVisualStyleProfile } from '../llm/visual_style_prompts.js';
 import { readTrendSettings } from '../trends/radar.js';
 import { buildSinglePoseCharacterPrompt } from './asset_resolver.js';
 import { syncCatalogEmbeddings } from './local_embeddings.js';
-import type { ShadiaoFaceBox, ShadiaoGenre, VaultAssetItem } from './types.js';
+import type { ShadiaoFaceBox, ShadiaoFaceStyle, ShadiaoGenre, VaultAssetItem } from './types.js';
 import { readVaultCatalog, saveAssetToVault } from './vault_store.js';
 
 const ROOT = resolve('.');
@@ -13,10 +14,11 @@ const SPRITE_PROCESSOR = resolve(ROOT, 'core/shadiao/sprite_processor.py');
 
 export interface GenerateShadiaoAssetOptions {
   episodeId: string;
-  slotType: 'character' | 'background' | 'foreground' | 'prop';
+  slotType: 'character' | 'background' | 'foreground' | 'prop' | 'vfx';
   slotId: string;
   label: string;
   genre: ShadiaoGenre;
+  faceStyle?: ShadiaoFaceStyle;
   gender?: 'male' | 'female' | 'neutral';
   age?: 'child' | 'young' | 'middle' | 'elder';
   role?: 'mc' | 'antagonist' | 'ally' | 'system' | 'extra';
@@ -25,6 +27,13 @@ export interface GenerateShadiaoAssetOptions {
   referenceImagePath?: string;
   /** Optional Style-Lock reference image from Character #1 to enforce identical 2D Manhua art style across cast! */
   styleReferencePath?: string;
+  /** Keep the same Gemini Web Story Bible conversation thread (`chatUrl`) so style & story stay consistent. */
+  followUp?: boolean;
+  chatUrl?: string;
+  /** User-provided adjustment notes when regenerating a single slot in Step 3. */
+  editNotes?: string;
+  /** Base background ID when painting a state/weather variant of an already-painted room/location. */
+  variantOfBgId?: string;
   /** For characters: 'three_pose' generates a 1x3 Front|Action|Back sheet; 'single' generates front only. */
   sheetMode?: 'three_pose' | 'single';
   provider?: 'gemini_web' | 'gemini_api';
@@ -47,11 +56,16 @@ export interface GenerateShadiaoAssetResult {
   actionFaceBox?: ShadiaoFaceBox;
   actionMouthAnchor?: { x: number; y: number };
   skinColor?: string;
+  mouthSkinColor?: string;
+  actionSkinColor?: string;
+  actionMouthSkinColor?: string;
+  hasPrebakedOpenMouth?: boolean;
   hasBeard?: boolean;
   heightScale?: number;
   cutoutApplied?: boolean;
   vaultItem?: VaultAssetItem;
   providerUsed: string;
+  chatUrl?: string;
   retryAfterSec?: number;
   retryAtLocal?: string;
   error?: string;
@@ -82,6 +96,10 @@ interface ProcessorOutput {
     actionFaceBox?: ShadiaoFaceBox;
     actionMouthAnchor?: { x: number; y: number };
     skinColor?: string;
+    mouthSkinColor?: string;
+    actionSkinColor?: string;
+    actionMouthSkinColor?: string;
+    hasPrebakedOpenMouth?: boolean;
     hasBeard?: boolean;
     headAnchorY?: number;
     neckPivotY?: number;
@@ -111,7 +129,6 @@ function runSpriteProcessor(args: string[]): ProcessorOutput | null {
 const GEMINI_IMAGE_API_MODELS = [
   'gemini-3.1-flash-image',
   'gemini-3.1-flash-image-preview',
-  'gemini-2.5-flash-image',
   'imagen-4.0-fast-generate-001',
 ] as const;
 
@@ -265,18 +282,27 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
       : undefined;
 
   const attachedRef = refAbs && existsSync(refAbs) ? refAbs : undefined;
+  const editNoteClause = opts.editNotes?.trim() ? ` Requested edits/adjustments: ${opts.editNotes.trim()}.` : '';
 
+  const styleProfile = resolveVisualStyleProfile('shadiao-bear', opts.faceStyle ?? 'full_chibi');
   let fullPrompt: string;
-  if (attachedRef) {
-    fullPrompt = `Create an image based on the attached reference character/scene, keeping the same 2D Chinese Manhua Q-version chibi proportion and crisp anime ink outline style, applying these exact changes: ${opts.prompt}`;
+  if (attachedRef && opts.variantOfBgId) {
+    fullPrompt = `Create an image transforming the attached reference location while keeping the EXACT SAME room layout, architectural perspective, walls, doors, windows, and furniture positions, changing ONLY the weather/time/state as described:${editNoteClause} ${opts.prompt}`;
+  } else if (attachedRef && opts.editNotes?.trim()) {
+    fullPrompt = `Edit and redraw the attached character/scene while strictly preserving our locked style (${styleProfile.labelEn}), applying these specific changes:${editNoteClause} ${opts.prompt}`;
+  } else if (attachedRef) {
+    fullPrompt = `Create an image based on the attached reference character/scene, strictly preserving our locked style (${styleProfile.labelEn}), applying these exact changes:${editNoteClause} ${opts.prompt}`;
+  } else if (opts.followUp || opts.chatUrl) {
+    fullPrompt = `Continuing our Story Bible and locked style (${styleProfile.labelEn}) from this conversation, create this distinct image (keep unique identity and outfit, do NOT copy another character's face):${editNoteClause} ${opts.prompt}`;
   } else if (styleRefAbs && existsSync(styleRefAbs)) {
-    fullPrompt = `Create an image in 2D Chinese Manhua/Donghua art style with 2.3-head chibi anime proportions, crisp dark ink outlines, and cel-shading, depicting this distinct character/subject: ${opts.prompt}`;
+    fullPrompt = `Create an image in our locked style (${styleProfile.labelEn}), depicting this distinct character/subject:${editNoteClause} ${opts.prompt}`;
   } else {
-    fullPrompt = `Create an image: ${opts.prompt}`;
+    fullPrompt = `Create an image:${editNoteClause} ${opts.prompt}`;
   }
 
   const provider = opts.provider ?? 'gemini_web';
   let providerUsed: string = provider;
+  let usedChatUrl: string | undefined = opts.chatUrl;
   let usedSequentialSinglePose = false;
   let seqFrontRawAbs: string | undefined;
   let seqActionRawAbs: string | undefined;
@@ -303,13 +329,16 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
         const promptForAttempt =
           attempt === 1
             ? fullPrompt
-            : `Generate a clean 2D anime/manhua illustration (no real people, stylized cartoon art): ${opts.prompt.replace(/\b(blood|gore|loli|kill|murder|corpse)\b/gi, 'dramatic')}`;
-        await generateImageViaGeminiWeb({
+            : `Generate a clean 2D anime/manhua illustration (no real people, stylized cartoon art):${editNoteClause} ${opts.prompt.replace(/\b(blood|gore|loli|kill|murder|corpse)\b/gi, 'dramatic')}`;
+        const webRes = await generateImageViaGeminiWeb({
           prompt: promptForAttempt,
           referenceImagePath: attachedRef,
           outputPath: rawOutAbs,
+          followUp: attempt === 1 ? Boolean(opts.followUp || opts.chatUrl) : false,
+          chatUrl: attempt === 1 ? usedChatUrl : undefined,
           timeoutMs: 150_000,
         });
+        if (webRes.chatUrl) usedChatUrl = webRes.chatUrl;
         webOk = true;
         providerUsed = attempt === 1 ? 'gemini_web' : 'gemini_web_retry';
         break;
@@ -335,12 +364,15 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
       };
       try {
         const fRaw = join(epAssetsDir, `char_${opts.slotId}_${ts}_front_raw.png`);
-        await generateImageViaGeminiWeb({
+        const fRes = await generateImageViaGeminiWeb({
           prompt: buildSinglePoseCharacterPrompt(charSpec, 'front'),
           referenceImagePath: attachedRef,
           outputPath: fRaw,
+          followUp: Boolean(usedChatUrl),
+          chatUrl: usedChatUrl,
           timeoutMs: 150_000,
         });
+        if (fRes.chatUrl) usedChatUrl = fRes.chatUrl;
         seqFrontRawAbs = fRaw;
         usedSequentialSinglePose = true;
         webOk = true;
@@ -352,6 +384,8 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
             prompt: buildSinglePoseCharacterPrompt(charSpec, 'action'),
             referenceImagePath: fRaw,
             outputPath: aRaw,
+            followUp: true,
+            chatUrl: usedChatUrl,
             timeoutMs: 140_000,
           });
           seqActionRawAbs = aRaw;
@@ -364,6 +398,8 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
             prompt: buildSinglePoseCharacterPrompt(charSpec, 'back'),
             referenceImagePath: fRaw,
             outputPath: bRaw,
+            followUp: true,
+            chatUrl: usedChatUrl,
             timeoutMs: 140_000,
           });
           seqBackRawAbs = bRaw;
@@ -415,6 +451,10 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
   let actionFaceBox: ShadiaoFaceBox | undefined;
   let actionMouthAnchor: { x: number; y: number } | undefined;
   let skinColor: string | undefined;
+  let mouthSkinColor: string | undefined;
+  let actionSkinColor: string | undefined;
+  let actionMouthSkinColor: string | undefined;
+  let hasPrebakedOpenMouth: boolean | undefined;
   let hasBeard: boolean | undefined;
   let headAnchorY: number | undefined;
   const heightScale = inferHeightScale(opts.age, opts.role);
@@ -432,6 +472,8 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
         faceBox = fOut.rigMeta?.faceBox;
         mouthAnchor = fOut.rigMeta?.mouthAnchor;
         skinColor = fOut.rigMeta?.skinColor;
+        mouthSkinColor = fOut.rigMeta?.mouthSkinColor;
+        hasPrebakedOpenMouth = fOut.rigMeta?.hasPrebakedOpenMouth;
         hasBeard = fOut.rigMeta?.hasBeard;
         headAnchorY = fOut.rigMeta?.headAnchorY;
         neckPivotY = fOut.rigMeta?.neckPivotY;
@@ -442,6 +484,8 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
           actionRel = relative(ROOT, aOut.poses.action).replace(/\\/g, '/');
           actionFaceBox = aOut.rigMeta?.actionFaceBox;
           actionMouthAnchor = aOut.rigMeta?.actionMouthAnchor;
+          actionSkinColor = aOut.rigMeta?.actionSkinColor;
+          actionMouthSkinColor = aOut.rigMeta?.actionMouthSkinColor;
           if (aOut.actionBangsMaskPath && existsSync(aOut.actionBangsMaskPath)) {
             actionBangsRel = relative(ROOT, aOut.actionBangsMaskPath).replace(/\\/g, '/');
           }
@@ -490,6 +534,10 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
         actionFaceBox = procOut.rigMeta?.actionFaceBox;
         actionMouthAnchor = procOut.rigMeta?.actionMouthAnchor;
         skinColor = procOut.rigMeta?.skinColor;
+        mouthSkinColor = procOut.rigMeta?.mouthSkinColor;
+        actionSkinColor = procOut.rigMeta?.actionSkinColor;
+        actionMouthSkinColor = procOut.rigMeta?.actionMouthSkinColor;
+        hasPrebakedOpenMouth = procOut.rigMeta?.hasPrebakedOpenMouth;
         hasBeard = procOut.rigMeta?.hasBeard;
         headAnchorY = procOut.rigMeta?.headAnchorY;
         neckPivotY = procOut.rigMeta?.neckPivotY;
@@ -513,9 +561,15 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
   }
 
   let vaultItem: VaultAssetItem | undefined;
-  if (opts.saveToVault && (opts.slotType === 'character' || opts.slotType === 'background' || opts.slotType === 'prop')) {
+  if (
+    opts.saveToVault &&
+    (opts.slotType === 'character' || opts.slotType === 'background' || opts.slotType === 'prop' || opts.slotType === 'vfx')
+  ) {
     vaultItem = saveAssetToVault({
-      id: `${opts.slotType}_${opts.genre}_${opts.slotId}`,
+      id:
+        opts.slotType === 'vfx'
+          ? `${opts.slotType}_${opts.genre}_${opts.slotId}_${ts}`
+          : `${opts.slotType}_${opts.genre}_${opts.slotId}`,
       name: opts.label,
       category: opts.slotType,
       genres: [opts.genre],
@@ -537,6 +591,10 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
               actionFaceBox,
               actionMouthAnchor,
               skinColor,
+              mouthSkinColor,
+              actionSkinColor,
+              actionMouthSkinColor,
+              hasPrebakedOpenMouth,
               hasBeard,
               heightScale,
               headFilePath: headRel,
@@ -568,10 +626,15 @@ export async function generateShadiaoAsset(opts: GenerateShadiaoAssetOptions): P
     actionFaceBox,
     actionMouthAnchor,
     skinColor,
+    mouthSkinColor,
+    actionSkinColor,
+    actionMouthSkinColor,
+    hasPrebakedOpenMouth,
     hasBeard,
     heightScale,
     cutoutApplied,
     vaultItem,
     providerUsed,
+    chatUrl: usedChatUrl,
   };
 }

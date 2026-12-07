@@ -33,6 +33,13 @@ export const DEFAULT_QUEUE_SETTINGS: QueueSettings = {
   notifyOnDone: true,
   notifySound: true,
   pauseNewJobs: false,
+  autoMilestones: {
+    story: false,
+    audio: false,
+    assets: false,
+    stills: false,
+    qaFix: false,
+  },
 };
 
 function ensureDirs(): void {
@@ -62,6 +69,10 @@ export function loadQueueSettings(): QueueSettings {
       autoRetryCount: Math.max(0, Math.min(3, Number(raw.autoRetryCount ?? DEFAULT_QUEUE_SETTINGS.autoRetryCount))),
       diskGuardMinGb: Math.max(1, Math.min(50, Number(raw.diskGuardMinGb ?? DEFAULT_QUEUE_SETTINGS.diskGuardMinGb))),
       ramGuardMinGb: Math.max(0.5, Math.min(12, Number(raw.ramGuardMinGb ?? DEFAULT_QUEUE_SETTINGS.ramGuardMinGb))),
+      autoMilestones: {
+        ...DEFAULT_QUEUE_SETTINGS.autoMilestones,
+        ...(raw.autoMilestones ?? {}),
+      },
     };
   } catch {
     return { ...DEFAULT_QUEUE_SETTINGS };

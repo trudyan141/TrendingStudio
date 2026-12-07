@@ -16,7 +16,8 @@ function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
-function resolveEffectiveCamMode(camMode, p, sceneDurSec, hasTwoActors, hasSystem = false) {
+function resolveEffectiveCamMode(camMode, p, sceneDurSec, hasTwoActors, hasSystem = false, isOutro = false) {
+  if (isOutro) return camMode === 'closeup_speaker' || camMode === 'crash_zoom' || camMode === 'crash_zoom_punch' ? 'medium_two_shot' : camMode;
   // 0-Token Auto Sub-Cut: scenes (> 3.2s) get a clean cinematic cut/reframing at ~54% progress!
   if (sceneDurSec > 3.2 && p >= 0.54) {
     // NEVER kick MC off-screen with solo closeup when System Fairy is paired beside MC!
@@ -51,11 +52,12 @@ export function applyCamera25D({
   actorBounds = { minX: -1.5, maxX: 1.5, count: 1, hasSystem: false },
   shakeStrength = 0,
   hitStopAtRatio = null,
+  isOutro = false,
 }) {
   const isWide = stageAspect > 1.2; // 16:9 or 9:16-letterbox
   const hasTwo = (actorBounds?.count || 0) >= 2;
   const hasSystem = Boolean(actorBounds?.hasSystem);
-  const effectiveMode = resolveEffectiveCamMode(camMode, p, sceneDurSec, hasTwo, hasSystem);
+  const effectiveMode = resolveEffectiveCamMode(camMode, p, sceneDurSec, hasTwo, hasSystem, isOutro);
   const subCutTriggered = effectiveMode !== camMode;
   const localP = subCutTriggered ? (p - 0.54) / 0.46 : sceneDurSec > 3.2 ? Math.min(1, p / 0.54) : p;
   const sp = smoothstep(localP);
@@ -106,38 +108,38 @@ export function applyCamera25D({
       lookY = lookBaseY + 0.06;
     }
   } else if (effectiveMode === 'crash_zoom' || effectiveMode === 'crash_zoom_punch') {
-    // Fast anime punch-in (0..32%) FOLLOWED BY strong continuous push-in drift + clean solo isolation!
+    // Fast anime punch-in keeping headNdcY <= 0.90 (never clip hair/crown!) + clean framing
     const zoomCurve = Math.min(1, localP * 3.1);
     const ez = 1 - Math.pow(1 - zoomCurve, 3);
     const driftP = Math.max(0, (localP - 0.32) / 0.68);
     const span = actorBounds ? Math.abs(actorBounds.maxX - actorBounds.minX) : 0;
     const canIsolate = !hasSystem && (!hasTwo || span >= (isWide ? 3.2 : 1.3));
     if (canIsolate) {
-      const targetX = speakerX * (isWide ? 0.94 : 1.18);
-      camX = lerp(speakerX * 0.25, targetX, ez) + (speakerX >= 0 ? 0.14 : -0.14) * driftP;
-      camY = lerp(baseY, baseY + 0.18, ez) + Math.cos(t * 2.0) * 0.025 * driftP;
-      const zoomEnd = isWide ? baseZ - 1.65 : baseZ - 2.95;
-      camZ = lerp(baseZ + 0.35, zoomEnd, ez) - driftP * 0.45;
-      lookX = lerp(speakerX * 0.3, speakerX * (isWide ? 0.98 : 1.06), ez);
-      lookY = lerp(lookBaseY, lookBaseY + 0.18, ez);
+      const targetX = speakerX * (isWide ? 0.90 : 1.12);
+      camX = lerp(speakerX * 0.25, targetX, ez) + (speakerX >= 0 ? 0.08 : -0.08) * driftP;
+      camY = lerp(baseY, Math.max(baseY + 0.14, speakerY + 0.06), ez) + Math.cos(t * 2.0) * 0.02 * driftP;
+      const zoomEnd = isWide ? baseZ - 1.18 : baseZ - 2.35;
+      camZ = lerp(baseZ + 0.35, zoomEnd, ez) - driftP * 0.24;
+      lookX = lerp(speakerX * 0.3, speakerX * (isWide ? 0.94 : 1.02), ez);
+      lookY = lerp(lookBaseY, Math.max(lookBaseY + 0.14, speakerY + 0.08), ez);
     } else {
       const midX = (actorBounds.minX + actorBounds.maxX) * 0.5;
-      camX = lerp(midX * 0.2, midX * 0.42 + speakerX * 0.16, ez);
-      camY = lerp(baseY - 0.14, baseY + 0.04, ez);
-      camZ = lerp(baseZ + 0.55, baseZ - 0.55, ez) - driftP * 0.35;
+      camX = lerp(midX * 0.2, midX * 0.42 + speakerX * 0.14, ez);
+      camY = lerp(baseY - 0.10, baseY + 0.06, ez);
+      camZ = lerp(baseZ + 0.55, baseZ - 0.42, ez) - driftP * 0.22;
       lookX = camX * 0.76;
-      lookY = lerp(lookBaseY, lookBaseY + 0.10, ez);
+      lookY = lerp(lookBaseY, lookBaseY + 0.12, ez);
     }
-    roll = Math.sin(localP * Math.PI) * 0.018 * (speakerX >= 0 ? -1 : 1);
+    roll = Math.sin(localP * Math.PI) * 0.015 * (speakerX >= 0 ? -1 : 1);
   } else if (effectiveMode === 'low_angle_hero') {
-    // Monumental heroic low-angle looking slightly UP — maximizes power aura, weapons & boss scale!
+    // Heroic slightly-low angle keeping 2.5D ground plane & feet firmly planted on background floor!
     const midX = hasTwo && !hasSystem ? (actorBounds.minX + actorBounds.maxX) * 0.35 : speakerX * 0.72;
     const targetZ = hasTwo ? baseZ - 0.65 : baseZ - 1.35;
     camX = lerp(midX * 0.65 - (speakerX >= 0 ? 0.22 : -0.22), midX * 0.85, sp);
-    camY = lerp(baseY - 0.92, baseY - 0.82, sp);
+    camY = lerp(baseY - 0.36, baseY - 0.28, sp);
     camZ = lerp(baseZ + 0.12, targetZ, sp);
     lookX = lerp(midX * 0.7, midX * 0.9, sp);
-    lookY = lookBaseY + 0.14;
+    lookY = lookBaseY + 0.06;
   } else if (effectiveMode === 'dutch_tension') {
     // Dramatic diagonal tension tilt (~5.4° -> 3.9°) + slow creeping push-in on betrayal/ambush beats!
     const midX = (actorBounds.minX + actorBounds.maxX) * 0.5;

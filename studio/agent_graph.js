@@ -76,6 +76,9 @@ export function initAgentMonitor({ onOpenTab } = {}) {
     snapshot: null,
     sessions: [],
     filterNodeId: null,
+    feedMode: 'all',
+    inspectorTab: 'spikes',
+    inspectorSpikeCat: 'all',
     animationsPaused: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false,
     replayTimer: null,
     replayIndex: -1,
@@ -107,6 +110,275 @@ export function initAgentMonitor({ onOpenTab } = {}) {
   const refreshBtn = document.getElementById('ag-refresh-btn');
   const topbarBadge = document.getElementById('topbar-telemetry-badge');
   const topbarPopoutBtn = document.getElementById('topbar-popout-btn');
+  const feedChips = document.getElementById('ag-feed-chips');
+  const inspectorDialog = document.getElementById('ag-inspector-dialog');
+  const inspectorTitle = document.getElementById('ag-inspector-title');
+  const inspectorSub = document.getElementById('ag-inspector-sub');
+  const inspectorBody = document.getElementById('ag-inspector-body');
+  const tabSpikesBtn = document.getElementById('ag-tab-spikes');
+  const tabTokensBtn = document.getElementById('ag-tab-tokens');
+
+  // Light-dismiss fallback for browsers without native <dialog closedby="any"> (Safari/WebKit)
+  if (inspectorDialog && !('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const r = inspectorDialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    inspectorDialog.addEventListener('pointerdown', (e) => {
+      pressedOutside = outside(e);
+    });
+    inspectorDialog.addEventListener('pointerup', (e) => {
+      if (pressedOutside && outside(e)) inspectorDialog.close();
+    });
+  }
+
+  function escHtml(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function spikeCatLabel(cat) {
+    switch (cat) {
+      case 'splitBrainRunner': return t('cacheSplitBrain');
+      case 'modelSwitch': return t('cacheModelSwitch');
+      case 'ttlExpired': return t('cacheTtlExpired');
+      case 'serverCacheMiss': return t('cacheServerMiss');
+      case 'checkpointRewind': return t('cacheCheckpointRewind');
+      case 'prefixInvalidated': return t('cachePrefixInvalidated');
+      default: return cat;
+    }
+  }
+
+  function renderInspectorContent() {
+    if (!inspectorDialog || !inspectorBody || !monitor.snapshot) return;
+    const snap = monitor.snapshot;
+    const totals = snap.totals;
+    const spikes = snap.cacheMissEvents ?? [];
+    const models = snap.modelBreakdown ?? [];
+    const isEn = getUiLang() === 'en';
+
+    if (inspectorTitle) inspectorTitle.textContent = t('dlgInspectorTitle');
+    if (inspectorSub) {
+      inspectorSub.textContent = `${snap.title} · ${totals.stepCount} steps · ${fmtTok(totals.totalTokens)} tok (${fmtUsd(totals.estimatedUsd)})`;
+    }
+    if (tabSpikesBtn) {
+      tabSpikesBtn.textContent = `⚠ ${t('tabSpikes')} (${spikes.length})`;
+      const active = monitor.inspectorTab === 'spikes';
+      tabSpikesBtn.classList.toggle('is-active', active);
+      tabSpikesBtn.setAttribute('aria-selected', String(active));
+    }
+    if (tabTokensBtn) {
+      tabTokensBtn.textContent = `📊 ${t('tabTokens')} (${fmtTok(totals.totalTokens)})`;
+      const active = monitor.inspectorTab === 'tokens';
+      tabTokensBtn.classList.toggle('is-active', active);
+      tabTokensBtn.setAttribute('aria-selected', String(active));
+    }
+
+    if (monitor.inspectorTab === 'spikes') {
+      const totalSpikeIn = spikes.reduce((a, s) => a + (s.uncachedInput || 0), 0);
+      const totalSpikeUsd = spikes.reduce((a, s) => a + (s.estimatedUsd || 0), 0);
+      const bd = totals.cacheMissBreakdown ?? {};
+      const cats = [
+        ['all', isEn ? `All (${spikes.length})` : `Tất cả (${spikes.length})`],
+        ['splitBrainRunner', `${spikeCatLabel('splitBrainRunner')} (${bd.splitBrainRunner || 0})`],
+        ['modelSwitch', `${spikeCatLabel('modelSwitch')} (${bd.modelSwitch || 0})`],
+        ['checkpointRewind', `${spikeCatLabel('checkpointRewind')} (${bd.checkpointRewind || 0})`],
+        ['serverCacheMiss', `${spikeCatLabel('serverCacheMiss')} (${bd.serverCacheMiss || 0})`],
+        ['ttlExpired', `${spikeCatLabel('ttlExpired')} (${bd.ttlExpired || 0})`],
+        ['prefixInvalidated', `${spikeCatLabel('prefixInvalidated')} (${bd.prefixInvalidated || 0})`],
+      ].filter(([k]) => k === 'all' || (bd[k] || 0) > 0);
+
+      const filtered = monitor.inspectorSpikeCat === 'all'
+        ? spikes
+        : spikes.filter((s) => s.category === monitor.inspectorSpikeCat);
+
+      const splitAlert = totals.hasSplitBrain
+        ? `<div class="ag-insp-alert">🚨 ${escHtml(t('splitBrainBanner'))}</div>`
+        : '';
+
+      const catChips = cats.map(([k, lbl]) =>
+        `<button type="button" class="ag-chip${monitor.inspectorSpikeCat === k ? ' is-active' : ''}" data-spike-cat="${k}">${escHtml(lbl)}</button>`
+      ).join('');
+
+      const rowsHtml = filtered.length === 0
+        ? `<tr><td colspan="7" class="hint">${escHtml(t('noSpikesInSession'))}</td></tr>`
+        : filtered.map((sp) => {
+            const modelFlow = sp.prevModel && sp.prevModel !== '—' && sp.prevModel !== sp.model
+              ? `${escHtml(sp.prevModel)} → <strong>${escHtml(sp.model)}</strong>`
+              : `<strong>${escHtml(sp.model)}</strong>`;
+            return `
+              <tr>
+                <td class="num">#${sp.seq}</td>
+                <td class="num">${escHtml(sp.tsLabel)}<br><span class="hint">idx ${sp.stepIndex}</span></td>
+                <td>${modelFlow}</td>
+                <td class="num"><strong style="color:#fca5a5">+${fmtTok(sp.uncachedInput)}</strong><br><span class="hint">${fmtUsd(sp.estimatedUsd)}</span></td>
+                <td class="num">${fmtTok(sp.cacheRead)}<br><span class="hint">ctx ${fmtTok(sp.totalContext)}</span></td>
+                <td><div class="ag-insp-tool">${escHtml(sp.tool)}: ${escHtml(trunc(sp.summary, 42))}</div></td>
+                <td><div class="ag-insp-reason">${escHtml(sp.reason)}</div></td>
+              </tr>
+            `;
+          }).join('');
+
+      inspectorBody.innerHTML = `
+        <div class="ag-insp-summary-grid">
+          <div class="ag-insp-stat${spikes.length > 0 ? ' is-bad' : ' is-good'}">
+            <span>${isEn ? 'Total Spikes (>50K in)' : 'Tổng số lần vỡ cache'}</span>
+            <strong>${spikes.length}</strong>
+          </div>
+          <div class="ag-insp-stat is-bad">
+            <span>${isEn ? 'Uncached Burned in Spikes' : 'Uncached đốt vì vỡ cache'}</span>
+            <strong>${fmtTok(totalSpikeIn)}</strong>
+          </div>
+          <div class="ag-insp-stat">
+            <span>${isEn ? 'Est. Spike Cost' : 'Chi phí ước tính do vỡ'}</span>
+            <strong>${fmtUsd(totalSpikeUsd)}</strong>
+          </div>
+          <div class="ag-insp-stat">
+            <span>${isEn ? 'Latest Context Size' : 'Độ dài Context hiện tại'}</span>
+            <strong>${fmtTok(totals.latestContextTokens)}</strong>
+          </div>
+        </div>
+        ${splitAlert}
+        <div class="ag-feed-chips">${catChips}</div>
+        <div class="ag-insp-table-wrap">
+          <table class="ag-insp-table">
+            <thead>
+              <tr>
+                <th class="num">#</th>
+                <th class="num">${isEn ? 'Time' : 'Giờ'}</th>
+                <th>Model</th>
+                <th class="num">Uncached In</th>
+                <th class="num">Cache Hit</th>
+                <th>${isEn ? 'Tool / Action' : 'Tác vụ'}</th>
+                <th>${isEn ? 'Root Cause' : 'Nguyên nhân'}</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      `;
+
+      for (const btn of inspectorBody.querySelectorAll('[data-spike-cat]')) {
+        btn.addEventListener('click', () => {
+          monitor.inspectorSpikeCat = btn.dataset.spikeCat || 'all';
+          renderInspectorContent();
+        });
+      }
+      return;
+    }
+
+    // Tab 2: Token & Model Breakdown
+    const modelRows = models.length === 0
+      ? `<tr><td colspan="7" class="hint">${escHtml(t('tableEmpty'))}</td></tr>`
+      : models.map((m) => `
+          <tr>
+            <td><strong>${escHtml(m.model)}</strong><br><span class="hint">${escHtml(m.rawModel)}</span></td>
+            <td class="num">${m.steps}</td>
+            <td class="num">${fmtTok(m.uncachedInput)}</td>
+            <td class="num">${fmtTok(m.cacheRead)} (${m.cacheHitPct}%)</td>
+            <td class="num">${fmtTok(m.outputTokens)}</td>
+            <td class="num">${m.spikes > 0 ? `<span class="badge bad">${m.spikes}</span>` : '0'}</td>
+            <td class="num"><strong>${fmtTok(m.totalTokens)}</strong><br><span class="hint">${fmtUsd(m.estimatedUsd)}</span></td>
+          </tr>
+        `).join('');
+
+    const topOps = (snap.recentOps ?? [])
+      .filter((op) => op.uncachedInput > 0)
+      .slice()
+      .sort((a, b) => b.uncachedInput - a.uncachedInput)
+      .slice(0, 10);
+
+    const topRows = topOps.length === 0
+      ? `<tr><td colspan="5" class="hint">${escHtml(t('tableEmpty'))}</td></tr>`
+      : topOps.map((op) => `
+          <tr>
+            <td class="num">${escHtml(op.tsLabel)}</td>
+            <td><strong>${escHtml(op.model)}</strong></td>
+            <td class="num"><strong${op.isCacheMissSpike ? ' style="color:#fca5a5"' : ''}>+${fmtTok(op.uncachedInput)}</strong></td>
+            <td class="num">${fmtTok(op.cacheRead)}</td>
+            <td><div class="ag-insp-tool">${escHtml(op.tool)}: ${escHtml(trunc(op.summary, 48))}</div>${op.cacheMissReason ? `<div class="ag-insp-reason">⚠ ${escHtml(op.cacheMissReason)}</div>` : ''}</td>
+          </tr>
+        `).join('');
+
+    inspectorBody.innerHTML = `
+      <div class="ag-insp-note">💡 ${escHtml(t('tokenFormulaNote'))}</div>
+      <div class="ag-insp-summary-grid">
+        <div class="ag-insp-stat">
+          <span>${t('kpiTotalTokens')}</span>
+          <strong>${totals.totalTokens.toLocaleString('en-US')}</strong>
+        </div>
+        <div class="ag-insp-stat is-bad">
+          <span>Uncached Input</span>
+          <strong>${fmtTok(totals.uncachedInput)}</strong>
+        </div>
+        <div class="ag-insp-stat is-good">
+          <span>Cache Read (${totals.cacheHitPct}%)</span>
+          <strong>${fmtTok(totals.cacheRead)}</strong>
+        </div>
+        <div class="ag-insp-stat">
+          <span>Output · ${fmtUsd(totals.estimatedUsd)}</span>
+          <strong>${fmtTok(totals.outputTokens)}</strong>
+        </div>
+      </div>
+      <h2 class="ag-insp-sec-title">${escHtml(t('thModelBreakdown'))}</h2>
+      <div class="ag-insp-table-wrap">
+        <table class="ag-insp-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th class="num">Steps</th>
+              <th class="num">Uncached</th>
+              <th class="num">Cache Read</th>
+              <th class="num">Output</th>
+              <th class="num">${isEn ? 'Spikes' : 'Vỡ cache'}</th>
+              <th class="num">${isEn ? 'Total / Est.' : 'Tổng / Ước tính'}</th>
+            </tr>
+          </thead>
+          <tbody>${modelRows}</tbody>
+        </table>
+      </div>
+      <h2 class="ag-insp-sec-title">${escHtml(t('thTopSteps'))}</h2>
+      <div class="ag-insp-table-wrap">
+        <table class="ag-insp-table">
+          <thead>
+            <tr>
+              <th class="num">${isEn ? 'Time' : 'Giờ'}</th>
+              <th>Model</th>
+              <th class="num">Uncached In</th>
+              <th class="num">Cache Hit</th>
+              <th>${isEn ? 'Operation' : 'Thao tác'}</th>
+            </tr>
+          </thead>
+          <tbody>${topRows}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function openInspector(tab = 'spikes') {
+    if (!inspectorDialog || !monitor.snapshot) return;
+    monitor.inspectorTab = tab;
+    monitor.inspectorSpikeCat = 'all';
+    renderInspectorContent();
+    if (!inspectorDialog.open) inspectorDialog.showModal();
+  }
+
+  if (tabSpikesBtn) {
+    tabSpikesBtn.addEventListener('click', () => {
+      monitor.inspectorTab = 'spikes';
+      renderInspectorContent();
+    });
+  }
+  if (tabTokensBtn) {
+    tabTokensBtn.addEventListener('click', () => {
+      monitor.inspectorTab = 'tokens';
+      renderInspectorContent();
+    });
+  }
 
   if (!svg || !sessionSelect) {
     return {
@@ -477,10 +749,11 @@ export function initAgentMonitor({ onOpenTab } = {}) {
     const pOut = ((totals.outputTokens / total) * 100).toFixed(1);
 
     const spikeHtml = totals.cacheMissSpikes > 0
-      ? `<span class="badge bad">⚠ ${totals.cacheMissSpikes} ${t('kpiSpike')}</span>`
+      ? `<button type="button" class="badge bad is-clickable" id="ag-open-spikes-badge" title="${t('clickToInspect')}">⚠ ${totals.cacheMissSpikes} ${t('kpiSpike')} ↗</button>`
       : `<span class="badge ok">${t('kpiCacheOk')}</span>`;
 
     const bd = totals.cacheMissBreakdown ?? {
+      splitBrainRunner: 0,
       modelSwitch: 0,
       ttlExpired: 0,
       serverCacheMiss: 0,
@@ -488,13 +761,14 @@ export function initAgentMonitor({ onOpenTab } = {}) {
       prefixInvalidated: 0,
     };
     const parts = [];
+    if (bd.splitBrainRunner > 0) parts.push(`${bd.splitBrainRunner}x ${t('cacheSplitBrain')}`);
     if (bd.modelSwitch > 0) parts.push(`${bd.modelSwitch}x ${t('cacheModelSwitch')}`);
     if (bd.ttlExpired > 0) parts.push(`${bd.ttlExpired}x ${t('cacheTtlExpired')}`);
     if (bd.serverCacheMiss > 0) parts.push(`${bd.serverCacheMiss}x ${t('cacheServerMiss')}`);
     if (bd.checkpointRewind > 0) parts.push(`${bd.checkpointRewind}x ${t('cacheCheckpointRewind')}`);
     if (bd.prefixInvalidated > 0) parts.push(`${bd.prefixInvalidated}x ${t('cachePrefixInvalidated')}`);
     const breakdownHtml = totals.cacheMissSpikes > 0 && parts.length > 0
-      ? `<div class="ag-cache-breakdown">${t('cacheBreakTitle')} ${parts.join(' · ')}</div>`
+      ? `<button type="button" class="ag-cache-breakdown" id="ag-open-spikes-banner"><span>${t('cacheBreakTitle')} ${parts.join(' · ')}</span><span class="ag-breakdown-cta">${t('clickToInspect')}</span></button>`
       : '';
     const ctxTokens = Number(totals.latestContextTokens || 0);
     const ctxWarnHtml = ctxTokens >= 200_000
@@ -503,10 +777,11 @@ export function initAgentMonitor({ onOpenTab } = {}) {
 
     kpi.innerHTML = `
       <div class="ag-kpi-head">
-        <div>
+        <button type="button" class="ag-kpi-total-btn" id="ag-open-tokens-total" title="${t('clickToInspect')}">
           <span class="ag-kpi-label">${t('kpiTotalTokens')}</span>
           <strong class="ag-kpi-total">${totals.totalTokens.toLocaleString('en-US')}</strong>
-        </div>
+          <span class="ag-kpi-total-sub">${t('clickToInspect')}</span>
+        </button>
         <div class="ag-kpi-badges">
           <span class="badge ok">Cache Hit ${totals.cacheHitPct}%</span>
           <span class="badge" title="Estimated USD across model tiers">${fmtUsd(totals.estimatedUsd)}</span>
@@ -526,7 +801,17 @@ export function initAgentMonitor({ onOpenTab } = {}) {
         <div><i class="dot-output"></i><span>Output</span><strong>${fmtTok(totals.outputTokens)}</strong></div>
         <div><span>${t('kpiSubSteps')}</span><strong>${totals.subagentCalls} / ${totals.stepCount}</strong></div>
       </div>
+      <div class="ag-kpi-actions">
+        <button type="button" class="btn btn-sm" id="ag-btn-inspect-tokens">📊 ${t('btnInspectTokens')}</button>
+        <button type="button" class="btn btn-sm${totals.cacheMissSpikes > 0 ? ' btn-spike-alert' : ''}" id="ag-btn-inspect-spikes">⚠ ${t('btnInspectSpikes')} (${totals.cacheMissSpikes})</button>
+      </div>
     `;
+
+    kpi.querySelector('#ag-open-tokens-total')?.addEventListener('click', () => openInspector('tokens'));
+    kpi.querySelector('#ag-btn-inspect-tokens')?.addEventListener('click', () => openInspector('tokens'));
+    kpi.querySelector('#ag-open-spikes-badge')?.addEventListener('click', () => openInspector('spikes'));
+    kpi.querySelector('#ag-open-spikes-banner')?.addEventListener('click', () => openInspector('spikes'));
+    kpi.querySelector('#ag-btn-inspect-spikes')?.addEventListener('click', () => openInspector('spikes'));
   }
 
   function renderAgentTable(snap) {
@@ -608,9 +893,63 @@ export function initAgentMonitor({ onOpenTab } = {}) {
       }
     }
 
-    const items = monitor.filterNodeId
+    const allByNode = monitor.filterNodeId
       ? snap.recentOps.filter((op) => op.nodeId === monitor.filterNodeId)
       : snap.recentOps;
+
+    const spikeItems = (snap.cacheMissEvents ?? []).filter((sp) => !monitor.filterNodeId || sp.nodeId === monitor.filterNodeId);
+    const errCount = allByNode.filter((op) => op.isError).length;
+    const cliCount = allByNode.filter((op) => op.isZeroToken).length;
+
+    if (feedChips) {
+      const chipAll = feedChips.querySelector('#ag-chip-all');
+      const chipSpikes = feedChips.querySelector('#ag-chip-spikes');
+      const chipErrors = feedChips.querySelector('#ag-chip-errors');
+      const chipCli = feedChips.querySelector('#ag-chip-cli');
+      if (chipAll) {
+        chipAll.textContent = `${t('feedFilterAll')} (${allByNode.length})`;
+        chipAll.classList.toggle('is-active', monitor.feedMode === 'all');
+      }
+      if (chipSpikes) {
+        chipSpikes.textContent = `${t('feedFilterSpikes')} (${spikeItems.length})`;
+        chipSpikes.classList.toggle('is-active', monitor.feedMode === 'spikes');
+        chipSpikes.classList.toggle('has-spikes', spikeItems.length > 0);
+      }
+      if (chipErrors) {
+        chipErrors.textContent = `${t('feedFilterErrors')} (${errCount})`;
+        chipErrors.classList.toggle('is-active', monitor.feedMode === 'errors');
+      }
+      if (chipCli) {
+        chipCli.textContent = `${t('feedFilterCli')} (${cliCount})`;
+        chipCli.classList.toggle('is-active', monitor.feedMode === 'cli');
+      }
+    }
+
+    let items = allByNode;
+    if (monitor.feedMode === 'spikes') {
+      items = spikeItems
+        .slice()
+        .reverse()
+        .map((sp) => ({
+          id: sp.id,
+          tsLabel: sp.tsLabel,
+          nodeLabel: sp.nodeLabel,
+          tool: sp.tool,
+          summary: sp.summary,
+          uncachedInput: sp.uncachedInput,
+          cacheRead: sp.cacheRead,
+          outputTokens: sp.outputTokens,
+          totalTokens: sp.uncachedInput + sp.cacheRead + sp.outputTokens,
+          isZeroToken: false,
+          isCacheMissSpike: true,
+          cacheMissReason: sp.reason,
+          isError: false,
+        }));
+    } else if (monitor.feedMode === 'errors') {
+      items = allByNode.filter((op) => op.isError);
+    } else if (monitor.feedMode === 'cli') {
+      items = allByNode.filter((op) => op.isZeroToken);
+    }
 
     feed.replaceChildren();
     if (items.length === 0) {
@@ -684,6 +1023,7 @@ export function initAgentMonitor({ onOpenTab } = {}) {
     renderKpi(snap);
     renderAgentTable(snap);
     renderOpFeed(snap);
+    if (inspectorDialog?.open) renderInspectorContent();
   }
 
   function stopReplay() {
@@ -852,6 +1192,14 @@ export function initAgentMonitor({ onOpenTab } = {}) {
         await loadSessions();
         await refreshNow();
       });
+    });
+  }
+  if (feedChips) {
+    feedChips.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-feed-mode]');
+      if (!btn) return;
+      monitor.feedMode = btn.dataset.feedMode || 'all';
+      renderOpFeed(effectiveSnapshot());
     });
   }
   if (topbarBadge) {

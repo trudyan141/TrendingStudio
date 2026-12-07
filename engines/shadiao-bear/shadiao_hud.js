@@ -275,9 +275,9 @@ export function drawShadiaoHud(ctx, rect, hudList, t, p, rigMap = null, actorBou
       ctx.shadowBlur = 24;
 
       const grad = ctx.createLinearGradient(0, 0, boxW, boxH);
-      grad.addColorStop(0, 'rgba(6, 182, 212, 0.32)');
-      grad.addColorStop(0.5, 'rgba(14, 116, 144, 0.48)');
-      grad.addColorStop(1, 'rgba(15, 23, 42, 0.62)');
+      grad.addColorStop(0, 'rgba(6, 20, 38, 0.88)');
+      grad.addColorStop(0.5, 'rgba(12, 46, 74, 0.86)');
+      grad.addColorStop(1, 'rgba(15, 23, 42, 0.90)');
       ctx.fillStyle = grad;
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.92)';
       ctx.lineWidth = 3;
@@ -319,6 +319,8 @@ export function drawShadiaoHud(ctx, rect, hudList, t, p, rigMap = null, actorBou
       ctx.fillRect(0, 0, boxW, boxH);
 
       // Header (dynamic by genre!)
+      ctx.shadowColor = 'rgba(0,0,0,0.85)';
+      ctx.shadowBlur = 6;
       ctx.fillStyle = genre === 'zombie' ? '#fbbf24' : '#7dd3fc';
       ctx.font = `800 ${isWide ? 21 : 23}px "Noto Sans", sans-serif`;
       ctx.textAlign = 'left';
@@ -331,20 +333,19 @@ export function drawShadiaoHud(ctx, rect, hudList, t, p, rigMap = null, actorBou
       lines.forEach((ln, idx) => {
         ctx.fillText(ln, 22, 76 + idx * 34);
       });
+      ctx.shadowBlur = 0;
       ctx.restore();
     } else if (item.type === 'name_tag') {
-      // 2) Authentic Sumi-e Brush Calligraphy Vertical Name Tag + Red Seal Stamp (auto-sized + safe inset!)
-      const words = String(item.text || '').trim().split(/\s+/).slice(0, 4);
-      const fontSize = isWide ? 23 : 22;
+      // 2) Sleek Single-Line Sumi-e Brush Character Nameplate + Red Seal Stamp (zero vertical word-splitting!)
+      const cleanName = String(item.text || '').trim().slice(0, 28);
+      const fontSize = isWide ? 26 : 24;
       ctx.font = `900 ${fontSize}px "Georgia", "Times New Roman", serif`;
-      let maxWordW = 0;
-      for (const word of words) {
-        maxWordW = Math.max(maxWordW, ctx.measureText(word.slice(0, 10)).width);
-      }
-      const tagW = Math.max(isWide ? 112 : 94, Math.min(168, Math.ceil(maxWordW + 36)));
-      const tagH = Math.min(h * 0.42, 320);
-      const safeEdge = isWide ? 128 : 56;
-      const ty = ry + h * 0.12;
+      const textW = ctx.measureText(cleanName).width;
+      const stampSize = 32;
+      const tagW = Math.max(isWide ? 200 : 176, Math.min(isWide ? 360 : 320, Math.ceil(textW + stampSize + 64)));
+      const tagH = 56;
+      const safeEdge = isWide ? 84 : 40;
+      const ty = ry + h * 0.045;
       const rightSlot = { x: rx + w - tagW - safeEdge, y: ty, w: tagW, h: tagH };
       const leftSlot = { x: rx + safeEdge, y: ty, w: tagW, h: tagH };
       const targetBox = item.actorId ? actorBoxes.find((ab) => ab.id === item.actorId) : null;
@@ -352,33 +353,18 @@ export function drawShadiaoHud(ctx, rect, hudList, t, p, rigMap = null, actorBou
         ? targetBox.cx <= rx + w * 0.5
           ? leftSlot
           : rightSlot
-        : pickClearHudSlot([rightSlot, leftSlot], actorBoxes);
-      const tx = Math.max(rx + (isWide ? 96 : 40), Math.min(rx + w - tagW - (isWide ? 96 : 40), chosenTag.x));
+        : pickClearHudSlot([leftSlot, rightSlot], actorBoxes);
+      const tx = Math.max(rx + safeEdge, Math.min(rx + w - tagW - safeEdge, chosenTag.x));
 
       ctx.save();
       ctx.globalAlpha = easeOut;
-      ctx.translate(0, (1 - easeOut) * -24);
+      ctx.translate(0, (1 - easeOut) * -18);
 
-      drawSumieBrushBackdrop(ctx, tx, ty, tagW, tagH, true);
+      drawSumieBrushBackdrop(ctx, tx, ty, tagW, tagH, false);
 
-      // Vertical Calligraphy Serif Text
-      ctx.fillStyle = '#fefce8';
-      ctx.shadowColor = 'rgba(0,0,0,0.85)';
-      ctx.shadowBlur = 8;
-      ctx.font = `900 ${fontSize}px "Georgia", "Times New Roman", serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const usableH = tagH - 64;
-      const stepY = usableH / Math.max(1, words.length);
-      words.forEach((word, idx) => {
-        ctx.fillText(word.slice(0, 10), tx + tagW / 2, ty + 32 + (idx + 0.5) * stepY, tagW - 18);
-      });
-      ctx.shadowBlur = 0;
-
-      // Traditional Vermilion Red Seal Stamp (Dấu triện đỏ cổ trang!)
-      const stampSize = 30;
-      const sx = tx + (tagW - stampSize) / 2;
-      const sy = ty + tagH - stampSize - 10;
+      // Traditional Vermilion Red Seal Stamp on Left
+      const sx = tx + 14;
+      const sy = ty + (tagH - stampSize) / 2;
       ctx.fillStyle = '#b91c1c';
       ctx.strokeStyle = '#fecaca';
       ctx.lineWidth = 1.8;
@@ -388,7 +374,19 @@ export function drawShadiaoHud(ctx, rect, hudList, t, p, rigMap = null, actorBou
       ctx.stroke();
       ctx.fillStyle = '#fef2f2';
       ctx.font = '900 17px serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillText('印', sx + stampSize / 2, sy + stampSize / 2 + 1);
+
+      // Single-line bold serif name (never wraps into vertical stacked words!)
+      ctx.fillStyle = '#fefce8';
+      ctx.shadowColor = 'rgba(0,0,0,0.9)';
+      ctx.shadowBlur = 8;
+      ctx.font = `900 ${fontSize}px "Georgia", "Times New Roman", serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(cleanName, sx + stampSize + 14, ty + tagH / 2 + 1, tagW - stampSize - 40);
+      ctx.shadowBlur = 0;
 
       ctx.restore();
     } else if (item.type === 'skill_banner') {

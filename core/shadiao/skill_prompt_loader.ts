@@ -33,7 +33,7 @@ function loadSkillsRaw(): CachedSkillExcerpts {
   return cachedSkills;
 }
 
-function extractSection(md: string, headingRegex: RegExp, maxChars = 1400): string {
+function extractSection(md: string, headingRegex: RegExp, maxChars = 1500): string {
   if (!md) return '';
   const m = md.match(headingRegex);
   if (!m || m.index === undefined) return '';
@@ -45,41 +45,61 @@ function extractSection(md: string, headingRegex: RegExp, maxChars = 1400): stri
 }
 
 /**
+ * Returns categorized SHADIAO-DSL Actions/VFX/HUD guidance so prompts NEVER push
+ * cultivation spells into realistic modern plots, while still supporting deliberate
+ * cross-genre or map-shift stories declared in `# WORLD_SETTING` / `# POWER_SYSTEM`.
+ */
+export function buildStoryDrivenTokenPalette(genreHint?: string): string[] {
+  const norm = typeof genreHint === 'string' ? genreHint.trim().toLowerCase() : '';
+  const isPureHint = norm === 'modern' || norm === 'zombie' || norm === 'xuanhuan' || norm === 'xianxia';
+  return [
+    `• Actions (Drama/Comedy/Tech): idle, walk, run_dash, cross_arms, point_mock, kneel, sweat_freeze, back_talk, float_hover (AI/Hologram/Immortal), drink_tea, hit`,
+    `• Actions (Combat/Supernatural — ONLY if justified by story plot): charge, slash, cast, beam, shoot, claw, dodge_blink, breakthrough`,
+    `• VFX (Universal Anime/Tech/Comedy — safe in ALL stories): system_ding, speedlines, impact_bw, comic_burst, sweat_drop, question_marks, anger_vein, crow_flyby`,
+    `• VFX (Firearms/Tactical/Apocalypse — ONLY if plot involves guns/monsters/survival): gun_burst, sniper_lock, explosion, weapon_summon, zombie_slash, acid_cloud`,
+    `• VFX (Cultivation/Magic — ONLY if plot involves cultivation/magic/cross-genre powers, NEVER in pure realistic modern!): sword_qi, ten_thousand_swords, domain_dark, magic_array, energy_clash, lightning_tribulation, aura_gold, aura_dark, afterimage`,
+    `• CAM (vary every 1–2 cuts): establishing_wide | medium_two_shot | dolly_push | low_angle_hero | dutch_tension | high_overwatch | crash_zoom_punch | whip_pan | ots_back | impact_shake`,
+    `• HUD (proper Vietnamese diacritics, <=6 words): HUD:SYS:<text> | HUD:NAME:<name> | HUD:PIP:<charId> (use HUD:REALM / HUD:SKILL ONLY when story has cultivation/magic/combat skills!)`,
+    isPureHint
+      ? `• Content-First Rule (hint="${norm}"): Let the ACTUAL Topic/Series plot govern setting, outfits, props & VFX. Cross-genre/map-shifts (e.g. guns in xianxia, cultivator returning to modern city) are ALLOWED ONLY when explicitly declared in # WORLD_SETTING & # POWER_SYSTEM!`
+      : `• Content-First Rule (AUTO): Derive META genre, CHAR outfits, BG era, and VFX 100% from Topic/Series plot. Declare # WORLD_SETTING, # POWER_SYSTEM, # VISUAL_ALLOW, # VISUAL_BAN, and # STORY_SPINE before META|.`,
+  ];
+}
+
+/**
  * Single Source of Truth Skill Loader for `shadiao-bear`.
- * Reads real `.agents/skills/webnovel-storyteller/SKILL.md` and
- * `.agents/skills/combat-vfx-choreographer/SKILL.md` so BOTH Antigravity (Hybrid)
- * and Gemini Web 100% follow identical writing, combat, and visual-prompt rules.
+ * Reads `.agents/skills/webnovel-storyteller/SKILL.md` and
+ * `.agents/skills/combat-vfx-choreographer/SKILL.md` so Antigravity and Gemini Web
+ * share identical story-driven world rules, Chinese webnovel craft, and cinematography.
  */
 export function buildShadiaoSkillPromptBlock(genre?: ShadiaoGenre | string): string {
   const { webnovelRaw, combatRaw } = loadSkillsRaw();
   const blocks: string[] = [];
 
-  const storyRules = extractSection(webnovelRaw, /##\s*1\.\s*4-Genre[^\n]*/i, 1200);
-  const antiSlop = extractSection(webnovelRaw, /##\s*3\.\s*Anti-Slop[^\n]*/i, 900);
-  if (storyRules) blocks.push(storyRules);
-  if (antiSlop) blocks.push(antiSlop);
+  const worldContract = extractSection(webnovelRaw, /##\s*1\.\s*Story-Driven World Contract[^\n]*/i, 1400);
+  const craftRules = extractSection(webnovelRaw, /##\s*2\.\s*Chinese Webnovel Craft[^\n]*/i, 1900);
+  if (worldContract) blocks.push(worldContract);
+  if (craftRules) blocks.push(craftRules);
 
-  const combatRules = extractSection(combatRaw, /##\s*1\.\s*3-Beat[^\n]*/i, 1000);
-  const antiClutter = extractSection(combatRaw, /##\s*3\.\s*Anti-Clutter[^\n]*/i, 700);
-  if (combatRules) blocks.push(combatRules);
+  const cineModes = extractSection(combatRaw, /##\s*1\.\s*Choose Choreography Mode[^\n]*/i, 1600);
+  const antiClutter = extractSection(combatRaw, /##\s*3\.\s*Anti-Clutter[^\n]*/i, 600);
+  if (cineModes) blocks.push(cineModes);
   if (antiClutter) blocks.push(antiClutter);
 
-  const genreHint =
-    genre === 'zombie'
-      ? 'GENRE LOCK (zombie): Post-apocalyptic tactical weapons (rifles, Gatling, grenades, crowbars, mutated claws), bunkers/ruined highways — NEVER swords, cultivator robes, or Xianxia terminology.'
-      : genre === 'modern'
-        ? 'GENRE LOCK (modern): Modern city/office/street outfits, comedy reactions, phones/contracts — NEVER cultivation robes or swords.'
-        : genre === 'xuanhuan'
-          ? 'GENRE LOCK (xuanhuan): Fantasy battle armor, magic arrays, elemental beams, monsters/beasts.'
-          : 'GENRE LOCK (xianxia): Hanfu cultivation robes, spirit swords, sect arenas, ancient realms & tribulation lightning.';
+  const normGenre = typeof genre === 'string' && genre.trim() ? genre.trim().toLowerCase() : 'auto';
+  const genreGuidance =
+    normGenre === 'auto'
+      ? 'CONTENT-DRIVEN MODE (AUTO): Decide META genre (`modern | zombie | xuanhuan | xianxia`) and visual rules strictly from the actual story/series plot. If a Series shifts maps/worlds (e.g. Earth -> Cultivation Planet), emit `DELTA|WORLD_SHIFT|<new_map>|<new_power_system>|<reason>`.'
+      : `CONTENT-DRIVEN MODE (Starting Hint: ${normGenre}): Respect the story plot above rigid labels — keep visuals 100% coherent with # WORLD_SETTING & # POWER_SYSTEM, and ONLY introduce cross-genre props/VFX when the plot explicitly introduces them (e.g. guns carried into cultivation, cultivator returning to modern city).`;
 
   blocks.push(
     [
-      '## Mandatory Stage & Asset Precision Rules (v2.3)',
-      `- ${genreHint}`,
-      '- ALWAYS append `|EN:<pure English visual description>` at the end of EVERY `CHAR|` and `BG|` line (hair, outfit, gear/weapon, mood in 100% clean English, ZERO Vietnamese words) so Gemini Web paints accurate genre-matched sprites.',
-      '- Whenever an episode has >= 3 characters and a scene has an attack (`slash`, `shoot`, `cast`, `beam`, `claw`, `point_mock`), ALWAYS include `TARGET:<defender_char_id>` so the attacker strikes the exact intended opponent!',
-      '- Use `back_talk` for at least 1–2 dramatic over-the-shoulder reveal or taunt moments.',
+      '## Mandatory Stage, Continuity & Anti-AI-Voice Rules',
+      `- ${genreGuidance}`,
+      '- Write `# WORLD_SETTING`, `# POWER_SYSTEM`, `# VISUAL_ALLOW`, `# VISUAL_BAN`, and `# STORY_SPINE` header comments BEFORE `META|`.',
+      '- Spoken Vietnamese MUST follow Anti-AI-Voice (`去AI味`): natural short spoken lines, direct causal link between scene N and N+1, distinct voice per character, 3rd-party shock/verification (`红花需绿叶配`).',
+      '- ALWAYS append `|EN:<pure English visual description>` at the end of EVERY `CHAR|` and `BG|` line (matching exact era/world in # WORLD_SETTING, ZERO Vietnamese words).',
+      '- Whenever >= 3 characters exist and a scene targets someone (`slash`, `shoot`, `cast`, `beam`, `claw`, `point_mock`), include `|TARGET:<defender_char_id>|`.',
       '- Keep HUD text in proper Vietnamese with diacritics and <= 6 words.',
     ].join('\n'),
   );

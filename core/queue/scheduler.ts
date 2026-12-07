@@ -4,7 +4,13 @@ import { existsSync, statfsSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { resolve } from 'node:path';
 import { isVideoToolboxAvailable } from '../media/video_encoder.js';
-import { areStepArtifactsReady, buildPipelineSteps, recalcJobProgress, resolveEpisodeEngine } from './pipelines.js';
+import {
+  areStepArtifactsReady,
+  buildPipelineSteps,
+  recalcJobProgress,
+  resolveAutoMilestones,
+  resolveEpisodeEngine,
+} from './pipelines.js';
 import {
   appendJobLog,
   cleanupJobTempFiles,
@@ -18,8 +24,10 @@ import {
   writePipelineStateFile,
 } from './store.js';
 import type {
+  AutoMilestonesConfig,
   EnqueueRequest,
   HardwareTelemetry,
+  MilestoneKey,
   QueueJob,
   QueuePreset,
   QueueSettings,
@@ -269,6 +277,12 @@ export class QueueManager extends EventEmitter {
     next.autoRetryCount = Math.max(0, Math.min(3, Number(next.autoRetryCount ?? 2)));
     next.diskGuardMinGb = Math.max(1, Math.min(50, Number(next.diskGuardMinGb ?? 5)));
     next.ramGuardMinGb = Math.max(0.5, Math.min(12, Number(next.ramGuardMinGb ?? 2)));
+    if (patch.autoMilestones && typeof patch.autoMilestones === 'object') {
+      next.autoMilestones = {
+        ...this.settings.autoMilestones,
+        ...patch.autoMilestones,
+      };
+    }
     this.settings = next;
     saveQueueSettings(this.settings);
     this.broadcastNow();
@@ -276,11 +290,48 @@ export class QueueManager extends EventEmitter {
     return { ...this.settings };
   }
 
+  setJobMilestoneAuto(
+    jobId: string,
+    milestoneKey: MilestoneKey,
+    auto: boolean,
+  ): { ok: boolean; error?: string; job?: QueueJob } {
+    const job = this.getJob(jobId);
+    if (!job) return { ok: false, error: 'Không tìm thấy tiến trình' };
+    const current: AutoMilestonesConfig = job.autoMilestones ?? {
+      story: false,
+      audio: false,
+      assets: false,
+      stills: false,
+    };
+    job.autoMilestones = { ...current, [milestoneKey]: auto };
+    for (const s of job.steps) {
+      if (s.milestoneKey === milestoneKey) {
+        s.pauseAfter = !auto;
+      }
+    }
+    job.updatedAt = Date.now();
+    // If paused right after this milestone and user just switched it to Auto, immediately resume!
+    const prevStep = job.currentStepIndex > 0 ? job.steps[job.currentStepIndex - 1] : undefined;
+    if (auto && job.status === 'awaiting_review' && prevStep?.milestoneKey === milestoneKey) {
+      return this.resumeJob(jobId);
+    }
+    writePipelineStateFile(job);
+    this.persistNow();
+    this.broadcastNow();
+    return { ok: true, job };
+  }
+
   enqueue(req: EnqueueRequest): QueueJob {
     const now = Date.now();
     const id = `q_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const engine = req.engine || resolveEpisodeEngine(req.episodeId);
-    const steps = buildPipelineSteps({ ...req, engine });
+    const mergedAuto: AutoMilestonesConfig = {
+      ...this.settings.autoMilestones,
+      ...(req.autoMilestones ?? {}),
+    };
+    const reqWithAuto: EnqueueRequest = { ...req, engine, autoMilestones: mergedAuto };
+    const autoMilestones = resolveAutoMilestones(reqWithAuto);
+    const steps = buildPipelineSteps(reqWithAuto);
 
     const job: QueueJob = {
       id,
@@ -309,6 +360,7 @@ export class QueueManager extends EventEmitter {
       tempBytes: 0,
       tempStaleDays: 0,
       pauseAtStillsQa: Boolean(req.pauseAtStillsQa),
+      autoMilestones,
       conversationId: req.conversationId ?? null,
       payload: req.payload ?? {},
       outputTail: '',
@@ -446,11 +498,36 @@ export class QueueManager extends EventEmitter {
     });
   }
 
-  resumeJob(jobId: string, opts?: { retryStepIndex?: number }): { ok: boolean; error?: string; job?: QueueJob } {
+  resumeJob(
+    jobId: string,
+    opts?: { retryStepIndex?: number; briefPatch?: Record<string, unknown>; resetDownstream?: boolean },
+  ): { ok: boolean; error?: string; job?: QueueJob } {
     const job = this.getJob(jobId);
     if (!job) return { ok: false, error: 'Không tìm thấy tiến trình' };
     if (job.status === 'running' || job.status === 'stopping') {
       return { ok: false, error: 'Tiến trình đang chạy' };
+    }
+
+    if (opts?.briefPatch && typeof opts.briefPatch === 'object') {
+      const payload = (job.payload && typeof job.payload === 'object' ? job.payload : {}) as Record<string, unknown>;
+      const prevBrief = (payload.brief && typeof payload.brief === 'object' ? payload.brief : {}) as Record<string, unknown>;
+      const patch = opts.briefPatch;
+      const mergedShadiao =
+        patch.shadiao && typeof patch.shadiao === 'object'
+          ? {
+              ...(prevBrief.shadiao && typeof prevBrief.shadiao === 'object' ? (prevBrief.shadiao as Record<string, unknown>) : {}),
+              ...(patch.shadiao as Record<string, unknown>),
+            }
+          : prevBrief.shadiao;
+      const nextBrief: Record<string, unknown> = {
+        ...prevBrief,
+        ...patch,
+      };
+      if (mergedShadiao !== undefined) nextBrief.shadiao = mergedShadiao;
+      if (typeof nextBrief.topic === 'string' && nextBrief.topic.trim()) {
+        job.title = nextBrief.topic.trim().slice(0, 90);
+      }
+      job.payload = { ...payload, brief: nextBrief };
     }
 
     if (job.kind === 'create_antigravity') {
@@ -466,15 +543,34 @@ export class QueueManager extends EventEmitter {
       job.currentStepIndex = opts.retryStepIndex;
       const target = job.steps[opts.retryStepIndex];
       target.status = 'pending';
+      target.pct = 0;
       target.error = null;
       target.exitCode = null;
       target.retries = 0;
+      target.finishedAt = null;
+      const isStoryRetry = target.milestoneKey === 'story' || target.reviewKind === 'story' || target.reviewKind === 'content';
+      const isAudioRetry = target.milestoneKey === 'audio' || target.reviewKind === 'audio';
       for (let i = opts.retryStepIndex + 1; i < job.steps.length; i++) {
-        if (job.steps[i].status === 'failed' || job.steps[i].status === 'stopped') {
-          job.steps[i].status = 'pending';
-          job.steps[i].error = null;
+        const ds = job.steps[i];
+        const keepAssetsWhenAudioOnly = isAudioRetry && ds.milestoneKey === 'assets' && ds.status === 'done' && opts.resetDownstream !== true;
+        const shouldReset =
+          opts.resetDownstream === true ||
+          isStoryRetry ||
+          (isAudioRetry && !keepAssetsWhenAudioOnly) ||
+          ds.status === 'failed' ||
+          ds.status === 'stopped' ||
+          (opts.retryStepIndex >= 2 && ds.status === 'done');
+        if (shouldReset) {
+          ds.status = 'pending';
+          ds.pct = 0;
+          ds.error = null;
+          ds.exitCode = null;
+          ds.finishedAt = null;
         }
       }
+      job.finishedAt = null;
+      job.resumeHint = null;
+      recalcJobProgress(job);
     } else if (job.status === 'awaiting_review') {
       // Advance past the paused stills step
       const nextIdx = job.steps.findIndex((s) => s.status !== 'done' && s.status !== 'skipped');
