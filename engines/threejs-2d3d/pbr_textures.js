@@ -458,3 +458,324 @@ export function createBrushedMetalPBR({
   _cache.set(key, out);
   return out;
 }
+
+/**
+ * Rich textured park turf / grass PBR texture set (never flat solid green!).
+ */
+export function createTurfPBR({
+  base = '#3b7a44',
+  repeat = [10, 10],
+  size = 512,
+  seed = 606,
+} = {}) {
+  const key = `turf|${base}|${repeat.join(',')}|${size}|${seed}`;
+  if (_cache.has(key)) return _cache.get(key);
+
+  const rand = mulberry32(seed);
+  const [br, bg, bb] = hexToRgb(base);
+  const colC = document.createElement('canvas');
+  const hgtC = document.createElement('canvas');
+  const rghC = document.createElement('canvas');
+  colC.width = hgtC.width = rghC.width = size;
+  colC.height = hgtC.height = rghC.height = size;
+  const cCtx = colC.getContext('2d');
+  const hCtx = hgtC.getContext('2d');
+  const rCtx = rghC.getContext('2d');
+
+  cCtx.fillStyle = base;
+  cCtx.fillRect(0, 0, size, size);
+  hCtx.fillStyle = '#707070';
+  hCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#dcdcdc';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Subtle mowed lawn stripes
+  for (let i = 0; i < 4; i++) {
+    cCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,220,0.06)' : 'rgba(0,30,10,0.06)';
+    cCtx.fillRect((i * size) / 4, 0, size / 4, size);
+  }
+  // Grass blade micro-tufts
+  for (let i = 0; i < 3600; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const jitter = (rand() - 0.5) * 42;
+    cCtx.fillStyle = rgbStr(br + jitter * 0.6, bg + jitter, bb + jitter * 0.4, 0.72);
+    cCtx.fillRect(x, y, 2 + rand() * 3, 5 + rand() * 8);
+    const hv = 100 + Math.round(rand() * 115);
+    hCtx.fillStyle = rgbStr(hv, hv, hv, 0.65);
+    hCtx.fillRect(x, y, 2.5, 6);
+  }
+
+  const out = {
+    map: finalizeTexture(colC, { isColor: true, repeat }),
+    roughnessMap: finalizeTexture(rghC, { isColor: false, repeat }),
+    normalMap: heightToNormalMap(hgtC, 1.8, repeat),
+  };
+  _cache.set(key, out);
+  return out;
+}
+
+/**
+ * Glossy ceramic / lab tile PBR texture set with subtle grout lines and specular variation.
+ */
+export function createTilePBR({
+  base = '#cbd5e1',
+  grout = '#64748b',
+  repeat = [10, 10],
+  size = 512,
+  seed = 707,
+} = {}) {
+  const key = `tile|${base}|${grout}|${repeat.join(',')}|${size}|${seed}`;
+  if (_cache.has(key)) return _cache.get(key);
+
+  const rand = mulberry32(seed);
+  const [br, bg, bb] = hexToRgb(base);
+  const colC = document.createElement('canvas');
+  const hgtC = document.createElement('canvas');
+  const rghC = document.createElement('canvas');
+  colC.width = hgtC.width = rghC.width = size;
+  colC.height = hgtC.height = rghC.height = size;
+  const cCtx = colC.getContext('2d');
+  const hCtx = hgtC.getContext('2d');
+  const rCtx = rghC.getContext('2d');
+
+  cCtx.fillStyle = grout;
+  cCtx.fillRect(0, 0, size, size);
+  hCtx.fillStyle = '#383838';
+  hCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#c8c8c8';
+  rCtx.fillRect(0, 0, size, size);
+
+  const cells = 4;
+  const step = size / cells;
+  const gap = 5;
+  for (let r = 0; r < cells; r++) {
+    for (let c = 0; c < cells; c++) {
+      const j = (rand() - 0.5) * 16;
+      const x = c * step + gap;
+      const y = r * step + gap;
+      const w = step - gap * 2;
+      const grad = cCtx.createLinearGradient(x, y, x + w, y + w);
+      grad.addColorStop(0, rgbStr(br + j + 8, bg + j + 8, bb + j + 8));
+      grad.addColorStop(1, rgbStr(br + j - 8, bg + j - 8, bb + j - 8));
+      cCtx.fillStyle = grad;
+      cCtx.fillRect(x, y, w, w);
+
+      hCtx.fillStyle = '#d8d8d8';
+      hCtx.fillRect(x, y, w, w);
+      const rv = 55 + Math.round(rand() * 35);
+      rCtx.fillStyle = rgbStr(rv, rv, rv);
+      rCtx.fillRect(x, y, w, w);
+    }
+  }
+
+  const out = {
+    map: finalizeTexture(colC, { isColor: true, repeat }),
+    roughnessMap: finalizeTexture(rghC, { isColor: false, repeat }),
+    normalMap: heightToNormalMap(hgtC, 1.9, repeat),
+  };
+  _cache.set(key, out);
+  return out;
+}
+
+/**
+ * European weathered cobblestone street PBR texture set.
+ */
+export function createCobblestonePBR({
+  stone = '#8c8379',
+  mortar = '#4a433d',
+  repeat = [10, 10],
+  size = 512,
+  seed = 808,
+} = {}) {
+  const key = `cobble|${stone}|${mortar}|${repeat.join(',')}|${size}|${seed}`;
+  if (_cache.has(key)) return _cache.get(key);
+
+  const rand = mulberry32(seed);
+  const [sr, sg, sb] = hexToRgb(stone);
+  const colC = document.createElement('canvas');
+  const hgtC = document.createElement('canvas');
+  const rghC = document.createElement('canvas');
+  colC.width = hgtC.width = rghC.width = size;
+  colC.height = hgtC.height = rghC.height = size;
+  const cCtx = colC.getContext('2d');
+  const hCtx = hgtC.getContext('2d');
+  const rCtx = rghC.getContext('2d');
+
+  cCtx.fillStyle = mortar;
+  cCtx.fillRect(0, 0, size, size);
+  hCtx.fillStyle = '#2a2a2a';
+  hCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#e6e6e6';
+  rCtx.fillRect(0, 0, size, size);
+
+  const rows = 10;
+  const cols = 7;
+  const bh = size / rows;
+  const bw = size / cols;
+  for (let row = 0; row < rows; row++) {
+    const off = row % 2 === 0 ? 0 : bw * 0.5;
+    for (let col = -1; col <= cols; col++) {
+      const x = col * bw + off + 4;
+      const y = row * bh + 4;
+      const w = bw - 8;
+      const h = bh - 8;
+      const j = (rand() - 0.5) * 44;
+      const warm = (rand() - 0.5) * 16;
+      cCtx.fillStyle = rgbStr(sr + j + warm, sg + j, sb + j - warm * 0.5);
+      cCtx.beginPath();
+      cCtx.roundRect(x, y, w, h, 10);
+      cCtx.fill();
+
+      const hv = 165 + Math.round(rand() * 65);
+      hCtx.fillStyle = rgbStr(hv, hv, hv);
+      hCtx.beginPath();
+      hCtx.roundRect(x, y, w, h, 10);
+      hCtx.fill();
+
+      const rv = 155 + Math.round(rand() * 55);
+      rCtx.fillStyle = rgbStr(rv, rv, rv);
+      rCtx.beginPath();
+      rCtx.roundRect(x, y, w, h, 10);
+      rCtx.fill();
+    }
+  }
+
+  const out = {
+    map: finalizeTexture(colC, { isColor: true, repeat }),
+    roughnessMap: finalizeTexture(rghC, { isColor: false, repeat }),
+    normalMap: heightToNormalMap(hgtC, 2.8, repeat),
+  };
+  _cache.set(key, out);
+  return out;
+}
+
+/**
+ * Polished veined architectural marble PBR texture set.
+ */
+export function createMarblePBR({
+  base = '#e2e8f0',
+  vein = '#94a3b8',
+  repeat = [6, 6],
+  size = 512,
+  seed = 909,
+} = {}) {
+  const key = `marble|${base}|${vein}|${repeat.join(',')}|${size}|${seed}`;
+  if (_cache.has(key)) return _cache.get(key);
+
+  const rand = mulberry32(seed);
+  const colC = document.createElement('canvas');
+  const hgtC = document.createElement('canvas');
+  const rghC = document.createElement('canvas');
+  colC.width = hgtC.width = rghC.width = size;
+  colC.height = hgtC.height = rghC.height = size;
+  const cCtx = colC.getContext('2d');
+  const hCtx = hgtC.getContext('2d');
+  const rCtx = rghC.getContext('2d');
+
+  cCtx.fillStyle = base;
+  cCtx.fillRect(0, 0, size, size);
+  hCtx.fillStyle = '#c8c8c8';
+  hCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#484848';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Subtle organic marble veins
+  cCtx.strokeStyle = vein;
+  for (let i = 0; i < 18; i++) {
+    cCtx.lineWidth = 1 + rand() * 3.5;
+    cCtx.globalAlpha = 0.14 + rand() * 0.22;
+    cCtx.beginPath();
+    let x = rand() * size;
+    let y = rand() * size;
+    cCtx.moveTo(x, y);
+    for (let s = 0; s < 6; s++) {
+      x += (rand() - 0.35) * 90;
+      y += (rand() - 0.35) * 90;
+      cCtx.lineTo(x, y);
+    }
+    cCtx.stroke();
+  }
+  cCtx.globalAlpha = 1;
+  // Subtle large slab seams
+  cCtx.strokeStyle = 'rgba(100,116,139,0.22)';
+  cCtx.lineWidth = 3;
+  cCtx.strokeRect(1.5, 1.5, size - 3, size - 3);
+  cCtx.beginPath();
+  cCtx.moveTo(size / 2, 0);
+  cCtx.lineTo(size / 2, size);
+  cCtx.moveTo(0, size / 2);
+  cCtx.lineTo(size, size / 2);
+  cCtx.stroke();
+
+  const out = {
+    map: finalizeTexture(colC, { isColor: true, repeat }),
+    roughnessMap: finalizeTexture(rghC, { isColor: false, repeat }),
+    normalMap: heightToNormalMap(hgtC, 0.8, repeat),
+  };
+  _cache.set(key, out);
+  return out;
+}
+
+/**
+ * Windowed architectural facade texture (albedo + emissive lit windows) so background skyline
+ * buildings NEVER look like naked untextured boxes!
+ */
+export function createWindowedFacadeTexture({
+  wallColor = '#64748b',
+  windowColor = '#fef08a',
+  darkWindowColor = '#1e293b',
+  night = false,
+  cols = 6,
+  rows = 10,
+  seed = 313,
+} = {}) {
+  const key = `facade|${wallColor}|${windowColor}|${night}|${cols}|${rows}|${seed}`;
+  if (_cache.has(key)) return _cache.get(key);
+
+  const rand = mulberry32(seed);
+  const w = 256;
+  const h = 512;
+  const colC = document.createElement('canvas');
+  const emC = document.createElement('canvas');
+  colC.width = emC.width = w;
+  colC.height = emC.height = h;
+  const cCtx = colC.getContext('2d');
+  const eCtx = emC.getContext('2d');
+
+  cCtx.fillStyle = wallColor;
+  cCtx.fillRect(0, 0, w, h);
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, w, h);
+
+  // Subtle horizontal floor bands
+  const rh = h / rows;
+  const cw = w / cols;
+  for (let r = 0; r < rows; r++) {
+    cCtx.fillStyle = 'rgba(0,0,0,0.12)';
+    cCtx.fillRect(0, r * rh, w, 3);
+    for (let c = 0; c < cols; c++) {
+      const lit = night ? rand() > 0.42 : rand() > 0.72;
+      const wx = c * cw + cw * 0.2;
+      const wy = r * rh + rh * 0.22;
+      const ww = cw * 0.6;
+      const wh = rh * 0.56;
+      cCtx.fillStyle = lit ? windowColor : darkWindowColor;
+      cCtx.fillRect(wx, wy, ww, wh);
+      cCtx.strokeStyle = 'rgba(15,23,42,0.45)';
+      cCtx.lineWidth = 2;
+      cCtx.strokeRect(wx, wy, ww, wh);
+      if (lit) {
+        eCtx.fillStyle = windowColor;
+        eCtx.fillRect(wx, wy, ww, wh);
+      }
+    }
+  }
+
+  const out = {
+    map: finalizeTexture(colC, { isColor: true, repeat: [1, 1] }),
+    emissiveMap: finalizeTexture(emC, { isColor: true, repeat: [1, 1] }),
+  };
+  _cache.set(key, out);
+  return out;
+}

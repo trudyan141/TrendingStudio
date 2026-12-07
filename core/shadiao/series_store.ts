@@ -45,6 +45,10 @@ export function createOrLoadSeriesBible(opts: {
   aspectRatio: ShadiaoAspectRatio;
   defaultFaceStyle: ShadiaoFaceStyle;
   corePremise?: string;
+  defaultDurationSec?: number;
+  macroArc?: string;
+  currentMap?: string;
+  powerSystem?: string;
 }): SeriesBible {
   const existing = readSeriesBible(opts.seriesId);
   if (existing) return existing;
@@ -57,9 +61,13 @@ export function createOrLoadSeriesBible(opts: {
     genre: opts.genre,
     aspectRatio: opts.aspectRatio,
     defaultFaceStyle: opts.defaultFaceStyle,
+    defaultDurationSec: opts.defaultDurationSec ?? 120,
+    ...(opts.macroArc ? { macroArc: opts.macroArc } : {}),
     worldRules: {
       powerTiers: DEFAULT_POWER_TIERS[opts.genre],
       corePremise: opts.corePremise ?? opts.title,
+      ...(opts.currentMap ? { currentMap: opts.currentMap } : {}),
+      ...(opts.powerSystem ? { powerSystem: opts.powerSystem } : {}),
     },
     castRegistry: {},
     openThreads: [],
@@ -71,21 +79,33 @@ export function createOrLoadSeriesBible(opts: {
 }
 
 /**
- * Selective Memory Extractor (<250 tokens):
- * Extracts ONLY worldRules, active alive/injured characters, last episode's endingHook,
- * and open foreshadowing threads — preventing token bloat even at Episode 50!
+ * Selective Memory Extractor (<380 tokens):
+ * Extracts active world/map rules (supporting dynamic WORLD_SHIFT across episodes),
+ * macro arc, active characters (with inventory & relationships), last episode outcome + hook,
+ * and open foreshadowing threads — preventing drift even at Episode 100+!
  */
 export function buildSelectiveSeriesPromptBlock(bible: SeriesBible): string {
   const lines: string[] = [
-    `SERIES_MEMORY|${bible.seriesId}|${bible.title}|genre=${bible.genre}|nextEp=${bible.episodes.length + 1}`,
+    `SERIES_MEMORY|${bible.seriesId}|${bible.title}|activeGenre=${bible.genre}|nextEp=${bible.episodes.length + 1}|defaultDur=${bible.defaultDurationSec ?? 120}s`,
+    `ACTIVE_WORLD|map=${bible.worldRules.currentMap || bible.genre}|power=${bible.worldRules.powerSystem || bible.genre}${bible.worldRules.visualAllow?.length ? `|allow=${bible.worldRules.visualAllow.join(',')}` : ''}${bible.worldRules.visualBan?.length ? `|ban=${bible.worldRules.visualBan.join(',')}` : ''}`,
     `TIERS|${bible.worldRules.powerTiers.join(' > ')}`,
     `PREMISE|${bible.worldRules.corePremise}`,
   ];
+  if (bible.macroArc) {
+    lines.push(`MACRO_ARC|${bible.macroArc}`);
+  }
   const activeCast = Object.values(bible.castRegistry)
     .filter((c) => c.status !== 'dead')
-    .slice(0, 6);
+    .slice(0, 8);
   for (const c of activeCast) {
-    lines.push(`CAST|${c.id}|${c.name}|realm=${c.currentRealm}|status=${c.status}|trait=${c.personality.slice(0, 60)}`);
+    const inv = c.inventory?.length ? `|items=${c.inventory.slice(-4).join(',')}` : '';
+    const rels = Object.entries(c.relationships || {})
+      .slice(0, 3)
+      .map(([k, v]) => `${k}:${v}`)
+      .join(',');
+    lines.push(
+      `CAST|${c.id}|${c.name}|realm=${c.currentRealm}|status=${c.status}|voice=${c.voiceId}|trait=${c.personality.slice(0, 60)}${inv}${rels ? `|rel=${rels}` : ''}`,
+    );
   }
   const deadCast = Object.values(bible.castRegistry).filter((c) => c.status === 'dead');
   if (deadCast.length > 0) {
@@ -93,10 +113,10 @@ export function buildSelectiveSeriesPromptBlock(bible: SeriesBible): string {
   }
   const lastEp = bible.episodes[bible.episodes.length - 1];
   if (lastEp) {
-    lines.push(`LAST_EP_${lastEp.ep}|${lastEp.summary.slice(0, 140)}`);
+    lines.push(`LAST_EP_${lastEp.ep}_OUTCOME|loc=${lastEp.lastLocation}|${lastEp.summary.slice(0, 260)}`);
     lines.push(`CONTINUE_FROM_HOOK|${lastEp.endingHook}`);
   }
-  const open = bible.openThreads.filter((t) => t.status === 'OPEN').slice(0, 4);
+  const open = bible.openThreads.filter((t) => t.status === 'OPEN').slice(0, 5);
   for (const t of open) {
     lines.push(`OPEN_THREAD|${t.id}|${t.text}`);
   }
@@ -145,9 +165,30 @@ export function commitEpisodeToSeriesBible(
       bible.castRegistry[charId].imagePath = ch.imagePath;
       bible.castRegistry[charId].costumeHistory.push({ fromEp: epNum, assetId: ch.vaultAssetId, note: `Đổi skin Tập ${epNum}` });
     }
+    if (bible.castRegistry[charId] && script.voice_defaults[charId]) {
+      bible.castRegistry[charId].voiceId = script.voice_defaults[charId];
+    }
+  }
+
+  // Sync episode-level worldRules if declared
+  if (script.shadiao.worldRules?.worldSetting) {
+    bible.worldRules.currentMap = script.shadiao.worldRules.worldSetting;
+  }
+  if (script.shadiao.worldRules?.powerSystem) {
+    bible.worldRules.powerSystem = script.shadiao.worldRules.powerSystem;
+  }
+  if (script.shadiao.worldRules?.visualAllow?.length) {
+    bible.worldRules.visualAllow = script.shadiao.worldRules.visualAllow;
+  }
+  if (script.shadiao.worldRules?.visualBan?.length) {
+    bible.worldRules.visualBan = script.shadiao.worldRules.visualBan;
+  }
+  if (script.shadiao.genre && script.shadiao.genre !== bible.genre) {
+    bible.genre = script.shadiao.genre;
   }
 
   let nextHook = script.scenes[script.scenes.length - 1]?.narration ?? '';
+  let epSummary = '';
   for (const d of deltas) {
     if (d.op === 'NEW_CHAR' && d.args[0]) {
       const [id, name, realm, note] = d.args;
@@ -192,14 +233,48 @@ export function commitEpisodeToSeriesBible(
       }
     } else if (d.op === 'NEXT_HOOK' && d.args[0]) {
       nextHook = d.args.join(' ');
+    } else if (d.op === 'EP_SUMMARY' && d.args[0]) {
+      epSummary = d.args.join(' ').trim();
+    } else if (d.op === 'ARC_PROGRESS' && d.args[0]) {
+      bible.macroArc = d.args.join(' ').trim();
+    } else if (d.op === 'ITEM_ADD' && d.args[0] && d.args[1] && bible.castRegistry[d.args[0]]) {
+      const item = d.args.slice(1).join(' ').trim();
+      if (item && !bible.castRegistry[d.args[0]].inventory.includes(item)) {
+        bible.castRegistry[d.args[0]].inventory.push(item);
+      }
+    } else if (d.op === 'RELATION' && d.args[0] && d.args[1] && bible.castRegistry[d.args[0]]) {
+      const rel = d.args.slice(2).join(' ').trim() || 'đối tác';
+      bible.castRegistry[d.args[0]].relationships[d.args[1]] = rel;
+    } else if (d.op === 'WORLD_SHIFT' && d.args[0]) {
+      const [newMap, newPower] = d.args;
+      bible.worldRules.currentMap = newMap;
+      if (newPower) bible.worldRules.powerSystem = newPower;
+      const combo = `${newMap} ${newPower ?? ''}`.toLowerCase();
+      if (/tu\s*tiên|xianxia|cultivat|tinh\s*cầu|linh\s*khí/i.test(combo)) {
+        bible.genre = 'xianxia';
+        bible.worldRules.powerTiers = DEFAULT_POWER_TIERS.xianxia;
+      } else if (/huyền\s*huyễn|xuanhuan|ma\s*pháp|dị\s*năng/i.test(combo)) {
+        bible.genre = 'xuanhuan';
+        bible.worldRules.powerTiers = DEFAULT_POWER_TIERS.xuanhuan;
+      } else if (/zombie|tang\s*thi|mạt\s*thế|băng\s*hà/i.test(combo)) {
+        bible.genre = 'zombie';
+        bible.worldRules.powerTiers = DEFAULT_POWER_TIERS.zombie;
+      } else if (/đô\s*thị|hiện\s*đại|modern|địa\s*cầu/i.test(combo)) {
+        bible.genre = 'modern';
+        bible.worldRules.powerTiers = DEFAULT_POWER_TIERS.modern;
+      }
     }
   }
 
-  const summary = script.scenes
-    .slice(0, 3)
-    .map((s) => s.narration)
-    .join(' ')
-    .slice(0, 180);
+  const fallbackSummary = [
+    script.scenes[0]?.narration ?? '',
+    script.scenes[Math.floor(script.scenes.length / 2)]?.narration ?? '',
+    script.scenes[script.scenes.length - 1]?.narration ?? '',
+  ]
+    .filter(Boolean)
+    .join(' -> ')
+    .slice(0, 260);
+  const summary = epSummary || fallbackSummary;
 
   bible.episodes.push({
     ep: epNum,
@@ -289,6 +364,8 @@ export function updateSeriesCastEntry(
     faceStyle: ShadiaoFaceStyle;
     voiceId: string;
     personality: string;
+    vaultAssetId: string;
+    imagePath: string;
   }>,
 ): SeriesBible | null {
   const bible = readSeriesBible(seriesId);

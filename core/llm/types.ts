@@ -22,6 +22,8 @@ export interface GeminiWebSendOptions {
   files?: string[];
   /** Keep the current chat thread instead of starting a new chat (for JSON retry follow-ups). */
   followUp?: boolean;
+  /** Optional explicit Gemini Web conversation URL (`https://gemini.google.com/app/<id>`) to resume. */
+  chatUrl?: string;
   timeoutMs?: number;
   /** Bring Chrome window to front? Default false so user stays on their current tab/app. */
   bringToFront?: boolean;

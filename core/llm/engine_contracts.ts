@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { STORY_MODES, STORY_STYLES } from '../threejs/story_styles.js';
 import type { AiExecutionMode } from './types.js';
 
 const ROOT = resolve('.');
@@ -88,20 +89,21 @@ export interface ExecutionRoute {
 const COMMON_SCRIPT_CONFIG_FIELDS: EngineEditorFieldSpec[] = [
   { path: 'title', labelVi: 'Tiêu đề tập', labelEn: 'Episode Title', type: 'text', wide: true },
   { path: 'language', labelVi: 'Ngôn ngữ', labelEn: 'Language', type: 'select', catalogKey: 'languages' },
-  { path: 'targetDurationSec', labelVi: 'Thời lượng mục tiêu (giây)', labelEn: 'Target Duration (sec)', type: 'number', min: 8, max: 300, step: 1 },
+  { path: 'targetDurationSec', labelVi: 'Thời lượng mục tiêu (giây)', labelEn: 'Target Duration (sec)', type: 'number', min: 8, max: 1200, step: 1 },
 ];
 
 const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
   'threejs-2d3d': {
     id: 'threejs-2d3d',
-    version: '3.0-declarative',
-    displayName: 'Hoạt hình 2D trong cảnh 3D (Cinema Engine v3 · WORLD-DSL)',
-    displayNameEn: '2D-in-3D Animation (Cinema Engine v3 · WORLD-DSL)',
+    version: '5.7-declarative',
+    displayName: 'Hoạt hình 2D trong cảnh 3D (Cinema Engine v5.7 · 19 Phong cách Kể chuyện · 0đ Local)',
+    displayNameEn: '2D-in-3D Animation (Cinema Engine v5.7 · 19 Storytelling Styles · $0 Local)',
     icon: '🎨',
     renderNpmScript: 'render:2d3d',
     quickRefPath: 'engines/threejs-2d3d/WORLD_DSL_QUICKREF.md',
     supportFiles: [
       'engines/threejs-2d3d/WORLD_DSL_QUICKREF.md',
+      '.agents/skills/storytelling-style-director/SKILL.md',
       '.agents/skills/cinematography-director/SKILL.md',
       'engines/threejs-2d3d/CINEMA_V2_QUICKREF.md',
       'engines/threejs-2d3d/prefabs.js',
@@ -110,11 +112,12 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
     preferredReferenceWorlds: ['solar_death_ray.js', 'dimple_golf_lab.js', 'rat_bounty_town.js'],
     hybridTarget: 'gemini_web',
     promptRules: [
-      'THREE.JS CINEMA ENGINE V3 (20-35x TOKEN-OPTIMIZED DECLARATIVE WORLD-DSL): Follow engines/threejs-2d3d/WORLD_DSL_QUICKREF.md and .agents/skills/cinematography-director/SKILL.md.',
-      'NEVER write 1,200-line procedural Three.js worlds/*.js files per episode! Emit compact 35-70 line pipe-delimited WORLD-DSL (`world.dsl`) using Hybrid 3-Tier props (Tier 1: 1,172 CC0 .glb Vault models via Local ONNX + 25 Parametric Gadgets; Tier 2: $0 Gemini Web 2.5D sprite cutouts; Tier 3 Escape Hatch: <=50-line JS prop ONLY for unique 3D mechanics) and compile at 0 tokens via `npm run 3d:compile`.',
-      'Use 0-token Spatial Constraints (GROUND, ON_TOP, BEHIND, LEFT_OF, RIGHT_OF, LANE_FLOW, CROWD_ARC) so spatial_solver guarantees zero Box3 penetration, grounded y>=0, and frustum-safe 9:16 or 16:9 framing.',
-      'CONTENT-DRIVEN CINEMATOGRAPHY: Choose varied camera presets from /camera_director.js (18 SHOT_PRESETS + multi-cut A+B@target) matching each beat intent; keep Steadicam smoothness (handheld: 0, rollDeg: 0).',
-      'Legacy v2 worlds/*.js remain 100% backward-compatible with Cinema v2.1 PBR + soft shadows + 180m LandscapeBackdrop.',
+      'THREE.JS CINEMA ENGINE V5.6 (UNIVERSAL 3-TIER STAGE + MULTI-VOICE LIP-SYNC + 4-CLASS PROPS): Follow engines/threejs-2d3d/WORLD_DSL_QUICKREF.md and .agents/skills/cinematography-director/SKILL.md.',
+      'PER-SCENE ENTITY PARITY & 4-CLASS PROPS: Every actor, vehicle, key object, or comparison mentioned in narration MUST appear on stage (`actors`, `PROP`, `SPLIT|`, or `CUTAWAY|`). ENVIRONMENT items (roads, paths, fields, rivers, landscapes) are FORBIDDEN as vertical 90° cutouts (routed to GroundedSkybox/GROUND_DECAL). Use `size=small` (0.45–0.65m handheld), `size=medium` (1.10–1.55m prop), `size=large` (1.85–2.60m structure at `z <= 0.4`). Max 2–3 generic gadgets/episode.',
+      'UNIVERSAL 3-TIER STAGE & SPECIES AUTO-PROMOTE: Use `set:<kit_id>` only when semantically matched; otherwise use `set:ai_panorama:<EN 360 setting>` (`GroundedSkybox` painted $0 on Gemini Web — NEVER force rural/desert/ocean/space into `vibrant_high_street`). Any species outside native `vector_pro` rigs (e.g. `goat`, `dinosaur`, `shark`, `alien`) auto-promotes to `ai_25d` standee ($0 Gemini Web) — NEVER coerce to `human`.',
+      'MULTI-VOICE NARRATOR VS CHARACTER LIP-SYNC + CUTAWAY: Separate `narrator` from character dialogue (`castId` / quotes / `[castId]:`). Actors NEVER move mouths during `narrator` voiceover (strict per-word `speakerId` + audio-envelope silence clamp). Use `CUTAWAY|S<n>|start-end|illustration:<EN prompt>` for narrator explanations/diagrams.',
+      'SAME-STAGE PLACEMENT, SWEPT AABB & SAFE S1 CAMERA: `moveTo` paths check swept AABB collision; `TRUE_OTS` runs LOS occlusion avoidance; opening narrator scene `S1` establishes actors with `WIDE_DIORAMA`/`LOW_HERO` before any `ECU_PROP` (capped <= 35%).',
+      '0-TOKEN LINTER, BLOCKOUT GATE & STRICT LOCAL QA: `compileWorldDsl()` runs Storyboard Continuity Linter + Blockout Sightline Cone pre-check; `local_metrics` QA fallback returns `FAIL` whenever `OCCLUDED_ACTOR` or `CLIPPED_EDGE` remains.',
     ],
     codeContractLines: [
       'CONTRACT (CINEMA V2.1): Export "export function createWorld(scene, keyLight, cinemaContext = null)" returning { update(t, activeScene, p, liveActors), applyCamera(camType, p, t, camera, activePipeline) } (return applyDirectedCamera(...) telemetry so QA knows shotIntent!).',
@@ -145,6 +148,46 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
           options: [
             { value: '9:16', labelVi: '9:16 Dọc (Shorts / TikTok)', labelEn: '9:16 Vertical' },
             { value: '16:9', labelVi: '16:9 Ngang (YouTube)', labelEn: '16:9 Landscape' },
+          ],
+        },
+        {
+          path: 'storyStyle',
+          labelVi: 'Phong cách kể chuyện (19 kiểu · 0đ)',
+          labelEn: 'Storytelling Style (19 Styles · $0)',
+          type: 'select',
+          options: STORY_STYLES.map((s) => ({
+            value: s.id,
+            labelVi: `${s.id} · ${s.nameVi}`,
+            labelEn: `${s.id} · ${s.nameEn}`,
+          })),
+        },
+        {
+          path: 'storyMode',
+          labelVi: 'Kiểu kể chuyện (Story Mode)',
+          labelEn: 'Narrative Story Mode',
+          type: 'select',
+          options: STORY_MODES.map((m) => ({
+            value: m.id,
+            labelVi: m.labelVi,
+            labelEn: m.labelEn,
+          })),
+        },
+        {
+          path: 'hostVaultId',
+          labelVi: 'Khóa Nhân Vật Chủ Kênh (Host Vault ID)',
+          labelEn: 'Pinned Channel Host Vault ID',
+          type: 'text',
+          placeholder: 'Để trống hoặc nhập ID nhân vật Vault (cho B5 / A2)',
+        },
+        {
+          path: 'characterStyle',
+          labelVi: 'Phong cách nhân vật 2D',
+          labelEn: '2D Character Style',
+          type: 'select',
+          options: [
+            { value: 'vector_pro', labelVi: '⚡ Người Que Chi Tiết (Vector 2D Pro · Mặc định · Khớp tay chân & Lip-sync gốc)', labelEn: '⚡ Detailed Stickman (Vector 2D Pro · Default · Native Rig & Lip-Sync)' },
+            { value: 'ai_25d', labelVi: '🎨 AI 2.5D Illustrated (Standee Paper-Cut · Tùy chọn phụ)', labelEn: '🎨 AI 2.5D Paper-Cut Illustrated (Optional)' },
+            { value: 'ai_stickman', labelVi: '🏃 AI Người Que Standee (Stickman Diorama · #111827)', labelEn: '🏃 AI Stickman Standee (Diorama)' },
           ],
         },
         {
@@ -337,9 +380,9 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
   },
   'shadiao-bear': {
     id: 'shadiao-bear',
-    version: '2.3-sakuga-hybrid',
+    version: '3.0-story-thread-pipeline',
     displayName: 'Hoạt hình Gấu / Truyện 2D (Tiên hiệp · Huyền huyễn · Zombie · Hài)',
-    displayNameEn: 'Bear / Shadiao 2D Story Animation (v2.3 Sakuga + Hybrid Skill)',
+    displayNameEn: 'Bear / Shadiao 2D Story Animation (v3.0 Story-Thread + 1-Turn)',
     icon: '🐼',
     renderNpmScript: 'render:shadiao',
     quickRefPath: 'engines/shadiao-bear/SHADIAO_QUICKREF.md',
@@ -350,10 +393,10 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
     ],
     hybridTarget: 'antigravity',
     promptRules: [
-      'SHADIAO BEAR ENGINE V2.3 (1-SHOT WRITER + LOCAL 0-TOKEN PIPELINE + SAKUGA VFX): Follow engines/shadiao-bear/SHADIAO_QUICKREF.md and .agents/skills/webnovel-storyteller/SKILL.md.',
-      'HYBRID 1-SHOT FLOW (PRODUCTION FREEZE): In Hybrid mode, Antigravity reads ONLY WRITER_PACK.md and emits compact SHADIAO-DSL (`story.dsl`, default `full_chibi` clean AI face + lip-sync; NEVER paste Bear faces on monsters/action) in 1–2 turns -> Local Queue executes compile, audio:preview, Gemini Web Free paint, 0-token/GeminiWeb QA, render, master, and STUDIO_MEMORY at 0 AGY tokens. NEVER read core/shadiao/*.ts or engines/shadiao-bear/*.js or edit engine code during episode creation.',
+      'SHADIAO BEAR ENGINE V3.0 (STORY-DRIVEN WORLD RULES + 5-POINT WEBNOVEL CRAFT + 1-TURN INLINE WRITER + 1-THREAD STORY PAINT): Emits `# WORLD_SETTING`, `# POWER_SYSTEM`, `# VISUAL_ALLOW`, `# VISUAL_BAN`, `# STORY_SPINE` headers + compact SHADIAO-DSL (`story.dsl` with `BG|...|VARIANT_OF:<base>|EN:...`, default `full_chibi`, 90s full-short / 60s 9:16 / 120-180s series) in 1 single turn (0 read_file calls) -> Local Queue runs story-driven semantic auto-repair, audio:preview, 1-Thread Gemini Web painting (`storyChatUrl`), interactive milestone pauses, 0-AGY-token Vision QA, render, -14 LUFS master & STUDIO_MEMORY.',
+      'Visuals, outfits, props & VFX MUST match the episode story context (NEVER inject cultivation magic_array/energy_clash into realistic modern plots unless explicitly justified by a cross-genre / DELTA|WORLD_SHIFT story arc).',
       'NEVER render an episode with procedural:// stick-figure placeholders or burn Antigravity image-generator tokens! Ensure Sakuga flipbook & CC0 VFX exist (`npm run shadiao:setup-assets`) and all characters/BGs resolve to real AI/Vault PNGs.',
-      'Stage uses Articulated Neck-Pivot (`kneel`-matched) + Weapon Prop Rigs (`weaponGroup` w/ 6-barrel Gatling + `weapon_summon`), translucent shoulder-anchored `uHologram` System Spirits, eye-chin `mouthAnchor` lip-sync, visceral `hit` knockback + `uHitFlash`, `low_angle_hero`/`dutch_tension`/`high_overwatch`/`crash_zoom_punch` 2.5D cameras, 90 MIT Sakuga VFX (`vfx_combat.js`), and actor-anchored HUD (`shadiao_hud.js`).',
+      'Stage uses Articulated Neck-Pivot (`kneel`-matched) + Weapon Prop Rigs (`weaponGroup` w/ 6-barrel Gatling + `weapon_summon`), translucent shoulder-anchored `uHologram` System Spirits, annular chin-ring `mouthSkinColor` + clamped `mouthScale` lip-sync (`hasPrebakedOpenMouth` idle guard), `outro`-safe `camera_25d.js`, opaque center-check `_fg` guard, 90 MIT Sakuga VFX (`vfx_combat.js`), and actor-anchored HUD (`shadiao_hud.js`).',
     ],
     visionQaChecklist: [
       '0% procedural:// placeholders and 0% character identity cloning (e.g. female/system sprite must NOT clone male MC); all characters match their cast description with `beardGuard` and seamless chin-matched lip-sync (NO misaligned Bear stickers on monsters or action poses)',
@@ -375,6 +418,7 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
           labelEn: 'Story Genre',
           type: 'select',
           options: [
+            { value: 'auto', labelVi: 'Tự động theo Nội dung (Content-Driven)', labelEn: 'Auto (Content-Driven)' },
             { value: 'xianxia', labelVi: 'Tiên Hiệp / Tu Tiên (Hệ Thống · Trận Pháp)', labelEn: 'Xianxia Cultivation' },
             { value: 'xuanhuan', labelVi: 'Huyền Huyễn / Dị Năng', labelEn: 'Xuanhuan Fantasy' },
             { value: 'zombie', labelVi: 'Mạt Thế Zombie / Sinh Tồn', labelEn: 'Zombie Apocalypse' },
@@ -399,8 +443,9 @@ const BUILTIN_ENGINE_CONTRACTS: Record<string, EngineContractSpec> = {
           type: 'select',
           options: [
             { value: 'hybrid_flip', labelVi: 'Hybrid Lật Mặt (Anime + Gấu khi twist)', labelEn: 'Hybrid Flip' },
-            { value: 'full_bear', labelVi: '100% Mặt Gấu / 熊猫头', labelEn: '100% Bear Meme' },
-            { value: 'full_chibi', labelVi: '100% Chibi Anime', labelEn: '100% Chibi Anime' },
+            { value: 'full_bear', labelVi: '100% Mặt Gấu / 熊猫头 (Shadiao Pro)', labelEn: '100% Bear Meme Pro' },
+            { value: 'full_chibi', labelVi: '100% Chibi Anime (Manhua Pro)', labelEn: '100% Chibi Anime Pro' },
+            { value: 'stickman', labelVi: 'Người Que Pro / 火柴人 (Stickman 2D)', labelEn: '2D Stickman Pro' },
           ],
         },
         {

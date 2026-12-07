@@ -161,17 +161,33 @@ async function renderStills(timeline: Timeline, serverUrl: string, chromePath: s
   mkdirSync(stillsDir, { recursive: true });
   const { browser, page } = await launchBrowserPage(chromePath, serverUrl, timeline, gpuMode);
 
-  const isContinuousShots = timeline.scenes.length <= 12;
-  const sampleRatios: Array<[string, number]> = isContinuousShots
+  const isShortEpisode = timeline.scenes.length <= 12;
+  const isLongEpisode = timeline.scenes.length > 24;
+  const sampleRatios: Array<[string, number]> = isShortEpisode
     ? [
         [`_01_start`, 0.08],
         [`_02_mid`, 0.5],
         [`_03_end`, 0.86],
       ]
-    : [
-        [`_01_start`, 0.08],
-        [`_02_end`, 0.72],
-      ];
+    : isLongEpisode
+      ? [[`_01_mid`, 0.5]]
+      : [
+          [`_01_start`, 0.08],
+          [`_02_end`, 0.72],
+        ];
+  // Smart sampling for long episodes (>24 scenes): capture at most 24 evenly spaced representative scenes
+  // for stills_qa.jpg while STILL running 100% 0-token inspectFrameMetrics across every single scene!
+  const sampledSceneIds = new Set<number>();
+  if (isLongEpisode) {
+    const maxStills = 24;
+    const step = (timeline.scenes.length - 1) / (maxStills - 1);
+    for (let i = 0; i < maxStills; i++) {
+      const idx = Math.min(timeline.scenes.length - 1, Math.round(i * step));
+      sampledSceneIds.add(timeline.scenes[idx].id);
+    }
+  } else {
+    for (const s of timeline.scenes) sampledSceneIds.add(s.id);
+  }
 
   const orderedFiles: string[] = [];
   const metricFailures: Array<{ shot: number; t: number; type: string; detail: string }> = [];
@@ -179,18 +195,21 @@ async function renderStills(timeline: Timeline, serverUrl: string, chromePath: s
   const camSamples: Array<{ shot: number; distance: number; azimuthDeg: number; elevationDeg: number; fov: number; shotIntent: string }> = [];
 
   for (const scene of timeline.scenes) {
-    for (const [suffix, ratio] of sampleRatios) {
-      const t = scene.startSec + scene.durationSec * ratio;
-      const b64 = await page.evaluate((timeSec) => {
-        return (window as unknown as { renderAndGrabJpeg: (ts: number) => string }).renderAndGrabJpeg(timeSec);
-      }, t);
-      const outJpg = resolve(stillsDir, `scene_${String(scene.id).padStart(2, '0')}${suffix}_${scene.location}.jpg`);
-      writeFileSync(outJpg, Buffer.from(b64, 'base64'));
-      orderedFiles.push(outJpg);
+    if (sampledSceneIds.has(scene.id)) {
+      for (const [suffix, ratio] of sampleRatios) {
+        const t = scene.startSec + scene.durationSec * ratio;
+        const b64 = await page.evaluate((timeSec) => {
+          return (window as unknown as { renderAndGrabJpeg: (ts: number) => string }).renderAndGrabJpeg(timeSec);
+        }, t);
+        const outJpg = resolve(stillsDir, `scene_${String(scene.id).padStart(2, '0')}${suffix}_${scene.location}.jpg`);
+        writeFileSync(outJpg, Buffer.from(b64, 'base64'));
+        orderedFiles.push(outJpg);
+      }
     }
 
-    // 0-token dense geometry/frustum/raycast/penetration sweep across each scene (every 0.5s)
-    const steps = Math.max(3, Math.ceil(scene.durationSec / 0.5));
+    // 0-token dense geometry/frustum/raycast/penetration sweep across each scene (every 0.5s, or 1.0s on >24 scenes)
+    const sampleStepSec = isLongEpisode ? 1.0 : 0.5;
+    const steps = Math.max(3, Math.ceil(scene.durationSec / sampleStepSec));
     for (let si = 0; si <= steps; si++) {
       const t = Math.min(scene.endSec - 0.05, scene.startSec + (scene.durationSec * si) / steps);
       const res = await page.evaluate((timeSec) => {
@@ -263,7 +282,7 @@ async function renderStills(timeline: Timeline, serverUrl: string, chromePath: s
   );
 
   // Stitch a single token-efficient contact-sheet montage (stills_qa.jpg) for rapid 1-call Vision QA
-  const cols = isContinuousShots ? 3 : 4;
+  const cols = isShortEpisode ? 3 : 4;
   const rows = Math.ceil(orderedFiles.length / cols);
   const stillsQaPath = resolve(outDir, 'stills_qa.jpg');
   const listFile = resolve(stillsDir, '.concat_list.txt');
@@ -300,8 +319,40 @@ async function renderVideoParallel(
   const totalFrames = Math.ceil(timeline.totalDurationSec * timeline.fps);
   const tmpFramesDir = resolve(dirname(outMp4), '.tmp_frames');
   const hashFile = resolve(tmpFramesDir, '.checkpoint_hash');
+  const epDir = dirname(outMp4);
+  const castFingerprint = Object.entries(
+    (timeline as unknown as { cast?: Record<string, { characterStyle?: string; spriteUrl?: string; rigMetaUrl?: string }> }).cast ?? {}
+  )
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, spec]) => {
+      let fileStamp = 'none';
+      if (typeof spec?.spriteUrl === 'string' && spec.spriteUrl.startsWith('/ep/')) {
+        const abs = resolve(epDir, spec.spriteUrl.slice('/ep/'.length));
+        if (existsSync(abs)) {
+          const st = statSync(abs);
+          fileStamp = `${st.size}:${Math.trunc(st.mtimeMs)}`;
+        }
+      }
+      return { id, style: spec?.characterStyle ?? '', sprite: spec?.spriteUrl ?? '', rig: spec?.rigMetaUrl ?? '', fileStamp };
+    });
+  const worldPlanAbs = resolve(epDir, 'world_plan.json');
+  const worldPlanStamp = existsSync(worldPlanAbs)
+    ? `${statSync(worldPlanAbs).size}:${Math.trunc(statSync(worldPlanAbs).mtimeMs)}`
+    : 'none';
   const timelineHash = createHash('sha256')
-    .update(JSON.stringify({ totalFrames, fps: timeline.fps, w: timeline.width, h: timeline.height, world: timeline.world, scenes: timeline.scenes }))
+    .update(
+      JSON.stringify({
+        totalFrames,
+        fps: timeline.fps,
+        w: timeline.width,
+        h: timeline.height,
+        world: timeline.world,
+        characterStyle: (timeline as unknown as { characterStyle?: string }).characterStyle ?? '',
+        castFingerprint,
+        worldPlanStamp,
+        scenes: timeline.scenes,
+      })
+    )
     .digest('hex')
     .slice(0, 16);
 
@@ -423,16 +474,96 @@ async function renderVideoParallel(
   );
 }
 
+function syncTimelineCastWithEpisodeAssets(timeline: Timeline, epDir: string, timelinePath: string): void {
+  const tlRecord = timeline as unknown as Record<string, unknown> & {
+    characterStyle?: string;
+    cast?: Record<string, Record<string, unknown>>;
+  };
+  if (!tlRecord.cast || typeof tlRecord.cast !== 'object') return;
+
+  let scriptCast: Record<string, Record<string, unknown>> | null = null;
+  let scriptCharStyle: string | undefined;
+  const scriptPath = resolve(epDir, 'script.json');
+  if (existsSync(scriptPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(scriptPath, 'utf8')) as {
+        characterStyle?: string;
+        cast?: Record<string, Record<string, unknown>>;
+      };
+      scriptCast = parsed.cast ?? null;
+      scriptCharStyle = parsed.characterStyle;
+    } catch {
+      // ignore
+    }
+  }
+
+  let changed = false;
+  if (scriptCharStyle && tlRecord.characterStyle !== scriptCharStyle) {
+    tlRecord.characterStyle = scriptCharStyle;
+    changed = true;
+  }
+
+  let syncedCount = 0;
+  for (const [id, spec] of Object.entries(tlRecord.cast)) {
+    if (!spec || typeof spec !== 'object') continue;
+    const scSpec = scriptCast?.[id];
+    const effStyle = String(scSpec?.characterStyle || spec.characterStyle || tlRecord.characterStyle || 'ai_25d');
+    if (scSpec?.characterStyle && spec.characterStyle !== scSpec.characterStyle) {
+      spec.characterStyle = scSpec.characterStyle;
+      changed = true;
+    }
+    if (effStyle === 'vector_pro') continue;
+
+    // Prefer explicit painted sprite from script.json or on-disk `cast/<id>.png`
+    let targetSpriteUrl = typeof scSpec?.spriteUrl === 'string' && scSpec.spriteUrl ? scSpec.spriteUrl : (typeof spec.spriteUrl === 'string' ? spec.spriteUrl : '');
+    const defaultCastRel = `cast/${id}.png`;
+    if (!targetSpriteUrl && existsSync(resolve(epDir, defaultCastRel))) {
+      targetSpriteUrl = `/ep/${defaultCastRel}`;
+    }
+    if (targetSpriteUrl) {
+      // Verify local /ep/ file actually exists before binding
+      const isEpPath = targetSpriteUrl.startsWith('/ep/');
+      const localAbs = isEpPath ? resolve(epDir, targetSpriteUrl.slice('/ep/'.length)) : null;
+      if (!isEpPath || (localAbs && existsSync(localAbs))) {
+        if (spec.spriteUrl !== targetSpriteUrl) {
+          spec.spriteUrl = targetSpriteUrl;
+          changed = true;
+        }
+        const rigCandidate =
+          (typeof scSpec?.rigMetaUrl === 'string' && scSpec.rigMetaUrl) ||
+          targetSpriteUrl.replace(/\.png$/i, '.rig.json');
+        if (rigCandidate.startsWith('/ep/') && existsSync(resolve(epDir, rigCandidate.slice('/ep/'.length)))) {
+          if (spec.rigMetaUrl !== rigCandidate) {
+            spec.rigMetaUrl = rigCandidate;
+            changed = true;
+          }
+        }
+        syncedCount++;
+      }
+    }
+  }
+
+  if (changed) {
+    try {
+      writeFileSync(timelinePath, JSON.stringify(timeline, null, 2));
+      console.error(`[render:2d3d] Synced ${syncedCount} AI cast sprite(s) into timeline.json before render.`);
+    } catch {
+      // non-fatal; in-memory timeline is already synced
+    }
+  }
+}
+
 async function main() {
   const timelinePath = resolve(getFlag('--timeline') ?? 'workspace/output/demo_01/timeline.json');
   const outMp4 = resolve(getFlag('--out') ?? resolve(dirname(timelinePath), 'video_raw.mp4'));
   const workers = Math.max(1, Number(getFlag('--workers') ?? '4'));
   const gpuMode = getFlag('--gpu') ?? 'auto';
   const stillsOnly = hasFlag('--stills-only');
-  const resume = hasFlag('--resume');
   const timeline = JSON.parse(readFileSync(timelinePath, 'utf8')) as Timeline;
+  const resume = hasFlag('--resume') || (!hasFlag('--no-resume') && timeline.totalDurationSec > 120);
 
   const epDir = dirname(timelinePath);
+  syncTimelineCastWithEpisodeAssets(timeline, epDir, timelinePath);
   const server = await startStaticServer(
     resolve('engines/threejs-2d3d'),
     resolve('node_modules/three/build'),

@@ -12,12 +12,22 @@
 
 ## 2. Exact SHADIAO-DSL Syntax (100% Synced with `core/shadiao/dsl_parser.ts`)
 ```text
-META|<Title>|<xianxia|xuanhuan|zombie|modern>|<9:16|16:9|9:16-letterbox>|<hybrid_flip|full_bear|full_chibi>|<targetSec>
-CHAR|<id>|<male|female|neutral>|<child|young|middle|elder>|<genre>|<mô tả TV ngắn>|<mc_witty|villain_arrogant|elder_reverb|system_robot|girl_cute|crowd_gossip>|<hybrid_flip|full_bear|full_chibi>|<Tên hiển thị>|EN:<pure English visual description>
-BG|<bg_id>|<genre>|<mô tả bối cảnh TV ngắn>|<day|dusk|night|storm>|EN:<pure English background description>
+# WORLD_SETTING: <Bối cảnh thời đại/thế giới thực tế — vd: Văn phòng 1995 / Tinh cầu Tu Tiên / Xuyên không mang súng>
+# POWER_SYSTEM: <realistic_tech | none_comedy | cultivation_qi | zombie_survival | hybrid:...>
+# VISUAL_ALLOW: <VFX/đạo cụ khớp cốt truyện>
+# VISUAL_BAN: <VFX/đạo cụ vô lý với cốt truyện này>
+# STORY_SPINE: Hook -> Escalation -> Solution -> 3rd-Party Shock -> Payoff
+META|<Title>|<xianxia|xuanhuan|zombie|modern>|<9:16|16:9|9:16-letterbox>|<hybrid_flip|full_bear|full_chibi|stickman>|<targetSec>
+CHAR|<id>|<male|female|neutral>|<child|young|middle|elder>|<era_or_genre>|<mô tả TV ngắn>|<mc_witty|villain_arrogant|elder_reverb|system_robot|girl_cute|crowd_gossip>|<hybrid_flip|full_bear|full_chibi|stickman>|<Tên hiển thị>|EN:<pure English visual description>
+BG|<bg_id>|<era_or_genre>|<mô tả bối cảnh TV ngắn>|<day|dusk|night|storm>|[VARIANT_OF:<base_bg_id>]|EN:<pure English background description>
 ASSET_DECISION|<char_or_bg_id>|<REUSE:<exact_vault_id>|CREATE_NEW>|<lý do ngắn>
-S1|<bg_id>|<narrator|char_id>|<emotion[!]>|<action[:vfx1+vfx2]>|[TARGET:<char_id>]|[HUD:...]|[CROWD:...]|<Lời thoại tiếng Việt>
-OUTRO|<bg_id>|<speaker_id>|<emotion>|<action>|<Câu CTA ngắn cuối tập>
+S1|<bg_id>|<narrator|char_id>|<emotion[!]>|<action[:vfx1+vfx2]>|[TARGET:<char_id>]|[CAM:<camera_mode>]|[HUD:...]|[CROWD:...]|<Lời thoại tiếng Việt>
+OUTRO|<bg_id>|narrator|<emotion>|<action>|<Câu CTA ngắn cuối tập (luôn dùng giọng narrator, không để nhân vật nói)>
+DELTA|EP_SUMMARY|<Tóm tắt đầy đủ kết cục & cao trào tập này>
+DELTA|WORLD_SHIFT|<map_mới>|<power_system_mới>|<lý do chuyển map (tùy chọn khi qua map mới ở Tập 100+)>
+DELTA|ITEM_ADD|<charId>|<vật phẩm/tài sản mới>
+DELTA|RELATION|<charA>|<charB>|<quan hệ mới>
+DELTA|ARC_PROGRESS|<tiến độ tuyến chính>
 DELTA|REALM_UP|<charId>|<cảnh giới mới>
 DELTA|THREAD_ADD|T1|<phục bút mở cho tập sau>
 DELTA|NEXT_HOOK|<câu kết treo cho Tập N+1>

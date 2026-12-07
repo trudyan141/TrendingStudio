@@ -32,6 +32,9 @@ VOICE_ALIASES = {
     "vi-central-female": "Ngọc Trân",
     "vi-VN-NamMinhNeural": "Minh Đức",
     "vi-VN-HoaiMyNeural": "Trúc Ly",
+    "Quốc Bảo": "Thái Sơn",
+    "Thu Hà": "Trúc Ly",
+    "Tuấn Kiệt": "Adam bựa",
 }
 
 

@@ -139,8 +139,10 @@ export function mountShadiaoPhase2CreateTools({ ocrSlot, seriesSlot, onApplyComi
         const b = detail.bible;
         const lastEp = b.episodes?.[b.episodes.length - 1];
         const openThreads = (b.openThreads || []).filter((t) => t.status === 'OPEN');
+        const mapLabel = b.worldRules?.currentMap || b.genre;
         prevEl.innerHTML = `
-          <div>🎬 <b>${esc(b.title)}</b> — Đã có <b>${b.episodes.length}</b> tập · <b>${Object.keys(b.castRegistry || {}).length}</b> nhân vật khóa cứng · <b>${openThreads.length}</b> phục bút đang mở.</div>
+          <div>🎬 <b>${esc(b.title)}</b> — <b>${b.episodes.length}</b> tập · ⏱ Mặc định <b>${b.defaultDurationSec || 120}s/tập</b> · 🌍 Map: <b>${esc(mapLabel)}</b> · <b>${Object.keys(b.castRegistry || {}).length}</b> nhân vật · <b>${openThreads.length}</b> phục bút mở.</div>
+          ${b.macroArc ? `<div style="margin-top:2px;color:#93c5fd;">🧭 Tuyến lớn: ${esc(b.macroArc)}</div>` : ''}
           ${lastEp ? `<div style="margin-top:3px;color:#fde047;">🪝 Tập ${lastEp.ep} dừng ở: "${esc(lastEp.endingHook)}"</div>` : ''}
         `;
       });
@@ -159,17 +161,21 @@ export function mountShadiaoPhase2CreateTools({ ocrSlot, seriesSlot, onApplyComi
         if (typeof onStartNextEpisode === 'function') {
           onStartNextEpisode(detail.bible, detail.selectivePrompt);
         }
-        prevEl.innerHTML = `<span style="color:#4ade80;">✅ Đã nạp Selective Memory cho <b>Tập ${detail.bible.episodes.length + 1}</b> của "${esc(detail.bible.title)}" vào form!</span>`;
+        prevEl.innerHTML = `<span style="color:#4ade80;">✅ Đã nạp Selective Memory + thời lượng <b>${detail.bible.defaultDurationSec || 120}s</b> cho <b>Tập ${detail.bible.episodes.length + 1}</b> của "${esc(detail.bible.title)}" vào form!</span>`;
       });
 
       newBtn?.addEventListener('click', async () => {
         const sid = (document.querySelector('#f-shadiao-series')?.value || '').trim() || `series_${Date.now().toString().slice(-4)}`;
         const title = prompt('Nhập tên bộ truyện / Series mới:', sid);
         if (!title) return;
-        const premise = prompt('Tóm tắt thiết lập thế giới (1–2 câu):', title) || title;
-        const genre = document.querySelector('#f-shadiao-genre')?.value || 'xianxia';
+        const premise = prompt('Tóm tắt thiết lập thế giới khởi đầu (1–2 câu):', title) || title;
+        const macroArc = prompt('Định hướng tuyến truyện dài (tùy chọn — vd: Từ nhân viên quèn lên trùm công nghệ rồi chuyển map tinh không):', '') || '';
+        const durInput = prompt('Thời lượng mặc định mỗi tập Series (giây — khuyên dùng 120 hoặc 180):', '120');
+        const defaultDurationSec = Math.max(45, Math.min(300, Number(durInput) || 120));
+        const rawGenre = document.querySelector('#f-shadiao-genre')?.value || 'auto';
+        const genre = rawGenre === 'auto' ? 'modern' : rawGenre;
         const aspectRatio = document.querySelector('#f-shadiao-aspect')?.value || '16:9';
-        const defaultFaceStyle = document.querySelector('#f-shadiao-face')?.value || 'hybrid_flip';
+        const defaultFaceStyle = document.querySelector('#f-shadiao-face')?.value || 'full_chibi';
         const out = await apiPost('/api/shadiao/series', {
           seriesId: sid,
           title,
@@ -177,6 +183,8 @@ export function mountShadiaoPhase2CreateTools({ ocrSlot, seriesSlot, onApplyComi
           aspectRatio,
           defaultFaceStyle,
           corePremise: premise,
+          defaultDurationSec,
+          macroArc,
         });
         if (out.ok) {
           if (document.querySelector('#f-shadiao-series')) {

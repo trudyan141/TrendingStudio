@@ -54,7 +54,7 @@ export function shouldUseBearFace(globalFaceStyle, charFaceStyle, role, bearFlip
   if (opts?.isMonster || role === 'monster') return false;
   const mode = charFaceStyle || globalFaceStyle || 'full_chibi';
   if (mode === 'full_bear') return true;
-  if (mode === 'full_chibi') return false;
+  if (mode === 'full_chibi' || mode === 'stickman') return false;
   if (bearFlip) return true;
   // In hybrid_flip, preserve crisp AI anime eyes on serious/cool/deadpan/angry dialogue;
   // flip to Bear Meme Face only on explicit comedy punchline emotions!
@@ -958,32 +958,45 @@ export function drawBearMemeFace(ctx, { emotion = 'deadpan', mouthState = 0, bli
  * Lightweight, seamless Lip-Sync mouth overlay drawn directly onto AI-generated Chibi Anime characters
  * when they are NOT flipped to Bear Face — matches their sampled cheek skinColor so talking feels alive!
  */
-export function drawAiLipSyncMouth(ctx, { mouthState = 0, emotion = 'deadpan', skinColor = '#fff0e3', mouthY = 0 }) {
-  if (!mouthState || mouthState <= 0) return;
+export function drawAiLipSyncMouth(ctx, { mouthState = 0, emotion = 'deadpan', skinColor = '#fff0e3', mouthY = 0, isSpeaking = false, forceNeutralCover = false }) {
+  if ((!mouthState || mouthState <= 0) && !isSpeaking && !forceNeutralCover) return;
   ctx.save();
-  // Wider elliptical chin-skin eraser covers pre-drawn anime smirks cleanly without leaving stray corners
-  const patchRx = 20.0;
-  const patchRy = 10.5;
+  // Compact elliptical chin-skin eraser matches true chin width without glowing cheek ovals
+  const patchRx = 22.0;
+  const patchRy = 11.5;
   const cleanHex = String(skinColor || '').trim();
   if (cleanHex && cleanHex !== 'rgba(0,0,0,0)' && /^#[0-9a-f]{6}$/i.test(cleanHex)) {
     const num = parseInt(cleanHex.slice(1), 16);
     const r = (num >> 16) & 255;
     const gCol = (num >> 8) & 255;
     const b = num & 255;
-    const g = ctx.createRadialGradient(0, mouthY, 2.0, 0, mouthY, 1.0);
     // Scale radial gradient via ellipse transform so patch matches wide mouth ratio smoothly
     ctx.save();
     ctx.translate(0, mouthY);
     ctx.scale(patchRx, patchRy);
-    const rg = ctx.createRadialGradient(0, 0, 0.25, 0, 0, 1.0);
-    rg.addColorStop(0, `rgba(${r},${gCol},${b},0.97)`);
-    rg.addColorStop(0.62, `rgba(${r},${gCol},${b},0.84)`);
+    const rg = ctx.createRadialGradient(0, 0, 0.45, 0, 0, 1.0);
+    rg.addColorStop(0, `rgba(${r},${gCol},${b},0.995)`);
+    rg.addColorStop(0.65, `rgba(${r},${gCol},${b},0.95)`);
+    rg.addColorStop(0.86, `rgba(${r},${gCol},${b},0.62)`);
     rg.addColorStop(1, `rgba(${r},${gCol},${b},0.0)`);
     ctx.fillStyle = rg;
     ctx.beginPath();
     ctx.arc(0, 0, 1.0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
+  }
+
+  if (!mouthState || mouthState <= 0) {
+    // Clean closed neutral mouth between syllables so pre-baked grins never flash back!
+    ctx.strokeStyle = '#1f0d14';
+    ctx.lineWidth = 2.0;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-7.5, mouthY);
+    ctx.quadraticCurveTo(0, mouthY + (emotion === 'smug' || emotion === 'cool' ? 1.5 : 0.4), 7.5, mouthY);
+    ctx.stroke();
+    ctx.restore();
+    return;
   }
 
   const angryWide = emotion === 'angry' || emotion === 'shock' || emotion === 'laugh' || emotion === 'smug';

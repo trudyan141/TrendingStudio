@@ -6,13 +6,13 @@
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #f4efe6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    canvas { display: block; width: 1600px; height: 960px; }
+    canvas { display: block; }
   </style>
 </head>
 <body>
-  <canvas id="sheet" width="1600" height="960"></canvas>
+  <canvas id="sheet" width="1600" height="1020"></canvas>
   <script type="module">
-    import { drawFullCharacter, drawCharacterHead } from '/characters.js';
+    import { drawFullCharacter, drawCharacterHead, registerCustomCharParts } from '/characters.js';
 
     const EMOTIONS = [
       { id: 'normal', label: 'Bình thường' },
@@ -23,76 +23,152 @@
       { id: 'angry', label: 'Tức giận' },
     ];
 
-    window.renderSheet = (scriptData) => {
-      const canvas = document.getElementById('sheet');
-      const ctx = canvas.getContext('2d');
-      const castEntries = Object.entries(scriptData.cast || {});
+    window.renderSheet = (payload) => {
+      // Support both new `{ scriptData, customCharParts, width, height }` and legacy `scriptData`
+      const scriptData = payload?.scriptData ? payload.scriptData : payload || {};
+      const customCharParts = payload?.customCharParts || {};
+      const W = payload?.width || 1600;
+      const H = payload?.height || 1020;
 
-      // Warm cream paper card background matching reference screenshot
+      if (customCharParts && Object.keys(customCharParts).length > 0) {
+        registerCustomCharParts(customCharParts);
+      }
+
+      const canvas = document.getElementById('sheet');
+      canvas.width = W;
+      canvas.height = H;
+      canvas.style.width = `${W}px`;
+      canvas.style.height = `${H}px`;
+      const ctx = canvas.getContext('2d');
+
+      const castEntries = Object.entries(scriptData.cast || {});
+      const defaultStyle = scriptData.characterStyle || 'vector_pro';
+
+      // Warm cream paper card background
       ctx.fillStyle = '#f4efe6';
-      ctx.fillRect(0, 0, 1600, 960);
+      ctx.fillRect(0, 0, W, H);
+
+      // Subtle top accent bar
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(0, 0, W, 8);
 
       // Floor strip under full-body characters
       ctx.fillStyle = '#e5dccb';
-      ctx.fillRect(0, 488, 1600, 58);
+      ctx.fillRect(0, 496, W, 62);
+      ctx.strokeStyle = '#d4c8b2';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, 496);
+      ctx.lineTo(W, 496);
+      ctx.moveTo(0, 558);
+      ctx.lineTo(W, 558);
+      ctx.stroke();
 
       // Title & Craft Header
       ctx.fillStyle = '#111827';
-      ctx.font = '800 38px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.font = '800 36px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'left';
-      ctx.fillText('BẢNG NHÂN VẬT — ' + (scriptData.title || 'DEMO').toUpperCase(), 48, 68);
+      ctx.fillText('BẢNG NHÂN VẬT — ' + String(scriptData.title || 'DEMO').toUpperCase(), 48, 66);
 
-      ctx.fillStyle = '#6b7280';
-      ctx.font = '500 18px -apple-system, BlinkMacSystemFont, sans-serif';
+      const customCount = Object.keys(customCharParts).length;
+      ctx.fillStyle = '#57534e';
+      ctx.font = '500 17px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.fillText(
-        'Đầu tròn · thân hạt đậu · tay chân là nét · nét mực dày mỏng · đổ bóng mềm · viền sáng · vân vải · 6 biểu cảm mắt / mày / miệng',
+        `Người Que Chi Tiết (vector_pro · 100% khớp 3D) · Khớp tay chân thật · Lip-sync gốc · 6 biểu cảm${customCount > 0 ? ` · ${customCount} CHAR_PART_SPEC` : ''}`,
         48,
-        102
+        98
       );
 
       const count = Math.max(1, castEntries.length);
-      const colW = (1600 - 80) / count;
+      const marginX = 36;
+      const colW = (W - marginX * 2) / count;
+      const bodyScale = count >= 6 ? 0.80 : count === 5 ? 0.86 : 0.94;
+      const headScale = count >= 6 ? 0.30 : count === 5 ? 0.33 : 0.36;
 
-      castEntries.forEach(([id, spec], idx) => {
-        const cx = 40 + colW * (idx + 0.5);
+      castEntries.forEach(([id, rawSpec], idx) => {
+        const spec = {
+          ...rawSpec,
+          characterStyle: rawSpec.characterStyle || defaultStyle,
+        };
+        const colLeft = marginX + colW * idx;
+        const cx = colLeft + colW * 0.5;
 
         // Column divider
         if (idx > 0) {
-          ctx.strokeStyle = '#e2d9c8';
+          ctx.strokeStyle = '#ddd3c0';
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.moveTo(40 + colW * idx, 130);
-          ctx.lineTo(40 + colW * idx, 920);
+          ctx.moveTo(colLeft, 126);
+          ctx.lineTo(colLeft, H - 28);
           ctx.stroke();
         }
 
-        // Full body pose grounded on exact floor line (y = 524)
+        // Ground contact shadow ellipse under feet
+        ctx.fillStyle = 'rgba(17, 24, 39, 0.14)';
+        ctx.beginPath();
+        ctx.ellipse(cx, 534, 54 * bodyScale, 12 * bodyScale, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Full body pose grounded on exact floor line (y = 532)
         const pose = idx % 2 === 0 ? 'gesture' : 'idle';
-        drawFullCharacter(ctx, spec, { emotion: 'normal', armPose: pose, armPhase: 0.4, anchorFeet: true }, cx, 524, 0.94);
+        drawFullCharacter(
+          ctx,
+          spec,
+          { emotion: 'normal', armPose: pose, armPhase: 0.4, anchorFeet: true },
+          cx,
+          532,
+          bodyScale
+        );
 
         // Name & role
         ctx.fillStyle = '#111827';
-        ctx.font = '800 24px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.font = '800 22px -apple-system, BlinkMacSystemFont, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText((spec.displayName || id).toUpperCase(), cx, 584);
+        ctx.fillText(String(spec.displayName || spec.name || id).toUpperCase(), cx, 592);
 
+        // Spec summary tags (outfit · hair · hat/beard/item)
+        const specParts = [
+          spec.outfit && spec.outfit !== 'none' ? spec.outfit : null,
+          spec.hairStyle && spec.hairStyle !== 'none' ? spec.hairStyle : null,
+          spec.hat && spec.hat !== 'none' ? spec.hat : null,
+          spec.facialHair && spec.facialHair !== 'none' ? spec.facialHair : null,
+          spec.heldItem && spec.heldItem !== 'none' ? spec.heldItem : null,
+        ].filter(Boolean);
         ctx.fillStyle = '#6b7280';
-        ctx.font = '500 14px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(spec.role || id, cx, 608);
+        ctx.font = '500 13px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillText(specParts.slice(0, 4).join(' · ') || spec.role || id, cx, 614);
 
-        // 2x3 grid of 6 emotion headshots
+        // Color swatch dot next to name
+        if (spec.color) {
+          ctx.fillStyle = spec.color;
+          ctx.strokeStyle = '#111827';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(cx, 634, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        // 2x3 grid of 6 emotion headshots (happy uses open-mouth lip-sync sample to verify mouth clarity!)
         EMOTIONS.forEach((em, eIdx) => {
           const row = Math.floor(eIdx / 3);
           const col = eIdx % 3;
-          const ex = cx + (col - 1) * (colW * 0.28);
-          const ey = 674 + row * 124;
+          const ex = cx + (col - 1) * (colW * 0.285);
+          const ey = 708 + row * 134;
 
-          drawCharacterHead(ctx, spec, { emotion: em.id }, ex, ey, 0.36);
+          drawCharacterHead(
+            ctx,
+            spec,
+            { emotion: em.id, mouthState: em.id === 'normal' ? 2 : null },
+            ex,
+            ey,
+            headScale
+          );
 
           ctx.fillStyle = '#4b5563';
-          ctx.font = '600 13px -apple-system, BlinkMacSystemFont, sans-serif';
+          ctx.font = '600 12.5px -apple-system, BlinkMacSystemFont, sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText(em.label, ex, ey + 52);
+          ctx.fillText(em.id === 'normal' ? 'Nói (Lip-sync)' : em.label, ex, ey + 52);
         });
       });
     };

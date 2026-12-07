@@ -12,6 +12,7 @@ import type {
   ShadiaoHudDirective,
   ShadiaoVfxCode,
   ShadiaoVoiceRole,
+  ShadiaoWorldRules,
 } from './types.js';
 
 export interface ParsedDslScene {
@@ -43,6 +44,7 @@ export interface ParsedShadiaoDsl {
   aspectRatio: ShadiaoAspectRatio;
   faceStyle: ShadiaoFaceStyle;
   targetDurationSec: number;
+  worldRules?: ShadiaoWorldRules;
   characters: ShadiaoCharacterSpec[];
   backgrounds: ShadiaoBackgroundSpec[];
   scenes: ParsedDslScene[];
@@ -53,7 +55,7 @@ export interface ParsedShadiaoDsl {
 
 const VALID_GENRES = new Set<ShadiaoGenre>(['xianxia', 'xuanhuan', 'zombie', 'modern']);
 const VALID_ASPECTS = new Set<ShadiaoAspectRatio>(['9:16', '16:9', '9:16-letterbox']);
-const VALID_FACES = new Set<ShadiaoFaceStyle>(['hybrid_flip', 'full_bear', 'full_chibi']);
+const VALID_FACES = new Set<ShadiaoFaceStyle>(['hybrid_flip', 'full_bear', 'full_chibi', 'stickman']);
 const VALID_EMOTIONS = new Set<ShadiaoEmotion>([
   'deadpan',
   'smug',
@@ -254,10 +256,25 @@ export function parseShadiaoDsl(
     .trim();
 
   let title = defaults?.title ?? 'Tập Hoạt Hình Gấu Mới';
-  let genre: ShadiaoGenre = defaults?.genre ?? 'xianxia';
-  let aspectRatio: ShadiaoAspectRatio = defaults?.aspectRatio ?? '9:16';
+  let genre: ShadiaoGenre = defaults?.genre ?? 'modern';
+  let aspectRatio: ShadiaoAspectRatio = defaults?.aspectRatio ?? '16:9';
   let faceStyle: ShadiaoFaceStyle = defaults?.faceStyle ?? 'full_chibi';
-  let targetDurationSec = defaults?.targetDurationSec ?? 60;
+  let targetDurationSec = defaults?.targetDurationSec ?? 90;
+
+  const worldRules: ShadiaoWorldRules = {};
+  const rawAllLines = cleaned.split(/\r?\n/).map((l) => l.trim());
+  for (const rl of rawAllLines) {
+    if (!rl.startsWith('#')) continue;
+    const m = rl.match(/^#\s*(WORLD_SETTING|POWER_SYSTEM|VISUAL_ALLOW|VISUAL_BAN|STORY_SPINE)\s*:\s*(.+)$/i);
+    if (!m) continue;
+    const key = m[1].toUpperCase();
+    const val = m[2].trim();
+    if (key === 'WORLD_SETTING') worldRules.worldSetting = val;
+    else if (key === 'POWER_SYSTEM') worldRules.powerSystem = val;
+    else if (key === 'STORY_SPINE') worldRules.storySpine = val;
+    else if (key === 'VISUAL_ALLOW') worldRules.visualAllow = val.split(/[,\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    else if (key === 'VISUAL_BAN') worldRules.visualBan = val.split(/[,\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  }
 
   const characters: ShadiaoCharacterSpec[] = [];
   const backgrounds: ShadiaoBackgroundSpec[] = [];
@@ -265,10 +282,7 @@ export function parseShadiaoDsl(
   const deltas: SeriesDeltaOp[] = [];
   const assetDecisions: ParsedAssetDecision[] = [];
 
-  const lines = cleaned
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith('//'));
+  const lines = rawAllLines.filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith('//'));
 
   for (const line of lines) {
     const parts = line.split('|').map((p) => p.trim());
@@ -280,7 +294,7 @@ export function parseShadiaoDsl(
       if (parts[3]) aspectRatio = parseAspect(parts[3], aspectRatio);
       if (parts[4]) faceStyle = parseFaceStyle(parts[4], faceStyle);
       if (parts[5] && Number.isFinite(Number(parts[5]))) {
-        targetDurationSec = Math.max(15, Math.min(900, Number(parts[5])));
+        targetDurationSec = Math.max(15, Math.min(1200, Number(parts[5])));
       }
       continue;
     }
@@ -344,13 +358,15 @@ export function parseShadiaoDsl(
     }
 
     if (tag === 'BG') {
-      // BG|id|genre|short_bg_desc|timeOfDay|EN:<english_bg_desc>
+      // BG|id|genre|short_bg_desc|timeOfDay|[VARIANT_OF:<bg_id>]|EN:<english_bg_desc>
       const id = normalizeId(parts[1] ?? `bg_${backgrounds.length + 1}`, `bg_${backgrounds.length + 1}`);
       const bgGenre = parseGenre(parts[2], genre);
       const description = parts[3] || 'Bối cảnh 2.5D phong cách hoạt hình';
       const rawTime = (parts[4] ?? 'day').toLowerCase();
       const timeOfDay: ShadiaoBackgroundSpec['timeOfDay'] =
         rawTime === 'night' || rawTime === 'dusk' || rawTime === 'storm' ? rawTime : 'day';
+      const variantSeg = parts.slice(4).find((p) => /^VARIANT_OF:/i.test(p));
+      const variantOfBgId = variantSeg ? normalizeId(variantSeg.replace(/^VARIANT_OF:/i, ''), '') : undefined;
       const enSeg = parts.slice(4).find((p) => /^EN:/i.test(p));
       const visualEn = enSeg ? enSeg.replace(/^EN:/i, '').trim() : undefined;
       backgrounds.push({
@@ -358,9 +374,21 @@ export function parseShadiaoDsl(
         name: parts[1]?.replace(/_/g, ' ') || id,
         genre: bgGenre,
         description,
+        ...(variantOfBgId ? { variantOfBgId } : {}),
         ...(visualEn ? { visualEn } : {}),
         timeOfDay,
       });
+      continue;
+    }
+
+    if (tag === 'LOC_LINK') {
+      // LOC_LINK|<variant_bg_id>|VARIANT_OF:<base_bg_id>  (or LOC_LINK|<variant_bg_id>|<base_bg_id>)
+      const varId = normalizeId(parts[1] ?? '', '');
+      const baseId = normalizeId((parts[2] ?? '').replace(/^VARIANT_OF:/i, ''), '');
+      if (varId && baseId && varId !== baseId) {
+        const bgTarget = backgrounds.find((b) => b.id === varId);
+        if (bgTarget) bgTarget.variantOfBgId = baseId;
+      }
       continue;
     }
 
@@ -391,7 +419,21 @@ export function parseShadiaoDsl(
 
     if (tag === 'DELTA') {
       const op = (parts[1] ?? '').toUpperCase() as SeriesDeltaOp['op'];
-      if (['NEW_CHAR', 'REALM_UP', 'STATUS', 'THREAD_ADD', 'THREAD_CLOSE', 'NEXT_HOOK'].includes(op)) {
+      if (
+        [
+          'NEW_CHAR',
+          'REALM_UP',
+          'STATUS',
+          'THREAD_ADD',
+          'THREAD_CLOSE',
+          'NEXT_HOOK',
+          'EP_SUMMARY',
+          'WORLD_SHIFT',
+          'ITEM_ADD',
+          'RELATION',
+          'ARC_PROGRESS',
+        ].includes(op)
+      ) {
         deltas.push({ op, args: parts.slice(2) });
       }
       continue;
@@ -450,12 +492,14 @@ export function parseShadiaoDsl(
     }
   }
 
+  const hasWorldRules = Object.keys(worldRules).length > 0;
   return {
     title,
     genre,
     aspectRatio,
     faceStyle,
     targetDurationSec,
+    ...(hasWorldRules ? { worldRules } : {}),
     characters,
     backgrounds,
     scenes,

@@ -4,6 +4,7 @@
 // automatically inherit full editing + non-destructive `_v2` cloning + AI upgrade parity.
 import { mountCastingDeck } from '/casting_deck.js';
 import { mountShadiaoSeriesPanel } from '/series_manager.js';
+import { buildRichVoiceSelect } from '/voice_picker_helper.js';
 
 function getNested(obj, dotPath) {
   if (!obj || typeof obj !== 'object') return undefined;
@@ -188,7 +189,7 @@ function getFallbackContract(engineId) {
       configFields: [
         { path: 'title', labelVi: 'Tiêu đề tập', labelEn: 'Episode Title', type: 'text', wide: true },
         { path: 'language', labelVi: 'Ngôn ngữ', labelEn: 'Language', type: 'select', catalogKey: 'languages' },
-        { path: 'targetDurationSec', labelVi: 'Thời lượng mục tiêu (giây)', labelEn: 'Target Duration (sec)', type: 'number', min: 8, max: 300, step: 1 },
+        { path: 'targetDurationSec', labelVi: 'Thời lượng mục tiêu (giây)', labelEn: 'Target Duration (sec)', type: 'number', min: 8, max: 1200, step: 1 },
       ],
       sceneFields: [
         { path: 'beat', labelVi: 'Nhịp (Beat)', labelEn: 'Beat', type: 'text' },
@@ -252,7 +253,12 @@ export async function mountEpisodeEditor(container, episode, opts = {}) {
     : getFallbackContract(episode.engine).manageEditor.sceneFields;
 
   let workingScenes = Array.isArray(sc.scenes) ? JSON.parse(JSON.stringify(sc.scenes)) : [];
-  let workingCast = Array.isArray(sc.cast) ? JSON.parse(JSON.stringify(sc.cast)) : null;
+  const castWasObject = Boolean(sc.cast && typeof sc.cast === 'object' && !Array.isArray(sc.cast));
+  let workingCast = Array.isArray(sc.cast)
+    ? JSON.parse(JSON.stringify(sc.cast))
+    : castWasObject
+      ? Object.entries(sc.cast).map(([cid, entry]) => ({ id: cid, ...(entry && typeof entry === 'object' ? JSON.parse(JSON.stringify(entry)) : {}) }))
+      : null;
   let workingAnchors = Array.isArray(sc.ai?.anchors) ? JSON.parse(JSON.stringify(sc.ai.anchors)) : null;
 
   container.replaceChildren();
@@ -281,8 +287,8 @@ export async function mountEpisodeEditor(container, episode, opts = {}) {
   cfgDet.append(cfgGrid);
   root.append(cfgDet);
 
-  // 1.5 Pre-Render Asset Casting Deck + Phase 2 Series Bible & Compilation Builder for Shadiao Bear episodes
-  if (episode.engine === 'shadiao-bear') {
+  // 1.5 Pre-Render Asset Casting Deck for BOTH `shadiao-bear` AND `threejs-2d3d` (+ Series Bible for Shadiao Bear)
+  if (episode.engine === 'shadiao-bear' || episode.engine === 'threejs-2d3d') {
     const deckHost = document.createElement('div');
     root.append(deckHost);
     mountCastingDeck(deckHost, episode, {
@@ -293,11 +299,13 @@ export async function mountEpisodeEditor(container, episode, opts = {}) {
       onMutated: () => onEpisodeUpdated?.(episode.id),
     });
 
-    const seriesHost = document.createElement('div');
-    root.append(seriesHost);
-    mountShadiaoSeriesPanel(seriesHost, episode, {
-      onChanged: () => onEpisodeUpdated?.(episode.id),
-    });
+    if (episode.engine === 'shadiao-bear') {
+      const seriesHost = document.createElement('div');
+      root.append(seriesHost);
+      mountShadiaoSeriesPanel(seriesHost, episode, {
+        onChanged: () => onEpisodeUpdated?.(episode.id),
+      });
+    }
   }
 
   // 2. Optional Cast Editor (3D / character-based formats)
@@ -330,14 +338,65 @@ export async function mountEpisodeEditor(container, episode, opts = {}) {
         return { l, inp, key };
       };
       const fName = mkInp(isEn ? 'Name / Role' : 'Tên / Vai trò', 'name', ch.name || ch.role || ch.id || `Char ${idx + 1}`);
-      const fVoice = mkInp(isEn ? 'Voice ID' : 'Giọng đọc', 'voice', ch.voice || '');
-      const fBody = mkInp('Body Type', 'bodyType', ch.bodyType || 'normal');
-      const fOutfit = mkInp('Outfit', 'outfit', ch.outfit || 'sweater');
-      const fHair = mkInp('Hair Style', 'hairStyle', ch.hairStyle || 'side_part');
-      grid.append(fName.l, fVoice.l, fBody.l, fOutfit.l, fHair.l);
+      const charSample = (workingScenes || []).find((sc) => sc.speaker === ch.id || sc.dialogueActor === ch.id)?.narration || '';
+      const voiceLbl = document.createElement('label');
+      voiceLbl.className = 'ep-ed-field';
+      voiceLbl.innerHTML = `<span class="ep-ed-lbl">${isEn ? 'Voice' : 'Giọng đọc'}</span>`;
+      const voicePicker = buildRichVoiceSelect({
+        overview,
+        lang: workingScript.language || 'vi',
+        value: ch.voice || workingScript.voice_defaults?.[ch.id] || '',
+        sampleText: charSample,
+        compact: true,
+      });
+      voiceLbl.append(voicePicker.root);
+      const fVoice = { l: voiceLbl, inp: voicePicker.select, key: 'voice' };
+      const mkSel = (lbl, key, val, optsList) => {
+        const l = document.createElement('label');
+        l.className = 'ep-ed-field';
+        l.innerHTML = `<span class="ep-ed-lbl">${lbl}</span>`;
+        const sel = document.createElement('select');
+        const cur = val == null ? '' : String(val);
+        const list = [...optsList];
+        if (cur && !list.some((x) => (Array.isArray(x) ? x[0] : x) === cur)) list.unshift(cur);
+        list.forEach((item) => {
+          const [v, text] = Array.isArray(item) ? item : [item, item];
+          const o = document.createElement('option');
+          o.value = v;
+          o.textContent = text;
+          if (v === cur) o.selected = true;
+          sel.append(o);
+        });
+        l.append(sel);
+        return { l, inp: sel, key };
+      };
+      const fStyle = mkSel(isEn ? 'Style' : 'Kiểu nhân vật', 'characterStyle', ch.characterStyle || sc.characterStyle || 'vector_pro', [
+        ['vector_pro', '⚡ Người Que Chi Tiết (Vector 2D Pro)'],
+        ['ai_25d', '🎨 AI 2.5D Cartoon Standee'],
+        ['ai_stickman', '🏃 AI Người Que Standee'],
+      ]);
+      const fSpecies = mkSel(isEn ? 'Species' : 'Loài', 'species', ch.species || 'human', [
+        'human', 'cat', 'dog', 'rat', 'cow', 'horse', 'bird', 'ogre', 'dragon', 'robot', 'animal', 'object',
+      ]);
+      const fBody = mkSel('Body Type', 'bodyType', ch.bodyType || 'normal', ['normal', 'tall', 'short', 'slim', 'chubby']);
+      const fOutfit = mkSel(isEn ? 'Outfit' : 'Trang phục', 'outfit', ch.outfit || 'hoodie', [
+        'hoodie', 'suit_tie', 'polo_lanyard', 'uniform', 'apron', 'bomber', 'sweater', 'safety_vest', 'cardigan',
+        'lab_coat', 'peasant_vest', 'merchant_cloak', 'giant_tunic', 'royal_robe', 'chef_coat', 'trench_coat', 'dress', 'ancient_hanfu', 'sport_jersey', 'astronaut',
+      ]);
+      const fHair = mkSel(isEn ? 'Hair Style' : 'Kiểu tóc', 'hairStyle', ch.hairStyle || 'side_part', [
+        'none', 'side_part', 'spiky', 'curly_crop', 'bob_clip', 'bun', 'inventor_tufts', 'bald_tufts',
+        'long_straight', 'wavy_long', 'ponytail', 'twin_tails', 'pompadour', 'afro', 'messy_bangs', 'ancient_topknot', 'elder_silver_long', 'slick_back',
+      ]);
+      const fHat = mkSel(isEn ? 'Hat / Glasses' : 'Mũ / Kính', 'hat', ch.hat || 'none', [
+        'none', 'crown', 'wizard_hat', 'straw_hat', 'chef_toque', 'beret', 'hood_cloak', 'hard_hat', 'cap', 'headset', 'glasses', 'round_glasses', 'monocle',
+      ]);
+      const fHeld = mkSel(isEn ? 'Held Item' : 'Đạo cụ cầm tay', 'heldItem', ch.heldItem || 'none', [
+        'none', 'coffee_cup', 'flask', 'pouch', 'axe', 'book', 'briefcase', 'magnifying_glass', 'sword', 'wand', 'megaphone',
+      ]);
+      grid.append(fName.l, fVoice.l, fStyle.l, fSpecies.l, fBody.l, fOutfit.l, fHair.l, fHat.l, fHeld.l);
       card.append(grid);
       castList.append(card);
-      castRowsState.push({ orig: ch, inputs: [fName, fVoice, fBody, fOutfit, fHair] });
+      castRowsState.push({ orig: ch, inputs: [fName, fVoice, fStyle, fSpecies, fBody, fOutfit, fHair, fHat, fHeld] });
     });
     castDet.append(castList);
     root.append(castDet);
@@ -682,15 +741,27 @@ export async function mountEpisodeEditor(container, episode, opts = {}) {
     };
 
     if (castRowsState.length > 0) {
-      payload.cast = castRowsState.map(({ orig, inputs }) => {
+      const updatedCastList = castRowsState.map(({ orig, inputs }) => {
         const nextCh = { ...orig };
         inputs.forEach(({ key, inp }) => {
           const v = inp.value.trim();
-          if (v) nextCh[key] = v;
+          if (v && v !== 'none') nextCh[key] = v;
           else if (key !== 'name') delete nextCh[key];
         });
         return nextCh;
       });
+      if (castWasObject) {
+        const obj = {};
+        updatedCastList.forEach((ch, i) => {
+          const cid = ch.id || `char_${i + 1}`;
+          const copy = { ...ch };
+          delete copy.id;
+          obj[cid] = copy;
+        });
+        payload.cast = obj;
+      } else {
+        payload.cast = updatedCastList;
+      }
     }
 
     if (anchorRowsState.length > 0) {

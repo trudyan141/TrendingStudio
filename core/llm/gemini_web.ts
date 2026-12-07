@@ -576,7 +576,15 @@ export async function sendToGeminiWeb(opts: GeminiWebSendOptions): Promise<Gemin
 
     const page = await ensureGeminiPage(Boolean(opts.bringToFront));
 
-    if (!opts.followUp || !page.url().includes('gemini.google.com')) {
+    const targetChatUrl = opts.chatUrl?.trim();
+    if (targetChatUrl && targetChatUrl.includes('gemini.google.com/app/')) {
+      const targetSlug = targetChatUrl.split('/app/')[1]?.split(/[?#]/)[0] || '';
+      if (!targetSlug || !page.url().includes(targetSlug)) {
+        opts.onProgress?.(12, 'Đang mở lại đúng luồng chat Story Bible trên Gemini Web…');
+        await page.goto(targetChatUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        await page.waitForTimeout(1500);
+      }
+    } else if (!opts.followUp || !page.url().includes('gemini.google.com')) {
       opts.onProgress?.(12, 'Đang mở cuộc trò chuyện mới trên Gemini Web…');
       await page.goto(GEMINI_WEB_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
       await page.waitForTimeout(1500);
@@ -612,15 +620,20 @@ export async function sendToGeminiWeb(opts: GeminiWebSendOptions): Promise<Gemin
     await page.waitForTimeout(400);
 
     opts.onProgress?.(34, 'Đang gửi prompt sang Gemini Web…');
-    const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS, 4000);
-    if (sendBtn) {
-      await sendBtn.click();
-    } else {
-      await page.keyboard.press('Enter');
-    }
+    const clickSendOrEnter = async (waitMs = 8000): Promise<void> => {
+      const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS, waitMs);
+      if (sendBtn) {
+        await sendBtn.click();
+      } else {
+        await page.keyboard.press('Enter');
+      }
+    };
+    await clickSendOrEnter(opts.files && opts.files.length > 0 ? 12_000 : 5000);
 
     // Wait for streaming response to appear and settle
     const deadline = Date.now() + timeoutMs;
+    const sentAt = Date.now();
+    let retriedSubmit = false;
     let lastSeenText = '';
     let stableSince = 0;
     let sawNewTurn = false;
@@ -636,6 +649,31 @@ export async function sendToGeminiWeb(opts: GeminiWebSendOptions): Promise<Gemin
         (snap.count === before.count && snap.lastText.length > 0 && snap.lastText !== before.lastText);
 
       if (hasNew) sawNewTurn = true;
+
+      // Guard: if attachment was still finalizing when Send was clicked, the text stays in the input box.
+      // Retry submitting once after 8s if no new turn started and Gemini is not generating.
+      if (!sawNewTurn && !generating && !retriedSubmit && Date.now() - sentAt >= 8000) {
+        retriedSubmit = true;
+        const stillInBox = await page
+          .evaluate((selectors) => {
+            for (const sel of selectors) {
+              const el = document.querySelector(sel) as HTMLElement | null;
+              if (el && el.offsetParent !== null) {
+                const txt =
+                  el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement
+                    ? el.value.trim()
+                    : (el.innerText || el.textContent || '').trim();
+                if (txt.length >= 8) return true;
+              }
+            }
+            return false;
+          }, PROMPT_INPUT_SELECTORS)
+          .catch(() => false);
+        if (stillInBox) {
+          opts.onProgress?.(36, 'Đang gửi lại prompt (chờ tệp đính kèm hoàn tất)…');
+          await clickSendOrEnter(6000);
+        }
+      }
 
       if (sawNewTurn) {
         if (snap.lastText !== lastSeenText) {
@@ -858,13 +896,13 @@ async function trySelectImageTool(page: Page): Promise<boolean> {
 }
 
 export function isTextModelRefusal(text: string): boolean {
-  return /mô hình ngôn ngữ|language model|nằm ngoài mục đích|ngoài phạm vi|outside (?:the )?(?:purpose|scope)|beyond my (?:purpose|capabilities)|cannot (?:create|generate|draw|edit|render|make) (?:an? )?(?:image|video)|không thể tạo (?:hình )?(?:ảnh|video)|unable to (?:generate|create)/i.test(
+  return /mô hình ngôn ngữ|language model|nằm ngoài mục đích|ngoài phạm vi|outside (?:the )?(?:purpose|scope)|beyond my (?:purpose|capabilities)|cannot (?:create|generate|draw|edit|render|make) (?:an? )?(?:image|video)|không thể tạo (?:hình )?(?:ảnh|video)|unable to (?:generate|create)|having a hard time fulfilling your request|can i help you with something else|can(?:'t|not) help with that|unable to fulfill/i.test(
     text,
   );
 }
 
 export function isServiceUnavailableReply(text: string): boolean {
-  return /image generation service is (?:currently unavailable|temporarily overloaded)|temporarily overloaded|could not generate the image|not able to generate the image|try again in a moment|please try again shortly|high demand.*try again|service is overloaded|dịch vụ tạo ảnh.*(?:không khả dụng|quá tải)/i.test(
+  return /image generation service is (?:currently unavailable|temporarily overloaded)|temporarily overloaded|could not generate the image|not able to generate the image|try again in a moment|please try again shortly|high demand.*try again|service is overloaded|encountered an error doing what you asked|sorry,?\s+something went wrong|something went wrong\.?\s*please try|dịch vụ tạo ảnh.*(?:không khả dụng|quá tải)/i.test(
     text,
   );
 }
@@ -881,10 +919,19 @@ function sanitizeImagePromptForRetry(rawPrompt: string): string {
   const cleaned = rawPrompt
     .replace(/Preserve the exact likeness,\s*facial features,\s*/gi, 'Match the visual style, ')
     .replace(/Video story & real context:[^\n]+/gi, '')
+    // Soften mild cartoon trigger words that can trip Gemini Web's soft refusal filter
+    .replace(/\b(?:poison(?:ous)?|toxic)\s+(?:flask|vial|bottle|potion)\b/gi, 'glowing green cartoon chemistry flask')
+    .replace(/\bwith\s+skull\s+label\b/gi, 'with a stylized cartoon caution symbol')
+    .replace(/\bskull\b/gi, 'caution emblem')
+    .replace(/\bradioactive\b/gi, 'glowing atomic')
+    .replace(/\b(?:crimson\s+)?(?:chibi\s+)?(?:imp|demon)\b/gi, 'playful tiny red cartoon fantasy sprite')
+    .replace(/\b(?:smug\s+grin|evil\s+grin|wide\s+grin|grinning|sneering)\b/gi, 'friendly closed-mouth expression')
+    .replace(/\b(?:on|matching a)\s+3D diorama(?:\s+explainer video)?\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (/^Generate (?:an? )?image/i.test(cleaned)) return cleaned;
-  return `Generate an image: ${cleaned}`;
+  if (/^(?:Generate|Create|Draw|Illustrate) (?:an? |a single )?(?:image|2D|illustration)/i.test(cleaned)) return cleaned;
+  return `Generate a 2D cartoon illustration: ${cleaned}`;
 }
 
 /**
@@ -898,10 +945,13 @@ export async function generateImageViaGeminiWeb(opts: {
   referenceImagePath?: string;
   referenceImagePaths?: string[];
   outputPath: string;
+  /** Stay in the current Gemini Web conversation (or resume `chatUrl`) to preserve Story Bible & Art Style! */
+  followUp?: boolean;
+  chatUrl?: string;
   timeoutMs?: number;
   bringToFront?: boolean;
   onProgress?: (pct: number, msg: string) => void;
-}): Promise<{ outputPath: string; durationMs: number; fullSizeDownloaded?: boolean }> {
+}): Promise<{ outputPath: string; durationMs: number; fullSizeDownloaded?: boolean; chatUrl?: string }> {
   return withQueue(async () => {
     const startedAt = Date.now();
     const timeoutMs = opts.timeoutMs ?? 150_000;
@@ -932,8 +982,22 @@ export async function generateImageViaGeminiWeb(opts: {
           opts.onProgress?.(16, `Đang thử lại lần ${attempt + 1}/3 trên phiên Gemini Web mới…`);
         }
 
-        await page.goto(GEMINI_WEB_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-        await page.waitForTimeout(1500);
+        const targetChatUrl = opts.chatUrl?.trim();
+        const targetSlug = targetChatUrl?.includes('/app/') ? targetChatUrl.split('/app/')[1]?.split(/[?#]/)[0] : '';
+        const shouldStayInThread = attempt === 0 && Boolean(opts.followUp || targetSlug);
+
+        if (shouldStayInThread && targetChatUrl && targetSlug) {
+          if (!page.url().includes(targetSlug)) {
+            await page.goto(targetChatUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+            await page.waitForTimeout(1500);
+          }
+        } else if (shouldStayInThread && page.url().includes('gemini.google.com/app/')) {
+          // Stay right inside the active Story Bible conversation thread!
+          await page.waitForTimeout(450);
+        } else {
+          await page.goto(GEMINI_WEB_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+          await page.waitForTimeout(1500);
+        }
 
         const auth = await detectAuthOrCaptcha(page);
         if (auth === 'captcha') {
@@ -1051,12 +1115,15 @@ export async function generateImageViaGeminiWeb(opts: {
 
         if (extractedBase64 || extractedImgSrc) break;
         if (attempt < 2 && textReplyFallback && isServiceUnavailableReply(textReplyFallback)) {
-          const waitSec = attempt === 0 ? 10 : 25;
-          opts.onProgress?.(20, `Dịch vụ tạo ảnh Gemini Web đang quá tải tạm thời — tự đợi ${waitSec}s rồi thử lại (lần ${attempt + 2}/3)…`);
+          const waitSec = attempt === 0 ? 12 : 25;
+          opts.onProgress?.(20, `Gemini Web báo lỗi tạm thời / quá tải — tự đợi ${waitSec}s rồi thử lại trong luồng mới (lần ${attempt + 2}/3)…`);
           await new Promise((r) => setTimeout(r, waitSec * 1000));
           continue;
         }
-        if (attempt === 0 && textReplyFallback && isTextModelRefusal(textReplyFallback)) {
+        if (attempt < 2 && textReplyFallback && isTextModelRefusal(textReplyFallback)) {
+          const waitSec = attempt === 0 ? 6 : 14;
+          opts.onProgress?.(20, `Gemini Web từ chối/chuyển sang text — tự làm gọn prompt & thử lại sau ${waitSec}s trong luồng mới (lần ${attempt + 2}/3)…`);
+          await new Promise((r) => setTimeout(r, waitSec * 1000));
           continue;
         }
         break;
@@ -1136,8 +1203,9 @@ export async function generateImageViaGeminiWeb(opts: {
       throw new Error('Đã thấy ảnh trên Gemini Web nhưng không thể lưu về máy (hãy thử lại).');
     }
 
+    const finalChatUrl = page.url().includes('gemini.google.com/app/') ? page.url() : opts.chatUrl;
     opts.onProgress?.(100, fullSizeDownloaded ? 'Đã tải ảnh Full-Size từ Gemini Web!' : 'Đã nhận ảnh Nano Banana 2 từ Gemini Web!');
     if (!opts.bringToFront) await setGeminiWindowState(page, 'minimized');
-    return { outputPath: opts.outputPath, durationMs: Date.now() - startedAt, fullSizeDownloaded };
+    return { outputPath: opts.outputPath, durationMs: Date.now() - startedAt, fullSizeDownloaded, chatUrl: finalChatUrl };
   });
 }

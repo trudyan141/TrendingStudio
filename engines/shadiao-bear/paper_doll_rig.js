@@ -42,11 +42,11 @@ const SOFT_MESH_VERT = /* glsl */ `
     float windWave = sin(uTime * 4.2 - uv.y * 5.2 + uv.x * 3.1) * uWindAmp * edgeMask;
     pos.x += windWave;
 
-    // 2) Walk swagger / combat lunge shear (feet always stay strictly grounded at y=0, never shred legs on kneel!)
-    float walkBounce = abs(sin(uWalkPhase)) * 0.055 * step(0.001, abs(uWalkPhase)) * uPinBottom;
-    float walkSway = sin(uWalkPhase) * 0.04 * pin * step(0.001, abs(uWalkPhase));
+    // 2) Walk swagger / combat lunge shear (feet always stay strictly grounded at y=0, never lift soles off ground!)
+    float walkBounce = abs(sin(uWalkPhase)) * 0.018 * pin * step(0.001, abs(uWalkPhase)) * uPinBottom;
+    float walkSway = sin(uWalkPhase) * 0.032 * pin * step(0.001, abs(uWalkPhase));
     pos.x += walkSway + uRecoil * pin * uv.y * 0.22;
-    pos.y = pos.y * mix(1.0, 0.82, uKneel * uPinBottom) + walkBounce + uHoverY;
+    pos.y = pos.y * mix(1.0, 0.64, uKneel * uPinBottom) + walkBounce + uHoverY;
 
     gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
   }
@@ -71,8 +71,8 @@ const SOFT_MESH_FRAG = /* glsl */ `
     vec3 col = mix(tex.rgb, tex.rgb * uAmbientTint, uTintMix);
 
     if (uHologram > 0.5) {
-      float scan = 0.88 + 0.12 * sin(vUv.y * 210.0 - uTime * 14.0);
-      col = mix(col, col * vec3(0.76, 0.96, 1.18) + vec3(0.06, 0.24, 0.36), 0.42) * scan;
+      float scan = 0.82 + 0.18 * sin(vUv.y * 190.0 - uTime * 14.0);
+      col = mix(col, col * vec3(0.68, 0.96, 1.24) + vec3(0.05, 0.34, 0.54), 0.38) * scan;
     }
 
     if (uRimStrength > 0.01) {
@@ -151,7 +151,7 @@ function drawEmergencyFallback(ctx, spec, state, globalFaceStyle) {
   ctx.restore();
 }
 
-function drawFaceExpressionOnCanvas(ctx, canvasW, canvasH, { fb, mouthAnchor, bangsImg, useBear, state, skinHex, genre, hasBeard, isMonster, isAction }) {
+function drawFaceExpressionOnCanvas(ctx, canvasW, canvasH, { fb, mouthAnchor, bangsImg, useBear, state, skinHex, mouthSkinHex, hasPrebakedOpenMouth, genre, hasBeard, isMonster, isAction }) {
   const fCx = (fb.x + fb.w * 0.5) * canvasW;
   const fCy = (fb.y + fb.h * 0.52) * canvasH;
   const fRadiusX = fb.w * canvasW * 0.44;
@@ -200,19 +200,21 @@ function drawFaceExpressionOnCanvas(ctx, canvasW, canvasH, { fb, mouthAnchor, ba
     if (bangsImg) {
       ctx.drawImage(bangsImg, 0, 0, canvasW, canvasH);
     }
-  } else if (state.mouthState >= 1 && !hasBeard && !isMonster) {
-    // Precision anatomical mouthAnchor lock (follows exact eye-chin centerline & 3/4 smirk)
+  } else if ((state.mouthState >= 1 || state.isSpeaking || hasPrebakedOpenMouth) && !hasBeard && !isMonster) {
+    // Precision anatomical mouthAnchor lock + clamped scale + chin-ring mouthSkinHex!
     const mouthCx = (mouthAnchor?.x ?? fb.x + fb.w * 0.5) * canvasW;
     const mouthCy = (mouthAnchor?.y ?? fb.y + fb.h * 0.72) * canvasH;
-    const mouthScale = Math.max(0.70, Math.min(1.85, (fb.w * canvasW) / 145));
+    const mouthScale = Math.max(0.65, Math.min(1.25, (fb.w * canvasW) / 170));
     ctx.save();
     ctx.translate(mouthCx, mouthCy);
     ctx.scale(mouthScale, mouthScale);
     drawAiLipSyncMouth(ctx, {
       mouthState: state.mouthState,
       emotion: state.emotion,
-      skinColor: skinHex,
+      skinColor: mouthSkinHex || skinHex,
       mouthY: 0,
+      isSpeaking: Boolean(state.isSpeaking),
+      forceNeutralCover: Boolean(hasPrebakedOpenMouth && !state.isSpeaking && !state.mouthState),
     });
     ctx.restore();
   }
@@ -481,7 +483,7 @@ export function createPaperDollRig(scene, spec = {}, globalFaceStyle = 'hybrid_f
   });
 
   const bodyGeo = new THREE.PlaneGeometry(planeW, planeH, 16, 24);
-  bodyGeo.translate(0, planeH / 2, 0); // Strictly anchored at feet y = 0!
+  bodyGeo.translate(0, planeH / 2 - 0.025 * hScale, 0); // Plant boots firmly into ground shadow y = 0!
   const bodyUniforms = makeUniforms(bodyTex, 1.0);
   const bodyMat = new THREE.ShaderMaterial({
     uniforms: bodyUniforms,
@@ -646,11 +648,12 @@ export function createPaperDollRig(scene, spec = {}, globalFaceStyle = 'hybrid_f
     const forceFrontForGatling = state.weapon === 'gatling' && !state.backView;
     const activePose = state.backView && backImg ? 'back' : !forceFrontForGatling && isActionPose(state.action) && actionImg ? 'action' : 'front';
     const articulatedFront = activePose === 'front' && Boolean(headImg && bodyImg);
-    const sig = `${activePose}|${articulatedFront ? 1 : 0}|${useBear ? 1 : 0}|${state.emotion}|${state.facePreset || ''}|${state.mouthState}|${state.blink ? 1 : 0}|${state.variant || 0}|${Boolean(frontImg)}`;
+    const sig = `${activePose}|${articulatedFront ? 1 : 0}|${useBear ? 1 : 0}|${state.emotion}|${state.facePreset || ''}|${state.mouthState}|${state.isSpeaking ? 1 : 0}|${state.blink ? 1 : 0}|${state.variant || 0}|${Boolean(frontImg)}`;
     if (sig === lastDrawSig) return;
     lastDrawSig = sig;
 
     const skinHex = spec.skinColor || spec.palette?.skin || '#fff0e3';
+    const frontMouthSkinHex = spec.mouthSkinColor || skinHex;
     const explicitBeard =
       spec.age === 'elder' ||
       /\b(râu|beard|trưởng lão|lão giả|elder)\b/i.test(`${spec.name || ''} ${spec.description || ''}`);
@@ -672,6 +675,8 @@ export function createPaperDollRig(scene, spec = {}, globalFaceStyle = 'hybrid_f
         useBear,
         state,
         skinHex,
+        mouthSkinHex: frontMouthSkinHex,
+        hasPrebakedOpenMouth: Boolean(spec.hasPrebakedOpenMouth),
         genre: spec.genre || 'xianxia',
         hasBeard,
         isMonster,
@@ -703,13 +708,21 @@ export function createPaperDollRig(scene, spec = {}, globalFaceStyle = 'hybrid_f
       const mouthAnchor =
         activePose === 'action' && spec.actionMouthAnchor ? spec.actionMouthAnchor : spec.mouthAnchor;
       const useBangs = activePose === 'action' ? actionBangsImg || bangsImg : bangsImg;
+      const activeSkinHex =
+        activePose === 'action' && spec.actionSkinColor ? spec.actionSkinColor : skinHex;
+      const activeMouthSkinHex =
+        activePose === 'action'
+          ? (spec.actionMouthSkinColor || spec.actionSkinColor || frontMouthSkinHex)
+          : frontMouthSkinHex;
       drawFaceExpressionOnCanvas(bodyCtx, bodyCanvas.width, bodyCanvas.height, {
         fb,
         mouthAnchor,
         bangsImg: useBangs,
         useBear,
         state,
-        skinHex,
+        skinHex: activeSkinHex,
+        mouthSkinHex: activeMouthSkinHex,
+        hasPrebakedOpenMouth: Boolean(spec.hasPrebakedOpenMouth),
         genre: spec.genre || 'xianxia',
         hasBeard,
         isMonster,
@@ -727,15 +740,15 @@ export function createPaperDollRig(scene, spec = {}, globalFaceStyle = 'hybrid_f
     u.uWindAmp.value = action === 'cast' || action === 'slash' || action === 'breakthrough' ? 0.068 : 0.026;
     u.uRecoil.value = action === 'hit' ? -0.45 : action === 'run_dash' || action === 'slash' ? 0.28 : 0.0;
     u.uHoverY.value = 0.0; // Handled cleanly by motion_curves.js!
-    u.uKneel.value = action === 'kneel' ? 0.42 : 0.0;
+    u.uKneel.value = action === 'kneel' ? 1.0 : 0.0;
     u.uFacing.value = (state.facing || 1) < 0 ? -1.0 : 1.0;
 
     if (spec.role === 'system') {
-      // Ghostly "Only-MC-Sees-It" Hologram Fairy Projection
+      // Crisp "Only-MC-Sees-It" Neon-Cyan Hologram Fairy Projection (readable over both bright and dark skies!)
       u.uHologram.value = 1.0;
-      u.uOpacity.value = 0.66 + Math.sin(t * 4.5) * 0.06;
-      u.uRimColor.value.set('#38bdf8');
-      u.uRimStrength.value = 0.68;
+      u.uOpacity.value = 0.90 + Math.sin(t * 4.5) * 0.05;
+      u.uRimColor.value.set('#22d3ee');
+      u.uRimStrength.value = 0.92;
       u.uHitFlash.value = 0.0;
     } else if (action === 'hit') {
       u.uHologram.value = 0.0;
@@ -777,9 +790,9 @@ export function createPaperDollRig(scene, spec = {}, globalFaceStyle = 'hybrid_f
     applySharedUniforms(bodyUniforms, state, t, action);
     applySharedUniforms(headUniforms, state, t, action);
 
-    // Match vertex shader kneel compression (`mix(1.0, 0.82, 0.42) = 0.9244`) so head NEVER sinks into collar and boots stay clear!
+    // Match vertex shader kneel compression (`mix(1.0, 0.64, 1.0) = 0.64`) so head stays locked at neck while torso drops cleanly!
     const facingSign = (state.facing || 1) < 0 ? -1 : 1;
-    const kneelScaleY = 1.0 - 0.18 * (action === 'kneel' ? 0.42 : 0.0);
+    const kneelScaleY = 1.0 - 0.36 * (action === 'kneel' ? 1.0 : 0.0);
     const headBaseY = neckWorldY * kneelScaleY;
     headGroup.rotation.z = (state.headTilt || 0) * facingSign;
     headGroup.position.set(0, headBaseY + (state.headNodY || 0), 0.018);

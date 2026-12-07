@@ -2,7 +2,7 @@
 
 # TrendingStudio — Săn Trend Đa Nền Tảng, Giải Mã DNA & Sản Xuất Video AI
 
-> Hệ thống **Studio Sản Xuất Video AI Hybrid** tương thích **Antigravity**, **Claude Code** và **Desktop App Tauri v2 (macOS / Windows / Linux)** giúp quét video đang hot trên nhiều nền tảng, chấm độ hot & khả năng bật kiếm tiền, giải mã DNA cốt lõi với mức token siêu tiết kiệm, và dựng video dọc `9:16` (`1080x1920`) hoàn toàn mới bằng **Tiếng Việt (`vi`)** hoặc **Tiếng Anh (`en`)** chuẩn âm thanh **`-14 LUFS`**.
+> Hệ thống **Studio Sản Xuất Video AI Hybrid** tương thích **Antigravity**, **Claude Code** và **Desktop App Tauri v2 (macOS / Windows / Linux)** giúp quét video đang hot trên nhiều nền tảng, chấm độ hot & khả năng bật kiếm tiền, giải mã DNA cốt lõi với mức token siêu tiết kiệm, và dựng video dọc `9:16` (`1080x1920`) hoặc ngang `16:9` (`1920x1080`) thời lượng **8s–1200s (20 phút)** bằng **Tiếng Việt (`vi`)** hoặc **Tiếng Anh (`en`)** chuẩn âm thanh **`-14 LUFS`**.
 
 ---
 
@@ -31,10 +31,12 @@ flowchart LR
   - Quét nhóm **Ưu tiên** (`YouTube Shorts` qua `youtubei.js` 0-Key + Outlier kênh, `Bilibili`, `TikTok` Creative Center, `Douyin` Hotboard + tùy chọn Docker) và nhóm **Mở rộng** (`Reddit`, `Google Trends`, `Weibo`, `Zhihu`, cùng kiểm tra URL trực tiếp cho Reels/X).
   - Đo lường rõ **Views, VPH (lượt xem/giờ), Outlier Score, Engagement Rate, Hot Score**, **Đánh giá AI 2 lớp** (khả năng AI làm được + tự động khớp dạng sẵn có trong Studio lẫn các dạng mới bạn tự lưu vào `workspace/formats/registry.json`), và **Đánh giá bật kiếm tiền (YouTube YPP 2025–2026 & TikTok)**.
   - **Backup & Import:** Xuất và khôi phục thư viện các dạng video mới (`trendingstudio-formats-backup.json`) ngay trên UI.
-- **3 Dạng Video Sản Xuất Chuẩn:**
-  1. **Hoạt hình 2D trong cảnh 3D (`engines/threejs-2d3d/`):** Nhân vật 2D thoại nhiều giọng trong bối cảnh 3D, camera trôi mượt (**0đ API**).
-  2. **Đồ họa chuyển động & Số liệu (`engines/hyperframes-remotion/`):** 8 mẫu biểu đồ/bản tin/so sánh × 5 bảng màu (**0đ API**).
-  3. **Video AI điện ảnh (`engines/ai-video/`):** Google Flow Credit (`0đ` API mặc định), Veo 3.1 API, Kling API hoặc Mock, hỗ trợ ảnh neo nhất quán (`ai.anchors`, `chain_last_frame`, `first_last_frame`) và phụ đề ASS karaoke.
+- **Các Engine Sản Xuất & Studio Chuyên Biệt:**
+  1. **Hoạt hình 2D trong cảnh 3D (`engines/threejs-2d3d/` v5.8):** Dựng cảnh theo `WORLD-DSL` với **19 Phong cách Kể chuyện (`S0` + `A1–A9` + `B1–B9`)**, compositor `state_plate_25d`, Frozen DNA, Bảng trắng hữu cơ, Voxel/Pixel, thoại nhiều giọng và Chaptered DSL lên tới **1200s (20 phút)** (**0đ API**).
+  2. **Hoạt hình Gấu / Truyện 2D-in-2.5D (`engines/shadiao-bear/` v3.0):** Dựng truyện theo `SHADIAO-DSL` với vẽ 1 luồng Gemini Web, rig Neck-Pivot, Sakuga VFX và lip-sync tới **1200s** (**0đ API**).
+  3. **Đồ họa chuyển động & Số liệu (`engines/hyperframes-remotion/` v2.0):** Dựng biểu đồ/bản tin/so sánh theo `MOTION-DSL` tới **1200s** (**0đ API**).
+  4. **Video AI điện ảnh (`engines/ai-video/`):** Google Flow Credit (`0đ` API mặc định), Veo 3.1 API, Kling API hoặc Mock, hỗ trợ ảnh neo nhất quán (`ai.anchors`, `chain_last_frame`, `first_last_frame`) và phụ đề ASS karaoke.
+  5. **Lồng tiếng Đa ngôn ngữ (`localized-dub` v3.0) & Recap Phim (`movie-recap` v2.0):** Dịch & lồng tiếng phân tách người nói (`dub:render`), ghép cảnh & bình luận phim (`recap:render`).
 - **Giao Diện 4 Tab Tinh Gọn + Desktop App Tauri v2 (`desktop-tauri/`):**
   - **Tab 1 (`Săn Trend & Phân tích`):** Bộ lọc đa nền tảng, từ khoá `+`/`!`, bảng sắp xếp đa cột, phân trang, bóc tách 0-token, giải mã DNA (`Flash`), lưu Dạng Video Mới và chuyển thẳng sang dựng tập mới.
   - **Tab 2 (`Tạo tập mới & Kiểu video`):** Gộp thư viện kiểu video + Backup/Import + xem trước `9:16` trực tiếp + tạo brief Tự động A–Z / Tự chọn chi tiết.
@@ -97,10 +99,21 @@ Hoặc chạy bản **Desktop App Tauri v2** (cần cài Rust qua `rustup`):
 # Audio Gate (0 video token)
 ./scripts/env_node.sh npm run audio:preview -- --script workspace/output/<ep>/script.json
 
-# Hoạt hình 2D trong cảnh 3D
+# Hoạt hình 2D trong cảnh 3D (v5.8)
+./scripts/env_node.sh npm run 3d:compile -- --dsl workspace/output/<ep>/world.dsl
 ./scripts/env_node.sh npm run sheet -- --script workspace/output/<ep>/script.json
 ./scripts/env_node.sh npm run render:2d3d -- --timeline workspace/output/<ep>/timeline.json --stills-only
 ./scripts/env_node.sh npm run render:2d3d -- --timeline workspace/output/<ep>/timeline.json --workers 3
+
+# Hoạt hình Gấu / Truyện 2D-in-2.5D (v3.0)
+./scripts/env_node.sh npm run shadiao:compile -- --dsl workspace/output/<ep>/story.dsl
+./scripts/env_node.sh npm run shadiao:paint -- --provider gemini_web
+./scripts/env_node.sh npm run render:shadiao -- --timeline workspace/output/<ep>/timeline.json
+
+# Đồ họa chuyển động & Số liệu
+./scripts/env_node.sh npm run motion:compile -- --dsl workspace/output/<ep>/motion.dsl
+./scripts/env_node.sh npm run render:motion -- --timeline workspace/output/<ep>/timeline.json --stills-only
+./scripts/env_node.sh npm run render:motion -- --timeline workspace/output/<ep>/timeline.json --workers 3
 
 # Đồ họa chuyển động & Số liệu
 ./scripts/env_node.sh npm run render:motion -- --timeline workspace/output/<ep>/timeline.json --stills-only

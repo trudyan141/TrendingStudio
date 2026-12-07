@@ -23,8 +23,35 @@ import {
   listEngineContracts,
   resolveExecutionRoute,
 } from '../core/llm/engine_contracts.js';
+import { resolveVisualStyleProfile } from '../core/llm/visual_style_prompts.js';
+import { STORY_MODES, STORY_STYLES } from '../core/threejs/story_styles.js';
+import {
+  paintThreeDAssetsOneThread,
+  repairEpisodeBrokenAlphaAssets,
+  runPaperCutProcessor,
+  syncPlanAssetsToScriptAndDeck,
+  verifyPngAlphaQuality,
+} from '../core/threejs/asset_painter.js';
+import {
+  CHAR_VAULT_ROOT,
+  getBuiltinCharCatalog,
+  getCharVaultAbsPath,
+  getCharVaultEntry,
+  incrementVaultUsage,
+  loadCharVaultIndex,
+  sanitizeVaultId,
+  saveImageAssetToVault,
+} from '../core/threejs/character_vault.js';
+import type { CastSpecies, CompiledWorldPlan } from '../core/threejs/types.js';
+import { designVectorCastWithGeminiWeb, regenerateCharacterSheet } from '../core/threejs/vector_char_designer.js';
 import { generateShadiaoAsset } from '../core/shadiao/asset_generator.js';
-import { applyCastingDeckToScript, resolveEpisodeAssetsAsync, searchVaultSemantic } from '../core/shadiao/asset_resolver.js';
+import {
+  analyzeVfxEditIntent,
+  applyCastingDeckToScript,
+  resolveEpisodeAssetsAsync,
+  searchVaultSemantic,
+} from '../core/shadiao/asset_resolver.js';
+import type { ShadiaoVfxCode } from '../core/shadiao/types.js';
 import { BEAR_FACE_CATALOG } from '../core/shadiao/bear_face_catalog.js';
 import { indexAllVaultAssets } from '../core/shadiao/index_vault_assets.js';
 import { extractComicPagesText } from '../core/shadiao/comic_ocr.js';
@@ -34,6 +61,8 @@ import { convertDialogueTextToDslZeroToken, distillNovelText } from '../core/sha
 import { compileShadiaoDslToScript, type CompiledShadiaoScript } from '../core/shadiao/local_director.js';
 import {
   appendEpisodeToStudioMemory,
+  buildShadiaoBatchInlinePrompt,
+  buildShadiaoCompactInlinePack,
   buildShadiaoWriterPack,
   compileDslFromDisk,
 } from '../core/shadiao/writer_pack.js';
@@ -67,6 +96,7 @@ import {
   BGM_CATEGORIES,
   BGM_LICENSE_TYPES,
   downloadCc0Bgm,
+  ensureBgmForTopic,
   listBgmCatalog,
   saveUploadedBgm,
   searchOpenverseCc0Music,
@@ -147,6 +177,7 @@ import type { PlatformId, TrendScanFilter } from '../core/trends/types.js';
 import {
   getGeminiWebStatus,
   openGeminiWebLogin,
+  sendToGeminiWeb,
   testGeminiWebConnection,
   verifyGeminiWebLogin,
 } from '../core/llm/gemini_web.js';
@@ -156,11 +187,14 @@ import {
   blindQaViaGeminiWeb,
   buildShadiaoAssetsStep,
   createEpisodeViaGeminiWeb,
+  runThreeJsBuildAssets,
+  runThreeJsStillsAndAestheticQa,
   shortenDubSegmentsViaGeminiWeb,
   summarizeTopicViaGeminiWeb,
   translateDubViaGeminiWeb,
   visionAuditViaGeminiWeb,
 } from '../core/llm/orchestrator.js';
+import { listAllSetKits } from '../core/threejs/set_kit_store.js';
 import {
   applyOfficialLyrics,
   auditDubProjectStatic,
@@ -384,7 +418,8 @@ queueManager.registerCallback('create_gemini_web_author', async ({ job, signal, 
     ? job.payload.brief
     : job.payload) as Record<string, unknown>;
   const enhanced = job.payload?.enhanced !== false;
-  const autoPipeline = job.payload?.autoPipeline !== false;
+  const hasSeparateAudioStep = job.steps.some((s) => s.id === 'shadiao_audio' || s.id === 'threejs_audio');
+  const autoPipeline = hasSeparateAudioStep ? false : job.payload?.autoPipeline !== false;
   const guidedSteps = job.payload?.guidedSteps !== false;
   onProgress(4, `Đang khởi chạy Gemini Web${enhanced ? ' (Enhanced)' : ''} tạo tập ${job.episodeId}…`);
   if (signal.aborted) throw new Error('USER_STOPPED');
@@ -404,20 +439,110 @@ queueManager.registerCallback('create_gemini_web_author', async ({ job, signal, 
   appendLog(`[gemini-web] OK script=${res.scriptPath}${res.worldPath ? ` world=${res.worldPath}` : ''}\n`);
 });
 
-queueManager.registerCallback('shadiao_build_assets', async ({ job, signal, onProgress, appendLog }) => {
-  onProgress(5, `Bước 2: Đang chuẩn bị Nhân vật, Bối cảnh & Chiêu thức cho tập ${job.episodeId}…`);
+queueManager.registerCallback('shadiao_compile_only', async ({ job, signal, onProgress, appendLog }) => {
+  onProgress(20, `Đang biên dịch story.dsl -> script.json (0 token) cho ${job.episodeId}…`);
   if (signal.aborted) throw new Error('USER_STOPPED');
-  const res = await buildShadiaoAssetsStep(job.episodeId, (p, m) => {
+  const brief = (job.payload?.brief && typeof job.payload.brief === 'object' ? job.payload.brief : {}) as Record<string, unknown>;
+  const comp = await compileDslFromDisk(job.episodeId, brief);
+  appendLog(`[shadiao:compile] scenes=${comp.scenes} lintIssues=${comp.lintIssues.length}\n`);
+  if (comp.lintIssues.length > 0) {
+    appendLog(`[shadiao:lint] ${comp.lintIssues.join(' | ')}\n`);
+  }
+  onProgress(100, `Đã biên dịch ${comp.scenes} cảnh (0 token) cho ${job.episodeId}!`);
+});
+
+queueManager.registerCallback('threejs_build_assets', async ({ job, signal, onProgress, appendLog }) => {
+  onProgress(5, `Đang vẽ Nhân vật Paper-Cut 2.5D, Cutout & Biển hiệu 1-Thread cho ${job.episodeId}…`);
+  if (signal.aborted) throw new Error('USER_STOPPED');
+  const res = await runThreeJsBuildAssets(job.episodeId, (p, m) => {
     if (!signal.aborted) {
       onProgress(p, m);
-      appendLog(`[shadiao-assets] ${p}% ${m}\n`);
+      appendLog(`[threejs-assets] ${p}% ${m}\n`);
     }
   });
   if (signal.aborted) throw new Error('USER_STOPPED');
+  appendLog(`[threejs-assets] ${res.summary}\n`);
+  if (!res.ok) throw new Error(res.summary || 'Vẽ asset 2.5D thất bại');
+});
+
+queueManager.registerCallback('threejs_stills_and_qa', async ({ job, signal, onProgress, appendLog }) => {
+  onProgress(5, `Đang chụp Stills QA 3D v5 & kiểm tra QA cho ${job.episodeId}…`);
+  if (signal.aborted) throw new Error('USER_STOPPED');
+  const enhanced = job.payload?.enhanced !== false && getGeminiWebStatus().loggedIn;
+  const payloadAuto = (job.payload?.autoMilestones as Record<string, boolean> | undefined) ?? {};
+  const settingsAuto = queueManager.getSnapshot().settings.autoMilestones ?? {};
+  const autoFixQa = Boolean(payloadAuto.qaFix ?? settingsAuto.qaFix ?? false);
+  const res = await runThreeJsStillsAndAestheticQa(job.episodeId, {
+    enhanced,
+    autoFixQa,
+    maxRounds: autoFixQa ? 2 : 1,
+    onProgress: (p, m) => {
+      if (!signal.aborted) {
+        onProgress(p, m);
+        appendLog(`[threejs-qa] ${p}% ${m}\n`);
+      }
+    },
+  });
+  if (signal.aborted) throw new Error('USER_STOPPED');
+  appendLog(`[threejs-qa] verdict=${res.verdict} rounds=${res.roundsRun} autoFixQa=${autoFixQa} ${res.summary}\n`);
+});
+
+queueManager.registerCallback('shadiao_build_assets', async ({ job, signal, onProgress, appendLog }) => {
+  onProgress(5, `Đang chuẩn bị Nhân vật & Bối cảnh theo luồng Story Bible cho tập ${job.episodeId}…`);
+  if (signal.aborted) throw new Error('USER_STOPPED');
+  const skipStills = job.steps.some((s) => s.id === 'shadiao_stills');
+  const res = await buildShadiaoAssetsStep(
+    job.episodeId,
+    (p, m) => {
+      if (!signal.aborted) {
+        onProgress(p, m);
+        appendLog(`[shadiao-assets] ${p}% ${m}\n`);
+      }
+    },
+    { skipStills },
+  );
+  if (signal.aborted) throw new Error('USER_STOPPED');
   appendLog(`[shadiao-assets] ${res.summary}\n`);
   if (!res.ok) {
-    throw new Error(res.error || res.summary || 'Tạo ảnh AI cho Bước 2 thất bại');
+    throw new Error(res.error || res.summary || 'Tạo ảnh AI cho Nhân vật & Bối cảnh thất bại');
   }
+});
+
+queueManager.registerCallback('shadiao_stills_and_qa', async ({ job, signal, onProgress, appendLog }) => {
+  const tlRel = `workspace/output/${job.episodeId}/timeline.json`;
+  const scriptRel = `workspace/output/${job.episodeId}/script.json`;
+  if (!existsSync(resolve(ROOT, tlRel))) {
+    onProgress(10, `Đang đồng bộ timeline.json trước khi chụp Stills QA…`);
+    await runNpmStepAsync(['run', 'audio:preview', '--', '--script', scriptRel], signal, appendLog);
+  }
+  if (signal.aborted) throw new Error('USER_STOPPED');
+  onProgress(22, `Đang chụp Stills QA 2.5D & chạy kiểm định 0-Token…`);
+  const stRes = await runNpmStepAsync(['run', 'render:shadiao', '--', '--timeline', tlRel, '--stills-only'], signal, appendLog);
+  if (signal.aborted) throw new Error('USER_STOPPED');
+  if (stRes.code !== 0) {
+    throw new Error(`Chụp Stills QA thất bại (exit ${stRes.code}): ${stRes.output.slice(-300)}`);
+  }
+  const metricsPath = resolve(OUTPUT_DIR, job.episodeId, 'qa_metrics.json');
+  if (existsSync(metricsPath)) {
+    const metrics = readJson<{ verdict?: string; warnings?: number }>(metricsPath);
+    appendLog(`[qa:0-token] verdict=${metrics?.verdict ?? 'unknown'} warnings=${metrics?.warnings ?? 0}\n`);
+  }
+  if (getGeminiWebStatus().loggedIn) {
+    onProgress(60, `Đang chạy Vision QA qua Gemini Web (0 AGY token)…`);
+    try {
+      const qaOut = await blindQaViaGeminiWeb(job.episodeId, (p, m) => {
+        if (!signal.aborted) onProgress(60 + Math.round(p * 0.38), m);
+      });
+      if (qaOut.ok && qaOut.qa) {
+        appendLog(`[vision-qa:gemini_web] verdict=${qaOut.qa.verdict} summary=${qaOut.qa.summary}\n`);
+      }
+    } catch (err) {
+      appendLog(`[vision-qa] Bỏ qua lỗi phụ Gemini Web QA: ${(err as Error).message}\n`);
+    }
+  } else {
+    appendLog(`[vision-qa] Gemini Web chưa đăng nhập — dùng kết quả 0-Token qa_metrics.json.\n`);
+  }
+  onProgress(100, `Đã hoàn tất Stills QA & kiểm định cho ${job.episodeId}!`);
 });
 
 function runNpmStepAsync(
@@ -605,6 +730,7 @@ interface LiveProgressEntry {
   status: 'running' | 'done' | 'error';
   startedAt: number;
   updatedAt: number;
+  meta?: Record<string, unknown>;
 }
 const liveProgress = new Map<string, LiveProgressEntry>();
 
@@ -613,7 +739,8 @@ function setProgress(
   kind: string,
   pct: number,
   message: string,
-  status: 'running' | 'done' | 'error'
+  status: 'running' | 'done' | 'error',
+  meta?: Record<string, unknown>,
 ): void {
   const now = Date.now();
   const prev = liveProgress.get(id);
@@ -625,6 +752,7 @@ function setProgress(
     status,
     startedAt: prev?.startedAt ?? now,
     updatedAt: now,
+    meta: meta ? { ...(prev?.meta ?? {}), ...meta } : prev?.meta,
   });
   for (const [k, v] of liveProgress.entries()) {
     if (now - v.updatedAt > 5 * 60_000) liveProgress.delete(k);
@@ -1372,10 +1500,10 @@ function buildPrompt(brief: Record<string, unknown>, executionMode?: 'antigravit
       ? 'nếu kho nhạc hiện tại chưa có track thật khớp cảm xúc, tự chạy "./scripts/env_node.sh npm run bgm:fetch -- --query \\"<mood tiếng Anh>\\"" để tải nhạc nền CC0 mới vào workspace/assets/bgm/'
       : 'chọn nhạc nền hợp nhất trong workspace/assets/bgm/';
     if (brief.engine === 'shadiao-bear') {
-      if (effectiveMode === 'hybrid') {
-        return `Đọc DUY NHẤT workspace/output/${id}/WRITER_PACK.md. Chế độ HYBRID 1-SHOT WRITER cho tập Hoạt hình Gấu "${id}"${topicPart} (${durPart}): chỉ xuất SHADIAO-DSL chuẩn vào workspace/output/${id}/story.dsl rồi kết thúc ngay trong 1–2 lượt. TUYỆT ĐỐI CẤM đọc file .ts/.js/.py/script.json, CẤM chạy shadiao:compile/audio/paint/render/QA subagent, CẤM sửa code engine (Local Queue tự động chạy toàn bộ phần sau ở 0 AGY token).`;
+      if (!brief.forceLegacyFullAg) {
+        return buildShadiaoCompactInlinePack(brief).prompt;
       }
-      return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập Hoạt hình Gấu ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart}${buildAntigravityEngineAddendum('shadiao-bear')} Áp dụng Skill webnovel-storyteller + combat-vfx-choreographer xuất SHADIAO-DSL siêu gọn vào workspace/output/${id}/story.dsl, biên dịch bằng "./scripts/env_node.sh npm run shadiao:compile -- --dsl workspace/output/${id}/story.dsl --out workspace/output/${id}/script.json", qua Audio Gate (audio:preview), tự vẽ slot còn thiếu bằng "npm run shadiao:paint -- --dir workspace/output/${id} --provider gemini_web", chạy "npm run render:shadiao -- --timeline workspace/output/${id}/timeline.json --stills-only" + Render MP4 + Master -14 LUFS rồi cập nhật workspace/STUDIO_MEMORY.md.`;
+      return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ DEV LEGACY A–Z cho tập Hoạt hình Gấu ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart}${buildAntigravityEngineAddendum('shadiao-bear')} Áp dụng Skill webnovel-storyteller + combat-vfx-choreographer xuất SHADIAO-DSL siêu gọn vào workspace/output/${id}/story.dsl, biên dịch bằng "./scripts/env_node.sh npm run shadiao:compile -- --dsl workspace/output/${id}/story.dsl --out workspace/output/${id}/script.json", qua Audio Gate (audio:preview), tự vẽ slot còn thiếu bằng "npm run shadiao:paint -- --dir workspace/output/${id} --provider gemini_web", chạy "npm run render:shadiao -- --timeline workspace/output/${id}/timeline.json --stills-only" + Render MP4 + Master -14 LUFS rồi cập nhật workspace/STUDIO_MEMORY.md.`;
     }
     if (brief.engine === 'ai-video') {
       return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json. Chế độ TỰ ĐỘNG A–Z cho tập ${id}${topicPart}, BẮT BUỘC dùng kiểu ${engineText} (${durPart}). ${langRule}${dnaPart}${buildAntigravityEngineAddendum('ai-video')} Thiết kế mạch chuyện liền mạch kèm 1–3 Master Anchors (ai.anchors) và gán continuityMode (ingredients / chain_last_frame / first_last_frame) cho từng cảnh, viết kịch bản + prompt tiếng Anh chuẩn điện ảnh, qua Audio Gate (audio:preview), chạy "npm run render:ai -- --timeline workspace/output/${id}/timeline.json --dry-run" và "--stills-only" để xuất Google Flow Prompt Pack (flow_prompts.md) / báo giá. Nếu dùng Google Flow credit hãy dừng gửi bảng prompt (kèm Bước 0 ảnh neo) & hướng dẫn nạp vào tab Quản lý & Render trước khi ghép final.mp4 (-14 LUFS).`;
@@ -1392,8 +1520,8 @@ function buildPrompt(brief: Record<string, unknown>, executionMode?: 'antigravit
   if (brief.engine === 'ai-video') {
     return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (Video AI điện ảnh, provider "${aiProvider}", mục tiêu ${dur} giây, ${minW}–${maxW} từ). ${langRule}${dnaPart}${buildAntigravityEngineAddendum('ai-video')} Viết script.json có ai.anchors (1–3 ảnh neo đồng nhất) + continuityMode cho từng cảnh + aiShot.prompt tiếng Anh, chạy audio:preview + render:ai --dry-run + --stills-only rồi gửi tao duyệt prompt & chi phí/credit trước khi tạo clip.`;
   }
-  if (brief.engine === 'shadiao-bear' && effectiveMode === 'hybrid') {
-    return `Đọc DUY NHẤT workspace/output/${id}/WRITER_PACK.md. Chế độ HYBRID 1-SHOT WRITER cho tập Hoạt hình Gấu "${id}" (${dur}s): chỉ xuất SHADIAO-DSL chuẩn vào workspace/output/${id}/story.dsl rồi kết thúc ngay trong 1–2 lượt. TUYỆT ĐỐI CẤM đọc file .ts/.js/.py/script.json, CẤM chạy compile/paint/render/QA subagent, CẤM sửa code engine.`;
+  if (brief.engine === 'shadiao-bear' && !brief.forceLegacyFullAg) {
+    return buildShadiaoCompactInlinePack(brief).prompt;
   }
   const briefEngineId = String(brief.engine ?? 'threejs-2d3d');
   return `Đọc workspace/STUDIO_MEMORY.md và workspace/STUDIO_BRIEF.json rồi làm tập ${id} (thời lượng mục tiêu ${dur} giây, khoảng ${minW}–${maxW} từ, ghi targetDurationSec=${dur} vào script.json). ${langRule}${dnaPart}${buildAntigravityEngineAddendum(briefEngineId)} Viết kịch bản, qua Audio Gate (audio:preview) và gửi tao duyệt trước khi dựng.`;
@@ -1671,6 +1799,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         },
       },
       engineContracts: listEngineContracts(),
+      storyStyles: STORY_STYLES,
+      storyModes: STORY_MODES,
       shadiao: {
         genres: SHADIAO_GENRES,
         aspectRatios: SHADIAO_ASPECT_RATIOS,
@@ -2422,6 +2552,58 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     return sendJson(res, 200, result);
   }
 
+  const autoFixQaMatch = /^\/api\/episodes\/([^/]+)\/auto-fix-qa$/.exec(path);
+  if (method === 'POST' && autoFixQaMatch) {
+    const id = decodeURIComponent(autoFixQaMatch[1]);
+    const body = (await readBody(req).catch(() => ({}))) as Record<string, unknown>;
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    const epDir = resolve(OUTPUT_DIR, id);
+    if (!ID_RE.test(id) || !existsSync(epDir)) {
+      return sendJson(res, 404, { ok: false, error: 'Tập không tồn tại' });
+    }
+    const sc = readJson<Record<string, unknown>>(resolve(epDir, 'script.json')) ?? {};
+    if (sc.engine !== 'threejs-2d3d') {
+      return sendJson(res, 400, { ok: false, error: 'Tự động Fix QA hiện hỗ trợ định dạng threejs-2d3d (0 AGY tok).' });
+    }
+    if (opId) {
+      setProgress(opId, 'auto-fix-qa', 5, '🛠 Bước 1/4: Đang khởi chạy Tự động Fix QA (0 AGY tok)…', 'running', {
+        phase: 'Bước 1/4: Local Alpha Repair',
+        stepIndex: 1,
+        stepTotal: 4,
+      });
+    }
+    try {
+      const enhanced = body.localOnly !== true && getGeminiWebStatus().loggedIn;
+      const out = await runThreeJsStillsAndAestheticQa(id, {
+        enhanced,
+        autoFixQa: true,
+        maxRounds: Math.max(1, Math.min(4, Number(body.maxRounds ?? 3))),
+        onProgress: opId
+          ? (p, m, meta) => setProgress(opId, 'auto-fix-qa', p, m, 'running', meta as Record<string, unknown> | undefined)
+          : undefined,
+      });
+      const metrics = readJson<Record<string, unknown>>(resolve(epDir, 'qa_metrics.json')) ?? null;
+      if (opId) {
+        setProgress(opId, 'auto-fix-qa', 100, `Hoàn tất Auto-Fix QA: ${out.verdict}`, 'done', {
+          phase: 'Hoàn tất',
+          stepIndex: 4,
+          stepTotal: 4,
+          alphaChecked: out.alphaChecked,
+          alphaRepaired: out.alphaRepaired,
+          alphaRemoved: out.alphaRemoved,
+          patchedLines: out.patchedLines,
+          issuesBefore: out.issuesBefore,
+          issuesAfter: out.issuesAfter,
+        });
+      }
+      return sendJson(res, 200, { ...out, qaMetrics: metrics });
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (opId) setProgress(opId, 'auto-fix-qa', 100, msg, 'error');
+      return sendJson(res, 500, { ok: false, error: msg });
+    }
+  }
+
   const blindQaMatch = /^\/api\/episodes\/([^/]+)\/blind-qa$/.exec(path);
   if (method === 'POST' && blindQaMatch) {
     const id = blindQaMatch[1];
@@ -2553,12 +2735,46 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const forceAntigravity = Boolean(brief.forceAntigravity) || hasCustomPrompt;
     const effectiveMode = parseAiMode(brief.executionMode) ?? (settings.aiExecutionMode ?? 'antigravity');
     const briefEngine = String(brief.engine ?? 'hyperframes-remotion');
-    const isShadiaoHybridWriter = !hasCustomPrompt && effectiveMode === 'hybrid' && briefEngine === 'shadiao-bear';
-    if (isShadiaoHybridWriter) {
-      buildShadiaoWriterPack(brief);
+    const forceLegacyFullAg = Boolean(brief.forceLegacyFullAg);
+    const isShadiaoOneTurnWriter =
+      !hasCustomPrompt &&
+      briefEngine === 'shadiao-bear' &&
+      !forceLegacyFullAg &&
+      (effectiveMode === 'hybrid' || effectiveMode === 'antigravity');
+
+    const rawBatch = Array.isArray(brief.batchTopics)
+      ? (brief.batchTopics as Array<unknown>)
+          .map((x) => String(x ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 10)
+      : [];
+    const baseEpId = sanitizeItemId(String(brief.episodeId ?? `ep_${Date.now().toString(36)}`));
+    const batchItems =
+      rawBatch.length >= 2 && briefEngine === 'shadiao-bear'
+        ? rawBatch.map((topic, idx) => ({
+            episodeId: sanitizeItemId(`${baseEpId}_${String(idx + 1).padStart(2, '0')}`),
+            topic,
+          }))
+        : null;
+
+    if (isShadiaoOneTurnWriter && !batchItems) {
+      buildShadiaoWriterPack({ ...brief, episodeId: baseEpId });
+    } else if (isShadiaoOneTurnWriter && batchItems) {
+      for (const bi of batchItems) {
+        buildShadiaoWriterPack({ ...brief, episodeId: bi.episodeId, topic: bi.topic });
+      }
     }
-    const promptText = hasCustomPrompt ? String(brief.customPrompt).trim() : buildPrompt(brief, effectiveMode);
+
+    const promptText = hasCustomPrompt
+      ? String(brief.customPrompt).trim()
+      : batchItems && isShadiaoOneTurnWriter
+        ? buildShadiaoBatchInlinePrompt(brief, batchItems)
+        : buildPrompt(brief, effectiveMode);
     const useGeminiWeb = !forceAntigravity && shouldUseGeminiWebForEpisode(effectiveMode, briefEngine);
+    const reqAutoMilestones =
+      brief.autoMilestones && typeof brief.autoMilestones === 'object'
+        ? (brief.autoMilestones as Record<string, boolean>)
+        : undefined;
 
     if (useGeminiWeb) {
       const opId = typeof brief.opId === 'string' ? brief.opId.trim() : '';
@@ -2570,6 +2786,37 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       const guidedSteps = brief.guidedSteps !== false;
       const asyncQueue = brief.asyncQueue !== false;
 
+      if (batchItems && batchItems.length >= 2) {
+        const jobs = batchItems.map((bi) =>
+          queueManager.enqueue({
+            episodeId: bi.episodeId,
+            title: bi.topic.slice(0, 90),
+            engine: briefEngine,
+            kind: 'create_gemini_web',
+            pauseAtStillsQa,
+            guidedSteps,
+            autoMilestones: reqAutoMilestones,
+            payload: {
+              brief: { ...brief, episodeId: bi.episodeId, topic: bi.topic },
+              enhanced,
+              autoPipeline,
+              guidedSteps,
+              autoRender: brief.autoRender !== false && brief.mode === 'auto',
+            },
+          }),
+        );
+        return sendJson(res, 202, {
+          ok: true,
+          queued: true,
+          batchCount: jobs.length,
+          jobId: jobs[0]?.id,
+          job: jobs[0],
+          episodeId: jobs[0]?.episodeId,
+          engine: 'gemini_web',
+          promptText,
+        });
+      }
+
       if (asyncQueue) {
         const qJob = queueManager.enqueue({
           episodeId: safeEpId,
@@ -2578,6 +2825,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           kind: 'create_gemini_web',
           pauseAtStillsQa,
           guidedSteps,
+          autoMilestones: reqAutoMilestones,
           payload: {
             brief: { ...brief, episodeId: safeEpId },
             enhanced,
@@ -2621,26 +2869,49 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const token = process.env.ANTIGRAVITY_CSRF_TOKEN;
     const trackEpId = sanitizeItemId(String(brief.episodeId ?? ''));
     const enqueueHybridOrWatch = (convId?: string | null) => {
-      if (!trackEpId || hasCustomPrompt) return null;
+      if (hasCustomPrompt) return null;
+      if (batchItems && batchItems.length >= 2 && isShadiaoOneTurnWriter) {
+        const batchJobs = batchItems.map((bi) =>
+          queueManager.enqueue({
+            episodeId: bi.episodeId,
+            title: bi.topic.slice(0, 90),
+            engine: briefEngine,
+            kind: 'hybrid_writer_local',
+            pauseAtStillsQa: Boolean(brief.pauseAtStillsQa),
+            guidedSteps: brief.guidedSteps !== false,
+            autoMilestones: reqAutoMilestones,
+            conversationId: convId ?? undefined,
+            payload: {
+              mode: brief.mode ?? 'auto',
+              brief: { ...brief, episodeId: bi.episodeId, topic: bi.topic },
+              autoRender: brief.autoRender !== false && brief.mode === 'auto',
+              guidedSteps: brief.guidedSteps !== false,
+            },
+          }),
+        );
+        return batchJobs[0]?.id ?? null;
+      }
+      if (!trackEpId) return null;
       const qJob = queueManager.enqueue({
         episodeId: trackEpId,
         title: String(brief.topic || brief.title || trackEpId).slice(0, 90),
         engine: briefEngine,
-        kind: isShadiaoHybridWriter ? 'hybrid_writer_local' : 'create_antigravity',
+        kind: isShadiaoOneTurnWriter ? 'hybrid_writer_local' : 'create_antigravity',
         pauseAtStillsQa: Boolean(brief.pauseAtStillsQa),
-        guidedSteps: brief.guidedSteps === true,
+        guidedSteps: brief.guidedSteps !== false,
+        autoMilestones: reqAutoMilestones,
         conversationId: convId ?? undefined,
         payload: {
           mode: brief.mode ?? 'proposal',
           brief: { ...brief, episodeId: trackEpId },
           autoRender: brief.autoRender !== false && brief.mode === 'auto',
-          guidedSteps: brief.guidedSteps === true,
+          guidedSteps: brief.guidedSteps !== false,
         },
       });
       return qJob.id;
     };
     if (!addr || !token) {
-      const queueJobId = isShadiaoHybridWriter ? enqueueHybridOrWatch(null) : null;
+      const queueJobId = isShadiaoOneTurnWriter ? enqueueHybridOrWatch(null) : null;
       return sendJson(res, 200, {
         ok: false,
         fallbackCopy: true,
@@ -2648,8 +2919,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         promptText,
         reason: hasCustomPrompt
           ? 'Studio chạy ngoài Antigravity — đã tạo lệnh mở rộng Engine mới, hãy dán vào chat Antigravity.'
-          : isShadiaoHybridWriter
-            ? 'Studio đã tạo sẵn WRITER_PACK.md & mở Hàng đợi chờ story.dsl. Hãy dán lệnh 1-shot vào Antigravity!'
+          : isShadiaoOneTurnWriter
+            ? 'Studio đã chuẩn bị gói 1-Turn & mở Hàng đợi chờ story.dsl. Hãy dán lệnh vào Antigravity!'
             : 'Studio không chạy bên trong Antigravity nên chưa có địa chỉ kết nối. Đã lưu brief, hãy dán lệnh vào chat.',
       });
     }
@@ -2657,10 +2928,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       const convTitle =
         typeof brief.title === 'string' && brief.title.trim()
           ? brief.title.trim()
-          : `${isShadiaoHybridWriter ? 'Hybrid 1-Shot' : brief.mode === 'auto' ? 'Studio A–Z' : 'Studio'}: ${String(brief.episodeId ?? 'tập mới')}`;
+          : `${batchItems ? `Batch ${batchItems.length} tập` : isShadiaoOneTurnWriter ? 'AGY 1-Turn (~18K)' : brief.mode === 'auto' ? 'Studio A–Z' : 'Studio'}: ${String(brief.episodeId ?? 'tập mới')}`;
       const body: Record<string, unknown> = {
         title: convTitle,
-        model: isShadiaoHybridWriter ? 'flash' : 'pro',
+        model: isShadiaoOneTurnWriter ? 'flash' : 'pro',
         tags: ['studio-ui'],
         prompt: [{ text: promptText }],
       };
@@ -2739,7 +3010,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     if (typeof body.bgm === 'string') next.bgm = body.bgm.trim() || undefined;
     if (typeof body.rate === 'string' && body.rate.trim()) next.rate = body.rate.trim();
     if (typeof body.targetDurationSec === 'number' && Number.isFinite(body.targetDurationSec)) {
-      const d = Math.max(8, Math.min(300, Math.round(body.targetDurationSec)));
+      const d = Math.max(8, Math.min(1200, Math.round(body.targetDurationSec)));
       next.targetDurationSec = d;
       next.maxDurationSec = d <= 60 ? Math.min(59.5, d) : d;
     }
@@ -2748,7 +3019,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     if (body.configPatch && typeof body.configPatch === 'object' && !Array.isArray(body.configPatch)) {
       for (const [dotPath, val] of Object.entries(body.configPatch as Record<string, unknown>)) {
         if (dotPath === 'targetDurationSec' && typeof val === 'number' && Number.isFinite(val)) {
-          const d = Math.max(8, Math.min(300, Math.round(val)));
+          const d = Math.max(8, Math.min(1200, Math.round(val)));
           next.targetDurationSec = d;
           next.maxDurationSec = d <= 60 ? Math.min(59.5, d) : d;
         } else {
@@ -2757,7 +3028,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       }
     }
 
-    if (Array.isArray(body.cast)) {
+    if (Array.isArray(body.cast) || (body.cast && typeof body.cast === 'object')) {
       next.cast = body.cast;
     }
     if (Array.isArray(body.aiAnchors)) {
@@ -3297,12 +3568,25 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
   const qResumeMatch = /^\/api\/queue\/([^/]+)\/resume$/.exec(path);
   if (method === 'POST' && qResumeMatch) {
-    const body = (await readBody(req).catch(() => ({}))) as { retryStepIndex?: unknown };
+    const body = (await readBody(req).catch(() => ({}))) as {
+      retryStepIndex?: unknown;
+      briefPatch?: unknown;
+      resetDownstream?: unknown;
+    };
     const retryStepIndex =
       typeof body.retryStepIndex === 'number' && Number.isFinite(body.retryStepIndex)
         ? body.retryStepIndex
         : undefined;
-    const out = queueManager.resumeJob(decodeURIComponent(qResumeMatch[1]), { retryStepIndex });
+    const briefPatch =
+      body.briefPatch && typeof body.briefPatch === 'object' && !Array.isArray(body.briefPatch)
+        ? (body.briefPatch as Record<string, unknown>)
+        : undefined;
+    const resetDownstream = typeof body.resetDownstream === 'boolean' ? body.resetDownstream : undefined;
+    const out = queueManager.resumeJob(decodeURIComponent(qResumeMatch[1]), {
+      retryStepIndex,
+      briefPatch,
+      resetDownstream,
+    });
     return sendJson(res, out.ok ? 200 : 400, out);
   }
 
@@ -3322,6 +3606,18 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
   if (method === 'GET' && qLogMatch) {
     const id = decodeURIComponent(qLogMatch[1]);
     return sendJson(res, 200, { ok: true, jobId: id, log: queueManager.getJobLog(id) });
+  }
+
+  const qStepAutoMatch = /^\/api\/queue\/([^/]+)\/step-auto$/.exec(path);
+  if (method === 'POST' && qStepAutoMatch) {
+    const id = decodeURIComponent(qStepAutoMatch[1]);
+    const body = (await readBody(req).catch(() => ({}))) as { milestoneKey?: string; auto?: boolean };
+    const mk = body.milestoneKey;
+    if (mk !== 'story' && mk !== 'audio' && mk !== 'assets' && mk !== 'stills') {
+      return sendJson(res, 400, { ok: false, error: 'milestoneKey không hợp lệ' });
+    }
+    const out = queueManager.setJobMilestoneAuto(id, mk, Boolean(body.auto));
+    return sendJson(res, out.ok ? 200 : 400, out);
   }
 
   const qDelMatch = /^\/api\/queue\/([^/]+)$/.exec(path);
@@ -4953,6 +5249,11 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
   }
 
   // ---- Shadiao Bear Global Asset Vault & Pre-Render Casting Deck APIs ----
+  if (method === 'GET' && path === '/api/3d/set-kits') {
+    const kits = listAllSetKits();
+    return sendJson(res, 200, { ok: true, total: kits.length, kits });
+  }
+
   if (method === 'GET' && path === '/api/shadiao/vault') {
     const category = (url.searchParams.get('category') || undefined) as VaultAssetCategory | undefined;
     const genre = (url.searchParams.get('genre') || undefined) as ShadiaoGenre | undefined;
@@ -5061,7 +5362,407 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     return sendJson(res, 200, { ok: true, episodeId, script: compiled, manifest, lint, distilledMeta });
   }
 
-  const castingMatch = /^\/api\/episodes\/([^/]+)\/casting-deck(?:\/(select|generate|update-scene|confirm))?$/.exec(path);
+  const stepInspectMatch = /^\/api\/episodes\/([^/]+)\/step-inspect$/.exec(path);
+  if (method === 'GET' && stepInspectMatch) {
+    const epId = decodeURIComponent(stepInspectMatch[1]);
+    if (!ID_RE.test(epId)) return sendJson(res, 400, { ok: false, error: 'Mã tập không hợp lệ' });
+    const epDir = resolve(OUTPUT_DIR, epId);
+    const dslPath = resolve(epDir, 'story.dsl');
+    const scriptPath = resolve(epDir, 'script.json');
+    const timelinePath = resolve(epDir, 'timeline.json');
+    const deckPath = resolve(epDir, 'casting_deck.json');
+    const qaMetricsPath = resolve(epDir, 'qa_metrics.json');
+    const qaVerdictPath = resolve(epDir, 'qa_verdict.json');
+    const audioMasteredPath = resolve(epDir, 'audio_mastered.mp3');
+    const voiceoverPath = resolve(epDir, 'voiceover.mp3');
+    const stillsPath = resolve(epDir, 'stills_qa.jpg');
+    const finalPath = resolve(epDir, 'final.mp4');
+
+    const dslText = existsSync(dslPath) ? readFileSync(dslPath, 'utf8') : '';
+    const scriptObj = existsSync(scriptPath) ? readJson<CompiledShadiaoScript>(scriptPath) : null;
+    const tlObj = existsSync(timelinePath)
+      ? readJson<{
+          totalDurationSec?: number;
+          scenes?: Array<{ id?: number; startSec?: number; endSec?: number; narration?: string; speaker?: string }>;
+        }>(timelinePath)
+      : null;
+    const deck = existsSync(deckPath) ? readJson<CastingDeckManifest>(deckPath) : null;
+    const qaMetrics = existsSync(qaMetricsPath) ? readJson<Record<string, unknown>>(qaMetricsPath) : null;
+    const qaVerdict = existsSync(qaVerdictPath) ? readJson<Record<string, unknown>>(qaVerdictPath) : null;
+
+    const tlSceneById = new Map((tlObj?.scenes ?? []).map((s) => [s.id, s]));
+    const scenes = (scriptObj?.scenes ?? []).map((sc) => {
+      const tls = tlSceneById.get(sc.id);
+      return {
+        id: sc.id,
+        beat: sc.beat,
+        speaker: sc.speaker,
+        voiceId: scriptObj?.voice_defaults?.[sc.speaker] ?? '',
+        narration: sc.narration,
+        bgId: sc.shadiaoShot?.bgId ?? sc.location,
+        camera: sc.shadiaoShot?.camera ?? sc.camera,
+        vfx: sc.shadiaoShot?.vfx ?? [],
+        approved: Boolean(sc.shadiaoShot?.approved),
+        startSec: tls?.startSec ?? null,
+        endSec: tls?.endSec ?? null,
+        actors: (sc.shadiaoShot?.actors ?? []).map((a) => ({
+          id: a.id,
+          name: scriptObj?.shadiao?.characters?.[a.id]?.name ?? a.id,
+          emotion: a.emotion,
+          action: a.action,
+          facePreset: a.facePreset ?? '',
+          bearFlip: Boolean(a.bearFlip),
+        })),
+      };
+    });
+
+    const audioFile = existsSync(audioMasteredPath)
+      ? 'audio_mastered.mp3'
+      : existsSync(voiceoverPath)
+        ? 'voiceover.mp3'
+        : null;
+
+    return sendJson(res, 200, {
+      ok: true,
+      episodeId: epId,
+      hasDsl: Boolean(dslText),
+      dslText,
+      title: scriptObj?.title ?? epId,
+      engine: scriptObj?.engine ?? 'shadiao-bear',
+      language: scriptObj?.language ?? 'vi',
+      genre: scriptObj?.shadiao?.genre ?? '',
+      aspectRatio: scriptObj?.shadiao?.aspectRatio ?? '',
+      faceStyle: scriptObj?.shadiao?.faceStyle ?? '',
+      bgm: scriptObj?.bgm ?? '',
+      rate: (() => {
+        const raw = (scriptObj as unknown as { rate?: unknown } | null)?.rate;
+        if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+        if (typeof raw === 'string') {
+          const m = raw.trim().match(/^([+-]?\d+(?:\.\d+)?)%$/);
+          if (m) return Number((1 + Number(m[1]) / 100).toFixed(2));
+        }
+        return 1.0;
+      })(),
+      voiceDefaults: scriptObj?.voice_defaults ?? {},
+      characters: Object.values(scriptObj?.shadiao?.characters ?? {}),
+      backgrounds: Object.values(scriptObj?.shadiao?.backgrounds ?? {}),
+      scenes,
+      audioUrl: audioFile ? `/media/output/${encodeURIComponent(epId)}/${audioFile}` : null,
+      durationSec: tlObj?.totalDurationSec ?? null,
+      shortsSafe:
+        typeof tlObj?.totalDurationSec === 'number'
+          ? ((scriptObj as { targetDurationSec?: number } | null)?.targetDurationSec ?? 60) <= 60
+            ? tlObj.totalDurationSec <= 59.5
+            : true
+          : null,
+      stillsUrl: existsSync(stillsPath) ? `/media/output/${encodeURIComponent(epId)}/stills_qa.jpg` : null,
+      finalUrl: existsSync(finalPath) ? `/media/output/${encodeURIComponent(epId)}/final.mp4` : null,
+      storyChatUrl: deck?.storyChatUrl ?? null,
+      deck,
+      qaMetrics,
+      qaVerdict,
+    });
+  }
+
+  const storyEditMatch = /^\/api\/episodes\/([^/]+)\/story-edit$/.exec(path);
+  if (method === 'POST' && storyEditMatch) {
+    const epId = decodeURIComponent(storyEditMatch[1]);
+    if (!ID_RE.test(epId)) return sendJson(res, 400, { ok: false, error: 'Mã tập không hợp lệ' });
+    const epDir = resolve(OUTPUT_DIR, epId);
+    const body = (await readBody(req).catch(() => ({}))) as {
+      dslText?: string;
+      title?: string;
+      genre?: string;
+      aspectRatio?: string;
+      scenes?: Array<{ id: number; narration?: string; speaker?: string }>;
+    };
+    const dslPath = resolve(epDir, 'story.dsl');
+    const scriptPath = resolve(epDir, 'script.json');
+    if (typeof body.dslText === 'string' && body.dslText.trim()) {
+      mkdirSync(epDir, { recursive: true });
+      writeFileSync(dslPath, body.dslText.trim(), 'utf8');
+      const prevScript = existsSync(scriptPath) ? readJson<CompiledShadiaoScript>(scriptPath) : null;
+      const comp = await compileDslFromDisk(epId, {
+        language: prevScript?.language ?? 'vi',
+        shadiao: prevScript?.shadiao ?? {},
+      });
+      return sendJson(res, 200, { ok: true, recompiled: true, scenes: comp.scenes, lintIssues: comp.lintIssues });
+    }
+    if (!existsSync(scriptPath)) {
+      return sendJson(res, 404, { ok: false, error: 'Chưa có script.json' });
+    }
+    const sc = readJson<CompiledShadiaoScript>(scriptPath);
+    if (!sc) return sendJson(res, 404, { ok: false, error: 'Không đọc được script.json' });
+    if (typeof body.title === 'string' && body.title.trim()) sc.title = body.title.trim();
+    if (sc.shadiao) {
+      if (typeof body.genre === 'string' && ['xianxia', 'xuanhuan', 'zombie', 'modern'].includes(body.genre.trim())) {
+        sc.shadiao.genre = body.genre.trim() as ShadiaoGenre;
+      }
+      if (typeof body.aspectRatio === 'string' && ['9:16', '16:9', '9:16-letterbox'].includes(body.aspectRatio.trim())) {
+        sc.shadiao.aspectRatio = body.aspectRatio.trim() as ShadiaoAspectRatio;
+      }
+    }
+    if (Array.isArray(body.scenes)) {
+      for (const patch of body.scenes) {
+        const target = sc.scenes.find((s) => s.id === Number(patch.id));
+        if (!target) continue;
+        if (typeof patch.narration === 'string' && patch.narration.trim()) target.narration = patch.narration.trim();
+        if (typeof patch.speaker === 'string' && patch.speaker.trim()) target.speaker = patch.speaker.trim();
+      }
+    }
+    writeFileSync(scriptPath, JSON.stringify(sc, null, 2), 'utf8');
+    return sendJson(res, 200, { ok: true, recompiled: false, scenes: sc.scenes.length });
+  }
+
+  const audioEditMatch = /^\/api\/episodes\/([^/]+)\/audio-edit$/.exec(path);
+  if (method === 'POST' && audioEditMatch) {
+    const epId = decodeURIComponent(audioEditMatch[1]);
+    if (!ID_RE.test(epId)) return sendJson(res, 400, { ok: false, error: 'Mã tập không hợp lệ' });
+    const epDir = resolve(OUTPUT_DIR, epId);
+    const scriptPath = resolve(epDir, 'script.json');
+    if (!existsSync(scriptPath)) {
+      return sendJson(res, 404, { ok: false, error: 'Chưa có script.json' });
+    }
+    const sc = readJson<CompiledShadiaoScript & { rate?: string }>(scriptPath);
+    if (!sc) return sendJson(res, 404, { ok: false, error: 'Không đọc được script.json' });
+
+    const body = (await readBody(req).catch(() => ({}))) as {
+      bgm?: string;
+      rate?: number | string;
+      voiceDefaults?: Record<string, string>;
+      scenes?: Array<{ id: number; narration?: string }>;
+      autoPickVoiceAndBgm?: boolean;
+      jobId?: string;
+      rerunAudio?: boolean;
+      audioStepIndex?: number;
+    };
+
+    if (body.autoPickVoiceAndBgm) {
+      const lang: 'vi' | 'en' = String(sc.language ?? 'vi').toLowerCase().startsWith('en') ? 'en' : 'vi';
+      const topicHint = `${sc.title ?? ''} ${(sc.scenes ?? []).slice(0, 3).map((s) => s.narration ?? '').join(' ')}`.trim();
+      const recVoice = recommendVoiceForTopic(topicHint, lang);
+      sc.voice_defaults = sc.voice_defaults ?? { narrator: recVoice.id };
+      sc.voice_defaults.narrator = recVoice.id;
+      if (recVoice.recommendedRate) sc.rate = recVoice.recommendedRate;
+      try {
+        const bgmMatch = await ensureBgmForTopic(topicHint || (sc.shadiao?.genre ?? 'modern'), sc.engine ?? 'shadiao-bear');
+        if (bgmMatch?.filename) sc.bgm = bgmMatch.filename;
+      } catch {
+        // non-fatal
+      }
+    } else {
+      if (typeof body.bgm === 'string' && body.bgm.trim()) {
+        sc.bgm = body.bgm.trim();
+      }
+      if (typeof body.rate === 'number' && Number.isFinite(body.rate) && body.rate >= 0.7 && body.rate <= 1.5) {
+        const pct = Math.round((body.rate - 1) * 100);
+        sc.rate = `${pct >= 0 ? '+' : ''}${pct}%`;
+      } else if (typeof body.rate === 'string' && /^[+-]?\d+(?:\.\d+)?%$/.test(body.rate.trim())) {
+        sc.rate = body.rate.trim();
+      }
+      if (body.voiceDefaults && typeof body.voiceDefaults === 'object') {
+        sc.voice_defaults = { ...(sc.voice_defaults ?? {}) };
+        for (const [k, v] of Object.entries(body.voiceDefaults)) {
+          if (typeof v === 'string' && v.trim()) {
+            sc.voice_defaults[k] = v.trim();
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(body.scenes)) {
+      for (const patch of body.scenes) {
+        const target = sc.scenes.find((s) => s.id === Number(patch.id));
+        if (!target) continue;
+        if (typeof patch.narration === 'string' && patch.narration.trim()) {
+          target.narration = patch.narration.trim();
+        }
+      }
+    }
+
+    writeFileSync(scriptPath, JSON.stringify(sc, null, 2), 'utf8');
+
+    let reQueuedJobId: string | null = null;
+    if (body.rerunAudio && typeof body.jobId === 'string' && body.jobId.trim()) {
+      const qj = queueManager.getJob(body.jobId.trim());
+      if (qj) {
+        const idx =
+          typeof body.audioStepIndex === 'number' && Number.isFinite(body.audioStepIndex)
+            ? body.audioStepIndex
+            : qj.steps.findIndex((s) => s.milestoneKey === 'audio' || /audio/i.test(s.id));
+        if (idx >= 0) {
+          const r = queueManager.resumeJob(qj.id, { retryStepIndex: idx });
+          if (r.ok) reQueuedJobId = qj.id;
+        }
+      }
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      bgm: sc.bgm,
+      rate: sc.rate ?? 1.0,
+      voiceDefaults: sc.voice_defaults,
+      reQueuedJobId,
+    });
+  }
+
+  if (method === 'GET' && path === '/api/threejs/char-vault') {
+    const idx = loadCharVaultIndex();
+    const kind = url.searchParams.get('kind') || '';
+    const items = kind ? idx.items.filter((it) => it.kind === kind) : idx.items;
+    return sendJson(res, 200, {
+      ok: true,
+      items: items.map((it) => ({
+        ...it,
+        filePath: `workspace/assets/3d_char_vault/${it.relPath}`,
+        previewPath: `workspace/assets/3d_char_vault/${it.relPath}`,
+      })),
+      builtinCatalog: getBuiltinCharCatalog(),
+    });
+  }
+
+  async function rewriteCastingPromptWithAi(opts: {
+    engine: 'threejs-2d3d' | 'shadiao-bear';
+    slotType: string;
+    label: string;
+    genre?: string;
+    styleMode?: string;
+    currentPrompt: string;
+    instruction: string;
+    paperCutOutline?: boolean;
+    artStyle?: string;
+    storyChatUrl?: string;
+  }): Promise<{
+    rewrittenPrompt: string;
+    summaryVi: string;
+    providerUsed: 'gemini_api' | 'gemini_web' | 'local_merge';
+    modelUsed: string;
+  }> {
+    const cleanInstruction = opts.instruction.trim();
+    const basePrompt = opts.currentPrompt.trim();
+    const profile = resolveVisualStyleProfile(opts.engine, opts.styleMode);
+    const styleLock =
+      opts.engine === 'threejs-2d3d'
+        ? [
+            opts.paperCutOutline ? profile.rewriteLockCharacter : profile.rewriteLockBackground,
+            opts.artStyle ? `Art direction note: ${opts.artStyle}.` : '',
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : [
+            `Genre: ${opts.genre || 'modern'}.`,
+            opts.slotType === 'character' ? profile.rewriteLockCharacter : profile.rewriteLockBackground,
+          ].join(' ');
+
+    const llmPrompt = [
+      `You are an expert English Image Prompt Director for Gemini Image Generation (Nano Banana 2 / Gemini Image).`,
+      `Slot: "${opts.label}" (type: ${opts.slotType}).`,
+      styleLock,
+      `CURRENT ENGLISH PROMPT:\n"""\n${basePrompt || opts.label}\n"""`,
+      `USER EDIT REQUEST (Vietnamese or English):\n"""\n${cleanInstruction}\n"""`,
+      `TASK: Rewrite the CURRENT ENGLISH PROMPT to accurately and vividly apply the USER EDIT REQUEST while preserving the character identity, composition, and ALL critical art-direction/background locks above.`,
+      `If the user asks to change clothing, color, expression, pose, props, or lighting, update or replace any conflicting parts of the current prompt cleanly.`,
+      `Return STRICT JSON only (no markdown fences):`,
+      `{"rewrittenPrompt":"<single clean English image generation prompt, 35-95 words>","summaryVi":"<1 short Vietnamese sentence summarizing what was changed>"}`,
+    ].join('\n\n');
+
+    const parseJsonResult = (raw: string): { rewrittenPrompt: string; summaryVi: string } | null => {
+      const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        try {
+          const parsed = JSON.parse(cleaned.slice(start, end + 1)) as {
+            rewrittenPrompt?: string;
+            summaryVi?: string;
+          };
+          if (typeof parsed.rewrittenPrompt === 'string' && parsed.rewrittenPrompt.trim().length > 10) {
+            return {
+              rewrittenPrompt: parsed.rewrittenPrompt.trim(),
+              summaryVi:
+                typeof parsed.summaryVi === 'string' && parsed.summaryVi.trim()
+                  ? parsed.summaryVi.trim()
+                  : `Đã cập nhật prompt theo yêu cầu: "${cleanInstruction}"`,
+            };
+          }
+        } catch {
+          // fall through
+        }
+      }
+      return null;
+    };
+
+    // 1. Primary: Gemini 3.x REST API (fast ~1-2s, reads active model from TrendSettings)
+    const settings = readTrendSettings();
+    const apiKey = (process.env.GEMINI_API_KEY || settings.geminiApiKey || '').trim();
+    if (apiKey) {
+      const configured = (settings.geminiVisionModel || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
+      const candidates = [...new Set([configured, 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.1-flash-lite'])];
+      for (const model of candidates) {
+        try {
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: llmPrompt }] }],
+                generationConfig: { temperature: 0.25, responseMimeType: 'application/json' },
+              }),
+              signal: AbortSignal.timeout(18_000),
+            },
+          );
+          if (!resp.ok) continue;
+          const json = (await resp.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+          const parsed = parseJsonResult(rawText);
+          if (parsed) {
+            return {
+              ...parsed,
+              providerUsed: 'gemini_api',
+              modelUsed: model,
+            };
+          }
+        } catch {
+          // try next fallback model
+        }
+      }
+    }
+
+    // 2. Fallback: Gemini Web Free ($0)
+    try {
+      const webRes = await sendToGeminiWeb({
+        prompt: llmPrompt,
+        followUp: false,
+        timeoutMs: 45_000,
+      });
+      const parsed = parseJsonResult(webRes.text || '');
+      if (parsed) {
+        return {
+          ...parsed,
+          providerUsed: 'gemini_web',
+          modelUsed: 'Gemini Web Free',
+        };
+      }
+    } catch {
+      // fall through to deterministic local merge
+    }
+
+    // 3. Offline fallback: deterministic merge so user is never blocked
+    const merged = basePrompt
+      ? `${basePrompt.replace(/[.\s]+$/, '')}. Edit adjustments: ${cleanInstruction}.`
+      : `${opts.label}, ${cleanInstruction}`;
+    return {
+      rewrittenPrompt: merged,
+      summaryVi: `Đã ghép trực tiếp ghi chú sửa vào prompt (chưa có kết nối Gemini API/Web).`,
+      providerUsed: 'local_merge',
+      modelUsed: 'local',
+    };
+  }
+
+  const castingMatch = /^\/api\/episodes\/([^/]+)\/casting-deck(?:\/(select|generate|rewrite-prompt|design-vector|regen-sheet|update-scene|approve|confirm|vfx-edit))?$/.exec(path);
   if (castingMatch) {
     const epId = decodeURIComponent(castingMatch[1]);
     const subAction = castingMatch[2];
@@ -5069,9 +5770,398 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const epDir = resolve(OUTPUT_DIR, epId);
     const scriptPath = resolve(epDir, 'script.json');
     if (!existsSync(scriptPath)) return sendJson(res, 404, { ok: false, error: 'Chưa tìm thấy script.json của tập' });
-    const scriptObj = JSON.parse(readFileSync(scriptPath, 'utf8')) as CompiledShadiaoScript;
+    const rawScript = JSON.parse(readFileSync(scriptPath, 'utf8')) as Record<string, unknown>;
+
+    // ── THREE.JS 2D-IN-3D CASTING DECK ADAPTER (Pillar 3) ──────────────────────
+    if (rawScript.engine === 'threejs-2d3d') {
+      const planPath = resolve(epDir, 'world_plan.json');
+      const deckPath = resolve(epDir, 'casting_deck.json');
+      const plan: CompiledWorldPlan = existsSync(planPath)
+        ? (JSON.parse(readFileSync(planPath, 'utf8')) as CompiledWorldPlan)
+        : ({
+            version: '4.0-declarative',
+            worldId: String(rawScript.worldId || epId),
+            aspectRatio: rawScript.aspectRatio === '16:9' ? '16:9' : '9:16',
+            characterStyle: rawScript.characterStyle === 'ai_25d' ? 'ai_25d' : rawScript.characterStyle === 'ai_stickman' ? 'ai_stickman' : 'vector_pro',
+            stages: [],
+            setKits: {},
+            props: [],
+            crowds: [],
+            callouts: [],
+            sceneActorTransforms: {},
+            cameraPlans: {},
+            assetSlots: [],
+            customProps: [],
+            solverReport: { totalObjects: 0, overlapCount: 0, ungroundedCount: 0, frustumClampedActors: 0 },
+          } as CompiledWorldPlan);
+
+      const savedDeck = existsSync(deckPath)
+        ? (JSON.parse(readFileSync(deckPath, 'utf8')) as Record<string, unknown>)
+        : {};
+      const castMap = (rawScript.cast && typeof rawScript.cast === 'object' && !Array.isArray(rawScript.cast)
+        ? (rawScript.cast as Record<string, Record<string, unknown>>)
+        : {});
+
+      const buildThreeJsManifest = (checkAlphaNow = false) => {
+        const prevSlotsArr = Array.isArray(savedDeck.slots)
+          ? (savedDeck.slots as Array<Record<string, unknown>>)
+          : [];
+        const prevApprovedByKey = new Map<string, boolean>();
+        for (const ps of prevSlotsArr) {
+          if (typeof ps.slotKey === 'string') prevApprovedByKey.set(ps.slotKey, Boolean(ps.approved));
+        }
+
+        const uiSlots = (plan.assetSlots || []).map((s) => {
+          const absOut = resolve(epDir, s.relPath);
+          const fileExists = existsSync(absOut);
+          let alphaOk = s.paperCutOutline ? s.alphaOk : true;
+          let alphaError = s.alphaError;
+          if (s.paperCutOutline && fileExists && (checkAlphaNow || alphaOk === undefined)) {
+            const chk = verifyPngAlphaQuality(absOut);
+            alphaOk = chk.alphaOk;
+            alphaError = chk.alphaOk ? undefined : chk.error || 'Thiếu nền trong suốt (4 góc không trong suốt)';
+            s.alphaOk = alphaOk;
+            s.alphaError = alphaError;
+          }
+          const castMeta = s.slotType === 'cast' ? castMap[s.refId] || {} : {};
+          const tier =
+            fileExists && alphaOk !== false
+              ? 'REUSE_EXACT'
+              : s.vaultSource === 'suggested'
+                ? 'SUGGEST_REMIX'
+                : 'GENERATE_NEW';
+          return {
+            slotKey: s.slotKey,
+            slotType: s.slotType,
+            id: s.refId,
+            stageId: s.stageId,
+            label: s.label,
+            description: s.prompt,
+            suggestedPrompt: s.prompt,
+            editNotes: typeof (s.meta as Record<string, unknown> | undefined)?.editNotes === 'string'
+              ? String((s.meta as Record<string, unknown>).editNotes)
+              : '',
+            selectedFilePath: fileExists ? `workspace/output/${epId}/${s.relPath}` : '',
+            selectedAssetId: s.vaultId || s.refId,
+            selectedSource: s.vaultSource === 'reused' ? 'vault_reused' : fileExists ? 'ai_generated' : 'pending',
+            tier,
+            confidence: fileExists && alphaOk !== false ? 1.0 : s.vaultScore ?? 0,
+            paperCutOutline: Boolean(s.paperCutOutline),
+            alphaOk: s.paperCutOutline ? Boolean(alphaOk) : true,
+            alphaError,
+            vaultId: s.vaultId,
+            vaultSource: s.vaultSource,
+            saveToVault: s.saveToVault !== false,
+            approved: prevApprovedByKey.get(s.slotKey) ?? false,
+            characterStyle: (castMeta.characterStyle as string) || plan.characterStyle || 'vector_pro',
+            species: (castMeta.species as string) || (s.meta?.species as string) || 'human',
+            outfit: (castMeta.outfit as string) || (s.meta?.outfit as string) || 'hoodie',
+            hairStyle: (castMeta.hairStyle as string) || (s.meta?.hairStyle as string) || 'side_part',
+            hat: (castMeta.hat as string) || '',
+            facialHair: (castMeta.facialHair as string) || '',
+            heldItem: (castMeta.heldItem as string) || '',
+            voiceId: (castMeta.voice as string) || '',
+          };
+        });
+
+        const reusedCount = uiSlots.filter((x) => x.tier === 'REUSE_EXACT').length;
+        const remixCount = uiSlots.filter((x) => x.tier === 'SUGGEST_REMIX').length;
+        const needsGenerateCount = uiSlots.filter((x) => x.tier === 'GENERATE_NEW').length;
+
+        return {
+          version: '5.0-threejs',
+          episodeId: epId,
+          engine: 'threejs-2d3d',
+          characterStyle: plan.characterStyle || 'vector_pro',
+          storyChatUrl: typeof savedDeck.storyChatUrl === 'string' ? savedDeck.storyChatUrl : undefined,
+          summary: {
+            totalSlots: uiSlots.length,
+            reusedCount,
+            remixCount,
+            needsGenerateCount,
+          },
+          slots: uiSlots,
+        };
+      };
+
+      if (method === 'GET' && !subAction) {
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        const manifest = buildThreeJsManifest(forceRefresh || true);
+        writeFileSync(planPath, JSON.stringify(plan, null, 2), 'utf8');
+        const scenesSummary = (Array.isArray(rawScript.scenes) ? rawScript.scenes : []).map((sc: Record<string, unknown>) => ({
+          id: sc.id,
+          beat: sc.beat,
+          speaker: sc.speaker,
+          dialogueActor: sc.dialogueActor,
+          narration: sc.narration,
+          camera: sc.camera,
+          approved: true,
+        }));
+        const boardPath = resolve(epDir, 'director_board.json');
+        let directorBoard = plan.directorBoard || null;
+        if (!directorBoard && existsSync(boardPath)) {
+          try {
+            directorBoard = JSON.parse(readFileSync(boardPath, 'utf8'));
+          } catch {
+            directorBoard = null;
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          engine: 'threejs-2d3d',
+          manifest,
+          directorBoard,
+          scenes: scenesSummary,
+          facePresets: [],
+          builtinCatalog: getBuiltinCharCatalog(),
+          castingConfirmed: Boolean(rawScript.castingConfirmed),
+          stillsExists: existsSync(resolve(epDir, 'stills_qa.jpg')),
+          sheetUrl: existsSync(resolve(epDir, 'bang_nhan_vat.png'))
+            ? `/api/episodes/${encodeURIComponent(epId)}/file/bang_nhan_vat.png`
+            : null,
+          vectorCast: Object.entries(castMap).map(([id, c]) => ({
+            id,
+            displayName: String(c.displayName || c.name || id),
+            role: String(c.role || ''),
+            bodyType: String(c.bodyType || 'normal'),
+            color: String(c.color || '#2563eb'),
+            hairColor: String(c.hairColor || '#1e293b'),
+            outfit: String(c.outfit || 'hoodie'),
+            hairStyle: String(c.hairStyle || 'side_part'),
+            hat: String(c.hat || ''),
+            facialHair: String(c.facialHair || ''),
+            heldItem: String(c.heldItem || ''),
+            hasGlasses: Boolean(c.hasGlasses),
+            species: String(c.species || 'human'),
+            characterStyle: String(c.characterStyle || plan.characterStyle || 'vector_pro'),
+          })),
+          customCharPartsCount: Object.keys(plan.customCharParts || {}).length,
+        });
+      }
+
+      if (method === 'POST' && subAction === 'design-vector') {
+        const body = await readBody(req);
+        const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
+        const castId = typeof body.castId === 'string' && body.castId.trim() ? body.castId.trim() : undefined;
+        const designed = await designVectorCastWithGeminiWeb({
+          episodeId: epId,
+          epDir,
+          instruction: instruction || undefined,
+          castId,
+        });
+        return sendJson(res, designed.ok ? 200 : 400, {
+          ...designed,
+          sheetUrl: existsSync(resolve(epDir, 'bang_nhan_vat.png'))
+            ? `/api/episodes/${encodeURIComponent(epId)}/file/bang_nhan_vat.png`
+            : null,
+        });
+      }
+
+      if (method === 'POST' && subAction === 'regen-sheet') {
+        const sh = regenerateCharacterSheet(epDir);
+        return sendJson(res, sh.ok ? 200 : 500, {
+          ok: sh.ok,
+          error: sh.error,
+          sheetUrl: sh.ok ? `/api/episodes/${encodeURIComponent(epId)}/file/bang_nhan_vat.png` : null,
+        });
+      }
+
+      if (method === 'POST' && subAction === 'select') {
+        const body = await readBody(req);
+        const slotKey = String(body.slotKey || '');
+        const slot = (plan.assetSlots || []).find((s) => s.slotKey === slotKey);
+        if (!slot) return sendJson(res, 404, { ok: false, error: `Không tìm thấy slot "${slotKey}"` });
+        const absOut = resolve(epDir, slot.relPath);
+        mkdirSync(resolve(absOut, '..'), { recursive: true });
+
+        if (typeof body.suggestedPrompt === 'string' && body.suggestedPrompt.trim()) {
+          slot.prompt = body.suggestedPrompt.trim();
+        }
+        if (slot.slotType === 'cast' && castMap[slot.refId]) {
+          const cm = castMap[slot.refId];
+          for (const k of ['characterStyle', 'species', 'outfit', 'hairStyle', 'hat', 'facialHair', 'heldItem'] as const) {
+            if (typeof body[k] === 'string') cm[k] = body[k];
+          }
+          if (typeof body.voiceId === 'string' && body.voiceId) cm.voice = body.voiceId;
+          writeFileSync(scriptPath, JSON.stringify(rawScript, null, 2), 'utf8');
+        }
+
+        if (typeof body.uploadDataUrl === 'string' && body.uploadDataUrl.startsWith('data:image/')) {
+          const m = /^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i.exec(body.uploadDataUrl);
+          if (m) {
+            const rawTmp = resolve(epDir, '.raw_paint', `${slot.slotKey.replace(/[^a-z0-9_]/gi, '_')}_upload.png`);
+            mkdirSync(resolve(rawTmp, '..'), { recursive: true });
+            writeFileSync(rawTmp, Buffer.from(m[2], 'base64'));
+            if (slot.paperCutOutline) {
+              const cut = runPaperCutProcessor(rawTmp, absOut, { outlinePx: 4, extractRigMeta: slot.slotType === 'cast' });
+              slot.alphaOk = cut.alphaOk;
+              slot.alphaError = cut.alphaOk ? undefined : cut.error;
+              slot.status = cut.alphaOk ? 'painted' : 'failed';
+              if (cut.rigMetaPath) slot.rigMetaPath = slot.relPath.replace(/\.png$/i, '.rig.json');
+            } else {
+              writeFileSync(absOut, readFileSync(rawTmp));
+              slot.alphaOk = true;
+              slot.status = 'painted';
+            }
+          }
+        } else if (typeof body.assetId === 'string' && body.assetId.trim()) {
+          const entry = getCharVaultEntry(body.assetId.trim());
+          if (!entry) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy asset trong Kho 3D' });
+          cpSync(getCharVaultAbsPath(entry), absOut);
+          if (entry.rigMetaRelPath) {
+            const rigSrc = resolve(CHAR_VAULT_ROOT, entry.rigMetaRelPath);
+            if (existsSync(rigSrc)) {
+              cpSync(rigSrc, absOut.replace(/\.png$/i, '.rig.json'));
+              slot.rigMetaPath = slot.relPath.replace(/\.png$/i, '.rig.json');
+            }
+          }
+          slot.vaultId = entry.id;
+          slot.vaultSource = 'reused';
+          slot.alphaOk = true;
+          slot.alphaError = undefined;
+          slot.status = 'painted';
+          incrementVaultUsage(entry.id);
+        }
+
+        if (body.saveCurrentToVault === true && existsSync(absOut) && (slot.slotType === 'cast' || slot.slotType === 'cutout')) {
+          const rigAbs = absOut.replace(/\.png$/i, '.rig.json');
+          const saved = saveImageAssetToVault({
+            id: sanitizeVaultId(String(body.vaultId || slot.vaultId || `${slot.slotType}_${plan.worldId}_${slot.refId}`)),
+            kind: slot.slotType === 'cast' ? 'standee' : 'cutout',
+            name: slot.label,
+            srcPngPath: absOut,
+            srcRigJsonPath: existsSync(rigAbs) ? rigAbs : undefined,
+            tags: slot.tags,
+            species: (slot.meta?.species as CastSpecies) || undefined,
+            outfit: (slot.meta?.outfit as string) || undefined,
+            hairStyle: (slot.meta?.hairStyle as string) || undefined,
+            prompt: slot.prompt,
+          });
+          slot.vaultId = saved.entry.id;
+          slot.vaultSource = 'reused';
+        }
+
+        syncPlanAssetsToScriptAndDeck(epDir, plan, typeof savedDeck.storyChatUrl === 'string' ? savedDeck.storyChatUrl : undefined, epId);
+        return sendJson(res, 200, { ok: true, manifest: buildThreeJsManifest(false) });
+      }
+
+      if (method === 'POST' && subAction === 'rewrite-prompt') {
+        const body = await readBody(req);
+        const slotKey = String(body.slotKey || '');
+        const instruction = String(body.instruction || '').trim();
+        const slot = (plan.assetSlots || []).find((s) => s.slotKey === slotKey);
+        if (!slot) return sendJson(res, 404, { ok: false, error: `Không tìm thấy slot "${slotKey}"` });
+        if (!instruction) {
+          return sendJson(res, 400, { ok: false, error: 'Hãy nhập yêu cầu sửa (tiếng Việt hoặc tiếng Anh) trước khi bấm AI viết lại Prompt' });
+        }
+        const currentPrompt =
+          typeof body.currentPrompt === 'string' && body.currentPrompt.trim()
+            ? body.currentPrompt.trim()
+            : slot.prompt;
+        const rewritten = await rewriteCastingPromptWithAi({
+          engine: 'threejs-2d3d',
+          slotType: slot.slotType,
+          label: slot.label,
+          styleMode: plan.characterStyle,
+          currentPrompt,
+          instruction,
+          paperCutOutline: Boolean(slot.paperCutOutline),
+          artStyle: plan.artStyle,
+          storyChatUrl: typeof savedDeck.storyChatUrl === 'string' ? savedDeck.storyChatUrl : undefined,
+        });
+        slot.meta = { ...(slot.meta || {}), editNotes: instruction };
+        writeFileSync(planPath, JSON.stringify(plan, null, 2), 'utf8');
+        return sendJson(res, 200, {
+          ok: true,
+          rewrittenPrompt: rewritten.rewrittenPrompt,
+          summaryVi: rewritten.summaryVi,
+          providerUsed: rewritten.providerUsed,
+          modelUsed: rewritten.modelUsed,
+        });
+      }
+
+      if (method === 'POST' && subAction === 'generate') {
+        const body = await readBody(req);
+        const slotKey = String(body.slotKey || '');
+        const slot = (plan.assetSlots || []).find((s) => s.slotKey === slotKey);
+        if (!slot) return sendJson(res, 404, { ok: false, error: `Không tìm thấy slot "${slotKey}"` });
+        let nextPrompt =
+          typeof body.prompt === 'string' && body.prompt.trim()
+            ? body.prompt.trim()
+            : slot.prompt;
+        const editNotes = typeof body.editNotes === 'string' ? body.editNotes.trim() : '';
+        if (editNotes) {
+          slot.meta = { ...(slot.meta || {}), editNotes };
+          if (body.autoRewriteIfNotes === true) {
+            const rewritten = await rewriteCastingPromptWithAi({
+              engine: 'threejs-2d3d',
+              slotType: slot.slotType,
+              label: slot.label,
+              styleMode: plan.characterStyle,
+              currentPrompt: nextPrompt,
+              instruction: editNotes,
+              paperCutOutline: Boolean(slot.paperCutOutline),
+              artStyle: plan.artStyle,
+              storyChatUrl: typeof savedDeck.storyChatUrl === 'string' ? savedDeck.storyChatUrl : undefined,
+            });
+            nextPrompt = rewritten.rewrittenPrompt;
+          }
+        }
+        slot.prompt = nextPrompt;
+        writeFileSync(planPath, JSON.stringify(plan, null, 2), 'utf8');
+        const paintRes = await paintThreeDAssetsOneThread({
+          episodeId: epId,
+          epDir,
+          forceRepaintKeys: [slotKey],
+          saveToVault: body.saveToVault !== false,
+        });
+        const reloadedPlan = JSON.parse(readFileSync(planPath, 'utf8')) as CompiledWorldPlan;
+        plan.assetSlots = reloadedPlan.assetSlots;
+        return sendJson(res, 200, {
+          ok: paintRes.failed === 0,
+          manifest: buildThreeJsManifest(false),
+          storyChatUrl: paintRes.storyChatUrl ?? null,
+          appliedPrompt: nextPrompt,
+          error: paintRes.failed > 0 ? 'Vẽ lại hoặc tách nền không đạt Alpha Quality Guard' : undefined,
+        });
+      }
+
+      if (method === 'POST' && subAction === 'approve') {
+        const body = (await readBody(req).catch(() => ({}))) as { slotKey?: string; approved?: boolean; approveAll?: boolean };
+        const manifest = buildThreeJsManifest(false);
+        if (body.approveAll) {
+          const val = body.approved !== false;
+          manifest.slots.forEach((s) => { s.approved = val; });
+        } else if (body.slotKey) {
+          const hit = manifest.slots.find((s) => s.slotKey === body.slotKey);
+          if (hit) hit.approved = body.approved !== false;
+        }
+        writeFileSync(deckPath, JSON.stringify(manifest, null, 2), 'utf8');
+        return sendJson(res, 200, { ok: true, manifest });
+      }
+
+      if (method === 'POST' && subAction === 'confirm') {
+        const body = (await readBody(req).catch(() => ({}))) as Record<string, unknown>;
+        rawScript.castingConfirmed = true;
+        writeFileSync(scriptPath, JSON.stringify(rawScript, null, 2), 'utf8');
+        let resumedJobId: string | null = null;
+        const snap = queueManager.getSnapshot();
+        const pendingJob = snap.jobs.find(
+          (j) => j.episodeId === epId && (j.status === 'awaiting_review' || j.status === 'stopped' || j.status === 'interrupted'),
+        );
+        if (pendingJob && body.triggerRender !== false) {
+          const resOut = queueManager.resumeJob(pendingJob.id);
+          if (resOut.ok) resumedJobId = pendingJob.id;
+        }
+        return sendJson(res, 200, { ok: true, resumedJobId, castingConfirmed: true });
+      }
+
+      return sendJson(res, 400, { ok: false, error: `Action "${subAction || ''}" chưa hỗ trợ cho threejs-2d3d` });
+    }
+
+    const scriptObj = rawScript as unknown as CompiledShadiaoScript;
     if (scriptObj.engine !== 'shadiao-bear' || !scriptObj.shadiao) {
-      return sendJson(res, 400, { ok: false, error: 'Tập này không phải engine shadiao-bear' });
+      return sendJson(res, 400, { ok: false, error: 'Tập này không hỗ trợ Casting Deck' });
     }
     const deckPath = resolve(epDir, 'casting_deck.json');
     const seriesBible = scriptObj.shadiao.seriesId ? readSeriesBible(scriptObj.shadiao.seriesId) : null;
@@ -5131,6 +6221,17 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       if (!slot) return sendJson(res, 404, { ok: false, error: `Không tìm thấy slot "${slotKey}"` });
 
       let voiceChanged = false;
+      if (typeof body.description === 'string' && body.description.trim()) {
+        slot.description = body.description.trim();
+        if (slot.slotType === 'character' && scriptObj.shadiao.characters[slot.id]) {
+          scriptObj.shadiao.characters[slot.id].description = slot.description;
+        } else if (slot.slotType === 'background' && scriptObj.shadiao.backgrounds[slot.id]) {
+          scriptObj.shadiao.backgrounds[slot.id].description = slot.description;
+        }
+      }
+      if (typeof body.suggestedPrompt === 'string' && body.suggestedPrompt.trim()) {
+        slot.suggestedPrompt = body.suggestedPrompt.trim();
+      }
       if (typeof body.faceStyle === 'string' && slot.slotType === 'character') {
         slot.faceStyle = body.faceStyle as ShadiaoFaceStyle;
       }
@@ -5169,6 +6270,15 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           slot.tier = 'REUSE_EXACT';
           slot.confidence = 1.0;
         }
+      } else if (body.resetVfxDefault === true && slot.slotType === 'vfx') {
+        const catalogDoc = listVaultAssets({ category: 'vfx' }).find((v) => v.id === `vfx_${slot.id}`);
+        slot.selectedAssetId = catalogDoc?.id ?? `vfx_${slot.id}`;
+        slot.selectedFilePath = catalogDoc?.filePath ?? `vfx://${slot.id}`;
+        slot.selectedSource = 'cc0_builtin';
+        slot.tier = 'EXACT_DICT';
+        slot.confidence = 1.0;
+        delete slot.vfxTint;
+        delete slot.vfxScale;
       } else if (typeof body.assetId === 'string' && body.assetId.trim()) {
         const assetIdTrim = body.assetId.trim();
         const chosen = listVaultAssets().find((v) => v.id === assetIdTrim);
@@ -5184,9 +6294,57 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       if (voiceChanged) {
         (updated.shadiao as unknown as Record<string, unknown>).audioNeedsRefresh = true;
       }
+      if (seriesBible && slot.slotType === 'character') {
+        updateSeriesCastEntry(seriesBible.seriesId, slot.id, {
+          ...(typeof body.voiceId === 'string' && body.voiceId ? { voiceId: body.voiceId } : {}),
+          ...(typeof body.faceStyle === 'string' ? { faceStyle: body.faceStyle as ShadiaoFaceStyle } : {}),
+          ...(slot.selectedAssetId ? { vaultAssetId: slot.selectedAssetId } : {}),
+          ...(slot.selectedFilePath ? { imagePath: slot.selectedFilePath } : {}),
+        });
+      }
       writeFileSync(scriptPath, JSON.stringify(updated, null, 2), 'utf8');
       writeFileSync(deckPath, JSON.stringify(manifest, null, 2), 'utf8');
       return sendJson(res, 200, { ok: true, manifest, voiceChanged });
+    }
+
+    if (method === 'POST' && subAction === 'rewrite-prompt') {
+      const body = await readBody(req);
+      const slotKey = String(body.slotKey || '');
+      const instruction = String(body.instruction || '').trim();
+      if (!instruction) {
+        return sendJson(res, 400, { ok: false, error: 'Hãy nhập yêu cầu sửa (tiếng Việt hoặc tiếng Anh) trước khi bấm AI viết lại Prompt' });
+      }
+      const manifest: CastingDeckManifest = existsSync(deckPath)
+        ? (JSON.parse(readFileSync(deckPath, 'utf8')) as CastingDeckManifest)
+        : await resolveEpisodeAssetsAsync(scriptObj, { episodeId: epId, seriesBible });
+      const slot = manifest.slots.find((s) => s.slotKey === slotKey);
+      if (!slot || slot.slotType === 'vfx') {
+        return sendJson(res, 404, { ok: false, error: `Không tìm thấy slot "${slotKey}"` });
+      }
+      const currentPrompt =
+        typeof body.currentPrompt === 'string' && body.currentPrompt.trim()
+          ? body.currentPrompt.trim()
+          : slot.suggestedPrompt || slot.description;
+      const rewritten = await rewriteCastingPromptWithAi({
+        engine: 'shadiao-bear',
+        slotType: slot.slotType,
+        label: slot.label,
+        genre: slot.genre,
+        styleMode: slot.faceStyle || scriptObj.shadiao.faceStyle,
+        currentPrompt,
+        instruction,
+        storyChatUrl: manifest.storyChatUrl,
+      });
+      slot.editNotes = instruction;
+      slot.suggestedPrompt = rewritten.rewrittenPrompt;
+      writeFileSync(deckPath, JSON.stringify(manifest, null, 2), 'utf8');
+      return sendJson(res, 200, {
+        ok: true,
+        rewrittenPrompt: rewritten.rewrittenPrompt,
+        summaryVi: rewritten.summaryVi,
+        providerUsed: rewritten.providerUsed,
+        modelUsed: rewritten.modelUsed,
+      });
     }
 
     if (method === 'POST' && subAction === 'generate') {
@@ -5212,18 +6370,26 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
                 existsSync(resolve(ROOT, s.selectedFilePath)),
             )
           : undefined;
+      const editNotes = typeof body.editNotes === 'string' ? body.editNotes.trim() : '';
+      if (editNotes) slot.editNotes = editNotes;
       const genRes = await generateShadiaoAsset({
         episodeId: epId,
         slotType: slot.slotType,
         slotId: slot.id,
         label: slot.label,
         genre: slot.genre,
+        faceStyle: slot.faceStyle || ch?.faceStyle || scriptObj.shadiao.faceStyle,
         gender: ch?.gender,
         age: ch?.age,
         role: ch?.role,
         prompt: String(body.prompt || slot.suggestedPrompt || slot.description),
         referenceImagePath: body.remixFromCurrent ? slot.selectedFilePath : undefined,
         styleReferencePath: styleRefSlot?.selectedFilePath,
+        followUp: Boolean(manifest.storyChatUrl),
+        chatUrl: manifest.storyChatUrl,
+        editNotes: editNotes || undefined,
+        variantOfBgId: slot.variantOfBgId,
+        sheetMode: body.sheetMode === 'three_pose' ? 'three_pose' : 'single',
         provider: body.provider === 'gemini_api' ? 'gemini_api' : 'gemini_web',
         saveToVault: body.saveToVault !== false,
       });
@@ -5235,16 +6401,26 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           retryAtLocal: genRes.retryAtLocal,
         });
       }
+      if (genRes.chatUrl && !manifest.storyChatUrl) {
+        manifest.storyChatUrl = genRes.chatUrl;
+      }
       slot.selectedFilePath = genRes.imagePath;
       slot.selectedAssetId = genRes.vaultItem?.id ?? slot.selectedAssetId;
       slot.selectedSource = 'ai_generated';
       slot.tier = 'REUSE_EXACT';
       slot.confidence = 1.0;
+      slot.approved = false;
 
       const updated = applyCastingDeckToScript(scriptObj, manifest);
       writeFileSync(scriptPath, JSON.stringify(updated, null, 2), 'utf8');
       writeFileSync(deckPath, JSON.stringify(manifest, null, 2), 'utf8');
-      return sendJson(res, 200, { ok: true, manifest, cutoutApplied: genRes.cutoutApplied, vaultItem: genRes.vaultItem });
+      return sendJson(res, 200, {
+        ok: true,
+        manifest,
+        cutoutApplied: genRes.cutoutApplied,
+        vaultItem: genRes.vaultItem,
+        storyChatUrl: manifest.storyChatUrl ?? null,
+      });
     }
 
     if (method === 'POST' && subAction === 'update-scene') {
@@ -5271,6 +6447,17 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       }
       if (Array.isArray(body.vfx)) {
         scene.shadiaoShot.vfx = body.vfx.map((v) => String(v).trim()).filter(Boolean) as typeof scene.shadiaoShot.vfx;
+      }
+      if (typeof body.bgId === 'string' && body.bgId.trim()) {
+        scene.shadiaoShot.bgId = body.bgId.trim();
+        scene.location = scene.shadiaoShot.bgId;
+      }
+      if (typeof body.camera === 'string' && body.camera.trim()) {
+        scene.shadiaoShot.camera = body.camera.trim() as typeof scene.shadiaoShot.camera;
+        scene.camera = scene.shadiaoShot.camera;
+      }
+      if (typeof body.approved === 'boolean') {
+        scene.shadiaoShot.approved = body.approved;
       }
       if (body.clearEmote === true) {
         delete scene.shadiaoShot.emotePropPath;
@@ -5304,6 +6491,165 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         });
       }
       return sendJson(res, 200, { ok: true, sceneId, stillsOk, stillsLog: stillsLog.slice(-600) });
+    }
+
+    if (method === 'POST' && subAction === 'approve') {
+      const body = (await readBody(req).catch(() => ({}))) as {
+        slotKey?: string;
+        sceneId?: number;
+        approved?: boolean;
+        approveAll?: boolean;
+      };
+      const manifest: CastingDeckManifest = existsSync(deckPath)
+        ? (JSON.parse(readFileSync(deckPath, 'utf8')) as CastingDeckManifest)
+        : await resolveEpisodeAssetsAsync(scriptObj, { episodeId: epId, seriesBible });
+
+      if (body.approveAll) {
+        const val = body.approved !== false;
+        for (const s of manifest.slots) {
+          if (s.slotType !== 'vfx') s.approved = val;
+        }
+        for (const sc of scriptObj.scenes) {
+          if (sc.shadiaoShot) sc.shadiaoShot.approved = val;
+        }
+      } else {
+        if (typeof body.slotKey === 'string' && body.slotKey.trim()) {
+          const slot = manifest.slots.find((s) => s.slotKey === body.slotKey);
+          if (slot) slot.approved = body.approved !== false;
+        }
+        if (typeof body.sceneId === 'number' && Number.isFinite(body.sceneId)) {
+          const sc = scriptObj.scenes.find((s) => s.id === body.sceneId);
+          if (sc?.shadiaoShot) sc.shadiaoShot.approved = body.approved !== false;
+        }
+      }
+      writeFileSync(deckPath, JSON.stringify(manifest, null, 2), 'utf8');
+      writeFileSync(scriptPath, JSON.stringify(scriptObj, null, 2), 'utf8');
+      return sendJson(res, 200, { ok: true, manifest });
+    }
+
+    if (method === 'POST' && subAction === 'vfx-edit') {
+      const body = await readBody(req);
+      const slotKey = String(body.slotKey || '');
+      const instruction = String(body.instruction || '').trim();
+      const mode = body.mode === 'generate_texture' ? 'generate_texture' : 'smart_remap';
+      if (!instruction) {
+        return sendJson(res, 400, { ok: false, error: 'Vui lòng nhập mô tả chỉnh sửa VFX' });
+      }
+      const manifest: CastingDeckManifest = existsSync(deckPath)
+        ? (JSON.parse(readFileSync(deckPath, 'utf8')) as CastingDeckManifest)
+        : await resolveEpisodeAssetsAsync(scriptObj, { episodeId: epId, seriesBible });
+      const slotIndex = manifest.slots.findIndex((s) => s.slotKey === slotKey);
+      const slot = slotIndex >= 0 ? manifest.slots[slotIndex] : undefined;
+      if (!slot || slot.slotType !== 'vfx') {
+        return sendJson(res, 404, { ok: false, error: `Không tìm thấy slot VFX "${slotKey}"` });
+      }
+
+      const oldCode = slot.id as ShadiaoVfxCode;
+      const analysis = await analyzeVfxEditIntent({
+        currentVfxCode: oldCode,
+        instruction,
+        genre: slot.genre,
+        preferAi: body.preferAi !== false,
+      });
+
+      if (mode === 'generate_texture') {
+        const genRes = await generateShadiaoAsset({
+          episodeId: epId,
+          slotType: 'vfx',
+          slotId: slot.id,
+          label: analysis.descriptionVi || slot.label,
+          genre: slot.genre,
+          prompt: analysis.texturePromptEn,
+          editNotes: instruction,
+          provider: body.provider === 'gemini_api' ? 'gemini_api' : 'gemini_web',
+          saveToVault: body.saveToVault !== false,
+          tags: [slot.genre, slot.id, 'custom_vfx', 'ai_generated'],
+        });
+        if (!genRes.ok || !genRes.imagePath) {
+          return sendJson(res, 500, {
+            ok: false,
+            error: genRes.error || 'AI vẽ VFX thất bại',
+            retryAfterSec: genRes.retryAfterSec,
+            retryAtLocal: genRes.retryAtLocal,
+          });
+        }
+        slot.selectedFilePath = genRes.imagePath;
+        slot.selectedAssetId = genRes.vaultItem?.id ?? `vfx_ai_${slot.id}`;
+        slot.selectedSource = 'ai_generated';
+        slot.tier = 'REUSE_EXACT';
+        slot.confidence = 1.0;
+        slot.description = analysis.descriptionVi;
+        slot.editNotes = instruction;
+        slot.suggestedPrompt = analysis.texturePromptEn;
+        if (analysis.tint) slot.vfxTint = analysis.tint;
+        if (typeof analysis.scale === 'number') slot.vfxScale = analysis.scale;
+        slot.approved = true;
+
+        const updated = applyCastingDeckToScript(scriptObj, manifest);
+        writeFileSync(scriptPath, JSON.stringify(updated, null, 2), 'utf8');
+        writeFileSync(deckPath, JSON.stringify(manifest, null, 2), 'utf8');
+        return sendJson(res, 200, { ok: true, manifest, analysis, mode });
+      }
+
+      // mode === 'smart_remap': swap engine VFX code on scenes + optionally attach Vault PNG/tint/scale
+      const newCode = analysis.targetVfxCode;
+      let replacedScenesCount = 0;
+      for (const sc of scriptObj.scenes) {
+        const shot = sc.shadiaoShot;
+        if (!shot || !Array.isArray(shot.vfx)) continue;
+        if (shot.vfx.includes(oldCode)) {
+          replacedScenesCount++;
+          const nextVfx = shot.vfx.map((v) => (v === oldCode ? newCode : v));
+          shot.vfx = [...new Set(nextVfx)] as ShadiaoVfxCode[];
+          if (oldCode !== newCode && Array.isArray(shot.customVfxTextures)) {
+            shot.customVfxTextures = shot.customVfxTextures.filter((t) => t.role !== `slot_vfx:${oldCode}`);
+          }
+        }
+      }
+
+      const targetKey = `vfx:${newCode}`;
+      const existingTargetIdx = manifest.slots.findIndex((s, i) => i !== slotIndex && s.slotKey === targetKey);
+      const catalogDoc = listVaultAssets({ category: 'vfx' }).find((v) => v.id === `vfx_${newCode}`);
+
+      const targetSlot = existingTargetIdx >= 0 ? manifest.slots[existingTargetIdx] : slot;
+      targetSlot.slotKey = targetKey;
+      targetSlot.id = newCode;
+      targetSlot.label = catalogDoc?.name ?? `VFX: ${newCode}`;
+      targetSlot.description = analysis.descriptionVi || catalogDoc?.description || `Hiệu ứng ${newCode}`;
+      targetSlot.editNotes = instruction;
+      targetSlot.suggestedPrompt = analysis.texturePromptEn;
+      if (analysis.tint) targetSlot.vfxTint = analysis.tint;
+      else delete targetSlot.vfxTint;
+      if (typeof analysis.scale === 'number') targetSlot.vfxScale = analysis.scale;
+      else delete targetSlot.vfxScale;
+
+      if (analysis.vaultAsset) {
+        targetSlot.selectedAssetId = analysis.vaultAsset.id;
+        targetSlot.selectedFilePath = analysis.vaultAsset.filePath;
+        targetSlot.selectedSource = analysis.vaultAsset.source;
+        targetSlot.tier = 'REUSE_EXACT';
+        targetSlot.confidence = 0.95;
+      } else {
+        targetSlot.selectedAssetId = catalogDoc?.id ?? `vfx_${newCode}`;
+        targetSlot.selectedFilePath = catalogDoc?.filePath ?? `vfx://${newCode}`;
+        targetSlot.selectedSource = 'cc0_builtin';
+        targetSlot.tier = 'EXACT_DICT';
+        targetSlot.confidence = 1.0;
+      }
+      targetSlot.approved = true;
+
+      if (existingTargetIdx >= 0) {
+        manifest.slots.splice(slotIndex, 1);
+        manifest.summary.totalSlots = manifest.slots.length;
+        manifest.summary.reusedCount = manifest.slots.filter(
+          (s) => s.tier === 'SERIES_LOCKED' || s.tier === 'EXACT_DICT' || s.tier === 'REUSE_EXACT',
+        ).length;
+      }
+
+      const updated = applyCastingDeckToScript(scriptObj, manifest);
+      writeFileSync(scriptPath, JSON.stringify(updated, null, 2), 'utf8');
+      writeFileSync(deckPath, JSON.stringify(manifest, null, 2), 'utf8');
+      return sendJson(res, 200, { ok: true, manifest, analysis, mode, replacedScenesCount });
     }
 
     if (method === 'POST' && subAction === 'confirm') {
@@ -5364,13 +6710,16 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const seriesId = String(body.seriesId || '').trim().replace(/[^a-z0-9_-]/gi, '_').toLowerCase();
     const title = String(body.title || seriesId).trim();
     if (!seriesId) return sendJson(res, 400, { ok: false, error: 'Thiếu mã Series (seriesId)' });
+    const rawDur = Number(body.defaultDurationSec);
     const bible = createOrLoadSeriesBible({
       seriesId,
       title,
-      genre: (body.genre || 'xianxia') as ShadiaoGenre,
+      genre: (body.genre && body.genre !== 'auto' ? body.genre : 'modern') as ShadiaoGenre,
       aspectRatio: (body.aspectRatio || '16:9') as ShadiaoAspectRatio,
-      defaultFaceStyle: (body.defaultFaceStyle || 'hybrid_flip') as ShadiaoFaceStyle,
+      defaultFaceStyle: (body.defaultFaceStyle || 'full_chibi') as ShadiaoFaceStyle,
       corePremise: typeof body.corePremise === 'string' ? body.corePremise.trim() : undefined,
+      defaultDurationSec: Number.isFinite(rawDur) && rawDur >= 30 && rawDur <= 1200 ? Math.round(rawDur) : 120,
+      macroArc: typeof body.macroArc === 'string' && body.macroArc.trim() ? body.macroArc.trim() : undefined,
     });
     return sendJson(res, 200, {
       ok: true,
@@ -5501,6 +6850,36 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     return sendJson(res, ocrRes.ok ? 200 : 400, ocrRes as unknown as Record<string, unknown>);
   }
 
+  const hookPrevMatch = /^\/api\/episodes\/([^/]+)\/audio-hook-preview$/.exec(path);
+  if (method === 'POST' && hookPrevMatch) {
+    const id = decodeURIComponent(hookPrevMatch[1]);
+    if (!ID_RE.test(id)) return sendJson(res, 400, { ok: false, error: 'Mã tập không hợp lệ' });
+    const scriptFile = resolve(OUTPUT_DIR, id, 'script.json');
+    if (!existsSync(scriptFile)) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy script.json' });
+    const body = (await readBody(req).catch(() => ({}))) as { hookSec?: number };
+    const hookSec = Math.max(10, Math.min(60, Number(body.hookSec ?? 30) || 30));
+    const tsxBin = resolve(ROOT, 'node_modules/.bin/tsx');
+    const out = await new Promise<{ code: number; stdout: string; stderr: string }>((resolveProc) => {
+      const child = spawn(tsxBin, [resolve(ROOT, 'engines/postprocess/audio_preview.ts'), '--script', scriptFile, '--hook-preview', '--hook-sec', String(hookSec)], {
+        cwd: ROOT,
+        env: process.env,
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => { stdout += d.toString(); });
+      child.stderr.on('data', (d) => { stderr += d.toString(); });
+      child.on('close', (code) => resolveProc({ code: code ?? 1, stdout, stderr }));
+    });
+    if (out.code !== 0) {
+      return sendJson(res, 500, { ok: false, error: out.stderr.slice(-400) || out.stdout.slice(-400) || 'Hook preview failed' });
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      hookSec,
+      audioUrl: `/media/output/${encodeURIComponent(id)}/audio_hook_preview.mp3?t=${Date.now()}`,
+    });
+  }
+
   const revealMatch = /^\/api\/episodes\/([^/]+)\/reveal$/.exec(path);
   if (method === 'POST' && revealMatch) {
     const id = decodeURIComponent(revealMatch[1]);
@@ -5540,6 +6919,8 @@ const server = createServer((req, res) => {
     target = resolve(STUDIO_DIR, 'index.html');
   } else if (path === '/styles.css' || /^\/[a-z0-9_-]+\.js$/i.test(path)) {
     target = safeJoin(STUDIO_DIR, path.slice(1));
+  } else if (path.startsWith('/assets/story-styles/')) {
+    target = safeJoin(resolve(STUDIO_DIR, 'assets/story-styles'), path.slice('/assets/story-styles/'.length));
   } else if (path.startsWith('/vendor/jassub/')) target = safeJoin(resolve(STUDIO_DIR, 'vendor/jassub'), path.slice('/vendor/jassub/'.length));
   else if (path.startsWith('/media/fonts/')) {
     const fname = decodeURIComponent(path.slice('/media/fonts/'.length));
@@ -5551,6 +6932,7 @@ const server = createServer((req, res) => {
   else if (path.startsWith('/media/trends/')) target = safeJoin(TRENDS_DIR, path.slice('/media/trends/'.length));
   else if (path.startsWith('/media/bgm/')) target = safeJoin(BGM_DIR, path.slice('/media/bgm/'.length));
   else if (path.startsWith('/media/shadiao-vault/')) target = safeJoin(VAULT_DIR, path.slice('/media/shadiao-vault/'.length));
+  else if (path.startsWith('/media/char-vault/')) target = safeJoin(CHAR_VAULT_ROOT, path.slice('/media/char-vault/'.length));
   else if (path.startsWith('/media/tts-preview/')) target = safeJoin(TTS_CACHE_DIR, path.slice('/media/tts-preview/'.length));
 
   if (!target) {

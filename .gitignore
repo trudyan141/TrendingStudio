@@ -31,7 +31,10 @@ workspace/STUDIO_BRIEF.json
 
 # Downloaded CC0 / MIT asset vaults & vendor runtimes (re-created via `npm run setup`)
 workspace/assets/3d_vault/
+workspace/assets/3d_char_vault/
+workspace/assets/3d_set_kits/
 workspace/assets/shadiao_vault/
+studio/assets/story-styles/plates/
 engines/shadiao-bear/vendor/
 core/shadiao/models/
 

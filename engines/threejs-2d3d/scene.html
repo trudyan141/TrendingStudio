@@ -32,7 +32,11 @@
 
   <script type="module">
     import * as THREE from 'three';
-    import { createCharacterRig } from '/characters.js';
+    import { createCharacterRig, registerCustomCharParts } from '/characters.js';
+    import { createVoxelCharacterRig } from '/voxel_builder.js';
+    import { createPixelStageRenderer } from '/pixel_stage.js';
+    import { createWhiteboardStageRenderer } from '/whiteboard_stage.js';
+    import { createStatePlateStageRenderer } from '/state_plate_stage.js';
     import { applyCinematicCamera } from '/camera_rig.js';
     import { createCinemaLightingRig, enableShadowsRecursive } from '/lighting_rig.js';
     import { createCinemaRenderPipeline } from '/render_pipeline.js';
@@ -286,6 +290,8 @@
     let timelineData = null;
     let customWorld = null;
     let lastCameraTelemetry = null;
+    let cutawaySpecs = [];
+    const cutawayImages = new Map();
     const rigs = {};
     const cafeWorldObjects = [
       floor,
@@ -334,20 +340,137 @@
         if (typeof pipeline?.setSize === 'function') pipeline.setSize(targetW, targetH);
       }
 
-      for (const [id, spec] of Object.entries(tl.cast || {})) {
-        rigs[id] = createCharacterRig(scene, spec);
-        rigs[id].setVisible(false);
-      }
+      let declarativePlan = null;
       if (tl.world === 'declarative' || tl.worldPlan) {
-        cafeWorldObjects.forEach((obj) => (obj.visible = false));
-        let plan = tl.worldPlan || null;
-        if (!plan) {
+        declarativePlan = tl.worldPlan || null;
+        if (!declarativePlan) {
           const resp = await fetch('/ep/world_plan.json');
           if (!resp.ok) throw new Error('Missing /ep/world_plan.json for declarative 3D world');
-          plan = await resp.json();
+          declarativePlan = await resp.json();
+        }
+        if (declarativePlan?.customCharParts) {
+          registerCustomCharParts(declarativePlan.customCharParts);
+        }
+      }
+
+      let activeStyleConfig = tl.styleConfig || declarativePlan?.styleConfig || null;
+      let activeCaptionStyle = tl.captionStyle || declarativePlan?.captionStyle || null;
+      window.__activeStyleConfig = activeStyleConfig;
+      window.__activeCaptionStyle = activeCaptionStyle;
+      window.__pixelStage = null;
+      window.__whiteboardStage = null;
+      window.__statePlateStage = null;
+
+      const rendererMode = activeStyleConfig?.rendererMode || '3d_pbr';
+      if (rendererMode === 'state_plate_25d') {
+        window.__statePlateStage = await createStatePlateStageRenderer(compCanvas.width, compCanvas.height, {
+          timeline: tl,
+          styleId: tl.storyStyle || declarativePlan?.storyStyle || 'A1',
+          styleConfig: activeStyleConfig,
+          captionStyle: activeCaptionStyle,
+        });
+        return;
+      }
+      if (rendererMode === 'pixel_2d') {
+        window.__pixelStage = createPixelStageRenderer(compCanvas.width, compCanvas.height);
+        return;
+      }
+      if (rendererMode === 'whiteboard_2d') {
+        window.__whiteboardStage = createWhiteboardStageRenderer(compCanvas.width, compCanvas.height);
+        return;
+      }
+
+      const { createAi25dCharacterRig } = await import('/characters_ai25d.js');
+      for (const [id, spec] of Object.entries(tl.cast || {})) {
+        if (rendererMode === 'voxel_3d') {
+          const vRig = createVoxelCharacterRig({ ...spec, id });
+          scene.add(vRig.mesh);
+          scene.add(vRig.shadow);
+          rigs[id] = {
+            mesh: vRig.mesh,
+            shadow: vRig.shadow,
+            setVisible(v) { vRig.mesh.visible = v; vRig.shadow.visible = v; },
+            setPosition(x, y, z) { vRig.mesh.position.set(x, y, z); vRig.shadow.position.set(x, 0.015, z); },
+            draw(opts = {}) {
+              vRig.update({
+                t: opts.t ?? 0,
+                talking: opts.mouthState !== null && opts.mouthState !== undefined,
+                walking: opts.armPose === 'walk',
+                armPose: opts.armPose || 'idle',
+                facing: opts.facing || 0,
+                mouthOpen: opts.mouthState ? 0.8 : 0,
+              });
+            },
+          };
+          rigs[id].setVisible(false);
+          continue;
+        }
+        const effStyle = spec.characterStyle || tl.characterStyle || declarativePlan?.characterStyle || 'vector_pro';
+        const effectiveSpec =
+          effStyle !== 'vector_pro' && !spec.spriteUrl
+            ? { ...spec, spriteUrl: `/ep/cast/${id}.png` }
+            : spec;
+        const useAi = effStyle !== 'vector_pro' && Boolean(effectiveSpec.spriteUrl);
+        const charSpecWithStyle = activeStyleConfig?.rubberHoseLimbs ? { ...spec, rubberHose: true } : spec;
+        rigs[id] = useAi
+          ? await createAi25dCharacterRig(scene, effectiveSpec)
+          : createCharacterRig(scene, charSpecWithStyle);
+        rigs[id].setVisible(false);
+      }
+      if (declarativePlan) {
+        // Dynamic Cut Timing (v5.5): snap cut[1].atRatio to natural clause/sentence punctuation
+        // or speech pause inside [0.35..0.68] using word-level timestamps from timeline.json!
+        if (declarativePlan.cameraPlans && Array.isArray(tl.scenes)) {
+          for (const sc of tl.scenes) {
+            const plan = declarativePlan.cameraPlans[sc.camera];
+            if (!plan || !Array.isArray(plan.cuts) || plan.cuts.length < 2) continue;
+            const words = Array.isArray(sc.words) ? sc.words : [];
+            const dur = Number(sc.durationSec) || 0;
+            if (words.length < 4 || dur < 0.8) continue;
+            let bestRatio = null;
+            let bestScore = -Infinity;
+            for (let wi = 0; wi < words.length - 1; wi++) {
+              const wCur = words[wi];
+              const wNext = words[wi + 1];
+              const splitSec = (Number(wCur.end) + Number(wNext.start)) * 0.5;
+              const ratio = (splitSec - Number(sc.startSec)) / dur;
+              if (ratio < 0.35 || ratio > 0.68) continue;
+              const txt = String(wCur.text || '').trim();
+              const gapSec = Math.max(0, Number(wNext.start) - Number(wCur.end));
+              let score = gapSec * 4.0 - Math.abs(ratio - 0.5) * 1.1;
+              if (/[.!?…]["”']?$/.test(txt)) score += 3.2;
+              else if (/[,;:\u2014–-]$/.test(txt)) score += 1.8;
+              if (score > bestScore) {
+                bestScore = score;
+                bestRatio = ratio;
+              }
+            }
+            if (bestRatio !== null) {
+              plan.cuts[1].atRatio = Number(bestRatio.toFixed(3));
+            }
+          }
+        }
+        cafeWorldObjects.forEach((obj) => (obj.visible = false));
+        // Preload Word-Timed Narrator Cutaway / Illustration images (`iart-ai/b-roll-skills`)
+        cutawaySpecs = Array.isArray(declarativePlan.cutaways) ? declarativePlan.cutaways : [];
+        cutawayImages.clear();
+        for (const cw of cutawaySpecs) {
+          const imgUrl = cw.resolvedImageUrl || `/ep/cutaways/${cw.id}.png`;
+          try {
+            const img = await new Promise((resolveImg, rejectImg) => {
+              const el = new Image();
+              el.crossOrigin = 'anonymous';
+              el.onload = () => resolveImg(el);
+              el.onerror = rejectImg;
+              el.src = imgUrl;
+            });
+            cutawayImages.set(cw.id, img);
+          } catch {
+            // Optional cutaway image not painted yet -> skip cleanly
+          }
         }
         const { createDeclarativeWorld } = await import('/declarative_world.js');
-        customWorld = await createDeclarativeWorld(scene, keyLight, cinemaContext, plan);
+        customWorld = await createDeclarativeWorld(scene, keyLight, cinemaContext, declarativePlan);
         enableShadowsRecursive(scene, { cast: true, receive: true });
       } else if (tl.world && tl.world !== 'cafe') {
         cafeWorldObjects.forEach((obj) => (obj.visible = false));
@@ -373,30 +496,142 @@
       return chunk ? chunk.text : '';
     }
 
-    function drawHud(chunkText) {
+    function drawHud(chunkText, activeCutaway = null) {
       const w = hudCanvas.width;
       const h = hudCanvas.height;
       hudCtx.clearRect(0, 0, w, h);
+
+      // Word-Timed Narrator CUTAWAY / ILLUSTRATION overlay (`iart-ai/b-roll-skills`)
+      if (activeCutaway && activeCutaway.img) {
+        const img = activeCutaway.img;
+        const alpha = activeCutaway.alpha ?? 1;
+        hudCtx.save();
+        hudCtx.globalAlpha = alpha;
+        // Dark cinematic backing + crisp cover-fit illustration card
+        hudCtx.fillStyle = '#0f172a';
+        hudCtx.fillRect(0, 0, w, h);
+        const imgRatio = (img.naturalWidth || img.width || 1) / Math.max(1, img.naturalHeight || img.height || 1);
+        const canvasRatio = w / h;
+        let drawW = w;
+        let drawH = h;
+        let dx = 0;
+        let dy = 0;
+        if (imgRatio > canvasRatio) {
+          // Landscape illustration on 9:16 -> framed editorial card with subtle border so nothing important gets cropped!
+          drawW = w * 0.92;
+          drawH = drawW / imgRatio;
+          dx = (w - drawW) / 2;
+          dy = (h - drawH) * 0.44;
+          hudCtx.shadowColor = 'rgba(0,0,0,0.65)';
+          hudCtx.shadowBlur = 32;
+          hudCtx.fillStyle = '#ffffff';
+          hudCtx.fillRect(dx - 10, dy - 10, drawW + 20, drawH + 20);
+          hudCtx.shadowColor = 'transparent';
+        } else {
+          drawW = w;
+          drawH = w / imgRatio;
+          dx = 0;
+          dy = (h - drawH) / 2;
+        }
+        hudCtx.drawImage(img, dx, dy, drawW, drawH);
+
+        if (activeCutaway.caption) {
+          const capY = Math.max(90, dy - 54);
+          hudCtx.font = '800 34px "Avenir Next", "Helvetica Neue", sans-serif';
+          hudCtx.textAlign = 'center';
+          hudCtx.textBaseline = 'middle';
+          const capText = String(activeCutaway.caption).toUpperCase().slice(0, 36);
+          const tw = Math.min(w * 0.86, hudCtx.measureText(capText).width + 56);
+          hudCtx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+          hudCtx.beginPath();
+          hudCtx.roundRect((w - tw) / 2, capY - 28, tw, 56, 28);
+          hudCtx.fill();
+          hudCtx.strokeStyle = '#38bdf8';
+          hudCtx.lineWidth = 3;
+          hudCtx.stroke();
+          hudCtx.fillStyle = '#f8fafc';
+          hudCtx.fillText(capText, w / 2, capY);
+        }
+        hudCtx.restore();
+      }
+
       if (!chunkText) return;
 
+      const capStyle = window.__activeCaptionStyle || null;
       hudCtx.save();
-      hudCtx.font = w > h ? '900 44px "Arial Black", "Helvetica Neue", sans-serif' : '900 50px "Arial Black", "Helvetica Neue", sans-serif';
+      const fontFamily = capStyle?.fontFamily || '"Arial Black", "Helvetica Neue", sans-serif';
+      const fontSize = w > h ? 42 : 48;
+      hudCtx.font = `900 ${fontSize}px ${fontFamily}`;
       hudCtx.textAlign = 'center';
       hudCtx.textBaseline = 'middle';
       const y = h * (w > h ? 0.87 : 0.79);
 
-      hudCtx.shadowColor = 'rgba(0,0,0,0.85)';
-      hudCtx.shadowBlur = 10;
-      hudCtx.shadowOffsetY = 4;
-      hudCtx.strokeStyle = '#000000';
-      hudCtx.lineWidth = 12;
-      hudCtx.lineJoin = 'round';
-      hudCtx.strokeText(chunkText, w / 2, y);
+      if (capStyle && capStyle.preset && capStyle.preset !== 'default_3d' && capStyle.preset !== 'meme_impact') {
+        const tw = Math.min(w * 0.9, hudCtx.measureText(chunkText).width + 64);
+        const th = fontSize + 36;
+        hudCtx.fillStyle = capStyle.bgColor || 'rgba(15, 23, 42, 0.86)';
+        hudCtx.beginPath();
+        hudCtx.roundRect((w - tw) / 2, y - th / 2, tw, th, capStyle.preset === 'retro_tv' ? 6 : 18);
+        hudCtx.fill();
+        if (capStyle.borderColor) {
+          hudCtx.strokeStyle = capStyle.borderColor;
+          hudCtx.lineWidth = capStyle.preset === 'bold_black_red' ? 5 : 3;
+          hudCtx.stroke();
+        }
+        hudCtx.fillStyle = capStyle.textColor || '#ffffff';
+        hudCtx.fillText(chunkText, w / 2, y);
+      } else {
+        hudCtx.shadowColor = 'rgba(0,0,0,0.85)';
+        hudCtx.shadowBlur = 10;
+        hudCtx.shadowOffsetY = 4;
+        hudCtx.strokeStyle = capStyle?.strokeColor || '#000000';
+        hudCtx.lineWidth = 12;
+        hudCtx.lineJoin = 'round';
+        hudCtx.strokeText(chunkText, w / 2, y);
 
-      hudCtx.shadowColor = 'transparent';
-      hudCtx.fillStyle = '#ffffff';
-      hudCtx.fillText(chunkText, w / 2, y);
+        hudCtx.shadowColor = 'transparent';
+        hudCtx.fillStyle = capStyle?.textColor || '#ffffff';
+        hudCtx.fillText(chunkText, w / 2, y);
+      }
       hudCtx.restore();
+    }
+
+    function applyStylePostFxOverlay(ctx, w, h, t) {
+      const pf = window.__activeStyleConfig?.postFx;
+      if (!pf) return;
+      ctx.save();
+      if (pf.sepia) {
+        ctx.fillStyle = 'rgba(112, 74, 34, 0.22)';
+        ctx.fillRect(0, 0, w, h);
+      }
+      if (pf.crt) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+        for (let y = 0; y < h; y += 4) {
+          ctx.fillRect(0, y, w, 2);
+        }
+        const grad = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.32, w / 2, h / 2, Math.max(w, h) * 0.72);
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, 'rgba(0,0,0,0.58)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
+      if (pf.filmGrain) {
+        const seed = Math.floor(t * 24) * 131;
+        ctx.fillStyle = 'rgba(255,255,255,0.05)';
+        for (let i = 0; i < 420; i++) {
+          const gx = ((seed + i * 7919) % w + w) % w;
+          const gy = ((seed + i * 6271) % h + h) % h;
+          ctx.fillRect(gx, gy, 2, 2);
+        }
+      }
+      if (pf.chiaroscuro) {
+        const grad = ctx.createRadialGradient(w / 2, h * 0.45, Math.min(w, h) * 0.2, w / 2, h * 0.45, Math.max(w, h) * 0.68);
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, 'rgba(0,0,0,0.62)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.restore();
     }
 
     window.renderFrame = (t) => {
@@ -478,17 +713,64 @@
         applyCinematicCamera(activeScene.camera, p, t, camera);
       }
 
-      // ONLY move a character's mouth during actual quoted character dialogue!
+      // Phoneme-aware Lip-Sync: activate speaking actor's mouth during spoken words (including on-stage narrator!)
+      function wordToViseme(wordText, frac) {
+        const w = String(wordText || '').toLowerCase();
+        if (!w) return 'C';
+        // Alternate consonant/vowel within word duration for natural syllable flap
+        if (frac < 0.16 && /^[mbp]/.test(w)) return 'M';
+        if (frac > 0.84 && /[mbp]$/.test(w)) return 'M';
+        if (/[aàáảãạăằắẳẵặâầấẩẫậ]/.test(w)) return frac > 0.65 ? 'C' : 'A';
+        if (/[oòóỏõọôồốổỗộơờớởỡợuùúủũụưừứửữự]/.test(w)) return frac > 0.68 ? 'C' : 'O';
+        if (/[eèéẻẽẹêềếểễệiìíỉĩịyỳýỷỹỵ]/.test(w)) return frac > 0.68 ? 'C' : 'E';
+        return 'C';
+      }
+
+      // Strict Per-Word Lip-Sync + Audio-Envelope Silence Clamp (`rhubarb-lip-sync` rest state X):
+      // - When `activeWord.speakerId === 'narrator'` -> `activeSpeakingActorId = null` (actors NEVER move mouths!).
+      // - When `activeWord.speakerId === castId` -> ONLY that actor moves mouth, clamped by `audioEnvelope > 0.08`.
       let activeSpeakingActorId = null;
-      if (activeScene.dialogueActor && activeScene.words && activeScene.words.length) {
-        const startIdx = activeScene.dialogueStartWordIndex ?? 0;
-        const quoteStartSec = activeScene.words[Math.min(startIdx, activeScene.words.length - 1)]?.start ?? 9999;
-        const isSpeakingWord = activeScene.words.some((w) => t >= w.start && t <= w.end);
-        if (t >= quoteStartSec && isSpeakingWord) {
-          activeSpeakingActorId = activeScene.dialogueActor;
+      let activeMouthShape = 'M';
+      const activeWord = Array.isArray(activeScene.words)
+        ? activeScene.words.find((w) => t >= w.start && t <= w.end)
+        : null;
+
+      let resolvedSpeakerId = null;
+      if (activeWord) {
+        if (activeWord.speakerId) {
+          resolvedSpeakerId = activeWord.speakerId;
+        } else if (activeScene.dialogueActor) {
+          const startIdx = activeScene.dialogueStartWordIndex ?? 0;
+          const quoteStartSec =
+            activeScene.words[Math.min(startIdx, activeScene.words.length - 1)]?.start ?? 9999;
+          resolvedSpeakerId = t >= quoteStartSec ? activeScene.dialogueActor : 'narrator';
+        } else {
+          resolvedSpeakerId = activeScene.speaker || 'narrator';
         }
       }
-      const mouthCycle = activeSpeakingActorId ? (Math.floor(t * 14) % 3) + 1 : null;
+
+      if (resolvedSpeakerId && resolvedSpeakerId !== 'narrator' && actors.some((a) => a.id === resolvedSpeakerId)) {
+        const envArr = timelineData?.audioEnvelope;
+        const envFps = timelineData?.audioEnvelopeFps || 30;
+        const envIdx = Math.max(0, Math.floor(t * envFps));
+        const envVal = Array.isArray(envArr) && envIdx < envArr.length ? Number(envArr[envIdx]) : 1;
+        const SILENCE_THRESHOLD = 0.08;
+        if (envVal > SILENCE_THRESHOLD && activeWord) {
+          activeSpeakingActorId = resolvedSpeakerId;
+          const dur = Math.max(0.05, activeWord.end - activeWord.start);
+          const frac = Math.min(1, Math.max(0, (t - activeWord.start) / dur));
+          activeMouthShape = wordToViseme(activeWord.text, frac);
+        }
+      }
+      const mouthCycle = activeSpeakingActorId
+        ? activeMouthShape === 'A'
+          ? 2
+          : activeMouthShape === 'O'
+            ? 3
+            : activeMouthShape === 'M'
+              ? 0
+              : 1
+        : null;
 
       for (const rig of Object.values(rigs)) rig.setVisible(false);
 
@@ -501,21 +783,47 @@
         rig.mesh.lookAt(camera.position.x, rig.mesh.position.y, camera.position.z);
 
         const isCharTalking = activeSpeakingActorId === act.id;
-        const isWalking = act.armPose === 'walk';
-        const blink = Math.floor(t * 10 + idx * 11) % 34 === 0;
+        const endPose = act.endArmPose || act.moveEndPose;
+        const activePose = endPose && cueProgress > 0.65 ? (endPose === 'talk' ? 'talk' : endPose) : (act.armPose || 'idle');
+        const isWalking = activePose === 'walk' || (act.toX !== undefined && cueProgress < 0.85);
+        // Natural ~3.4s blink cycle (2 frames closed at 15fps = ~130ms)
+        const blinkCycle = (t + idx * 1.17) % 3.4;
+        const blink = blinkCycle < 0.13;
         rig.draw({
+          t,
           emotion: act.emotion || cueEmotion,
           mouthState: isCharTalking ? mouthCycle : null,
+          mouthShape: isCharTalking ? activeMouthShape : 'M',
           blink,
-          bobY: act.armPose?.startsWith('sit_') ? 0 : Math.sin(t * (isWalking ? 8.5 : 2.8) + idx) * (isWalking ? 4.5 : 2.0),
-          armPose: act.armPose || 'idle',
+          bobY: activePose.startsWith('sit_') ? 0 : Math.sin(t * (isWalking ? 8.5 : 2.8) + idx) * (isWalking ? 4.5 : 2.0),
+          armPose: activePose,
           armPhase: Math.sin(t * (isWalking ? 9.5 : 5) + idx),
           facing: act.facing ?? 0,
+          emote: act.emote || 'none',
         });
       });
 
+      // Resolve active Word-Timed Narrator Cutaway (only shown when narrator is speaking, cuts cleanly back to 3D on character dialogue!)
+      let activeCutaway = null;
+      const isNarratorMoment = !resolvedSpeakerId || resolvedSpeakerId === 'narrator';
+      if (isNarratorMoment && cutawaySpecs.length > 0) {
+        const cw = cutawaySpecs.find(
+          (item) => item.sceneId === activeScene.id && p >= item.startRatio && p <= item.endRatio,
+        );
+        if (cw && cutawayImages.has(cw.id)) {
+          const fadeSpan = 0.04;
+          const inAlpha = Math.min(1, (p - cw.startRatio) / fadeSpan);
+          const outAlpha = Math.min(1, (cw.endRatio - p) / fadeSpan);
+          activeCutaway = {
+            img: cutawayImages.get(cw.id),
+            caption: cw.caption,
+            alpha: Math.max(0, Math.min(1, Math.min(inAlpha, outAlpha))),
+          };
+        }
+      }
+
       pipeline.render();
-      drawHud(getActiveSubtitleText(t));
+      drawHud(getActiveSubtitleText(t), activeCutaway);
     };
 
     const compCanvas = document.createElement('canvas');
@@ -524,8 +832,25 @@
     const compCtx = compCanvas.getContext('2d');
 
     window.renderAndGrabJpeg = (t) => {
-      window.renderFrame(t);
+      const steppedFps = window.__activeStyleConfig?.steppedFps;
+      const effT = steppedFps ? Math.floor(t * steppedFps) / steppedFps : t;
+      const activeScene = getActiveScene(effT);
+      const activeSubText = getActiveSubtitleText(effT);
+      if (window.__statePlateStage) {
+        window.__statePlateStage.renderToCanvas(compCtx, timelineData, activeScene, effT, activeSubText ? { text: activeSubText } : null);
+        return compCanvas.toDataURL('image/jpeg', 0.92).slice(23);
+      }
+      if (window.__pixelStage) {
+        window.__pixelStage.renderToCanvas(compCtx, timelineData, activeScene, effT, activeSubText ? { text: activeSubText } : null);
+        return compCanvas.toDataURL('image/jpeg', 0.92).slice(23);
+      }
+      if (window.__whiteboardStage) {
+        window.__whiteboardStage.renderToCanvas(compCtx, timelineData, activeScene, effT, activeSubText ? { text: activeSubText } : null);
+        return compCanvas.toDataURL('image/jpeg', 0.92).slice(23);
+      }
+      window.renderFrame(effT);
       compCtx.drawImage(glCanvas, 0, 0);
+      applyStylePostFxOverlay(compCtx, compCanvas.width, compCanvas.height, effT);
       compCtx.drawImage(hudCanvas, 0, 0);
       return compCanvas.toDataURL('image/jpeg', 0.90).slice(23);
     };
@@ -545,6 +870,10 @@
     const _box = new THREE.Box3();
 
     window.inspectFrameMetrics = (t) => {
+      if (window.__statePlateStage || window.__pixelStage || window.__whiteboardStage) {
+        const activeScene = getActiveScene(t);
+        return { ok: true, t: Number(t.toFixed(2)), shot: activeScene?.id ?? 0, shotIntent: window.__statePlateStage ? 'state_plate_25d' : '2d_stage', issues: [] };
+      }
       window.renderFrame(t);
       scene.updateMatrixWorld(true);
       camera.updateMatrixWorld(true);
@@ -600,23 +929,40 @@
         // Camera Raycast occlusion check toward actor face (skip when macro/landscape shot intentionally focuses on prop/skyline)
         if (!allowOffscreenActors) {
           const faceDist = camera.position.distanceTo(facePos);
-          _dir.copy(facePos).sub(camera.position).normalize();
-          _raycaster.camera = camera;
-          _raycaster.set(camera.position, _dir);
-          _raycaster.far = Math.max(0.1, faceDist - 0.35);
-          const hits = _raycaster.intersectObjects(scene.children, true);
-          for (const h of hits) {
-            if (!isWorldVisible(h.object)) continue;
-            if (h.object.isSprite || h.object.isPoints) continue;
-            if (rigMeshes.has(h.object) || rigShadows.has(h.object)) continue;
-            const mat = Array.isArray(h.object.material) ? h.object.material[0] : h.object.material;
-            if (mat && mat.transparent && (mat.opacity ?? 1) < 0.85) continue;
-            _box.setFromObject(h.object);
-            const sz = _box.getSize(new THREE.Vector3());
-            if (sz.y < 0.2) continue; // Ignore ground/road/runway planes
-            if (_box.max.y < pos.y + 1.05 && sz.y < 1.2) continue; // Ignore foreground low desk/counter below chest height
-            issues.push({ shot: activeScene?.id ?? 0, type: 'OCCLUDED_ACTOR', detail: `3D mesh blocks sightline to actor "${id}" at d=${h.distance.toFixed(2)}m` });
-            break;
+          if (Number.isFinite(faceDist) && faceDist > 0.4) {
+            _dir.copy(facePos).sub(camera.position).normalize();
+            _raycaster.camera = camera;
+            _raycaster.set(camera.position, _dir);
+            _raycaster.far = Math.max(0.1, faceDist - 0.35);
+            const hits = _raycaster.intersectObjects(scene.children, true);
+            for (const h of hits) {
+              if (!Number.isFinite(h.distance)) continue;
+              if (!isWorldVisible(h.object)) continue;
+              if (h.object.isSprite || h.object.isPoints) continue;
+              if (rigMeshes.has(h.object) || rigShadows.has(h.object)) continue;
+              const mat = Array.isArray(h.object.material) ? h.object.material[0] : h.object.material;
+              if (mat && mat.transparent && (mat.opacity ?? 1) < 0.85) continue;
+              _box.setFromObject(h.object);
+              const sz = _box.getSize(new THREE.Vector3());
+              if (sz.y < 0.2) continue; // Ignore ground/road/runway planes
+              if (_box.max.y < pos.y + 1.05 && sz.y < 1.2) continue; // Ignore foreground low desk/counter below chest height
+              // Attribute exact blocking mesh name/kind so 0-tok auto-fixer & Vision QA know WHAT blocked sightline
+              let blockerName = h.object.name || '';
+              let blockerKind = h.object.userData?.qaKind || '';
+              let curNode = h.object.parent;
+              while ((!blockerName || !blockerKind) && curNode && curNode !== scene) {
+                if (!blockerName && curNode.name) blockerName = curNode.name;
+                if (!blockerKind && curNode.userData?.qaKind) blockerKind = curNode.userData.qaKind;
+                curNode = curNode.parent;
+              }
+              const tag = blockerName || blockerKind || 'mesh';
+              issues.push({
+                shot: activeScene?.id ?? 0,
+                type: 'OCCLUDED_ACTOR',
+                detail: `3D mesh [${tag}] blocks sightline to actor "${id}" at d=${h.distance.toFixed(2)}m (camY=${camera.position.y.toFixed(2)}m)`,
+              });
+              break;
+            }
           }
         }
 

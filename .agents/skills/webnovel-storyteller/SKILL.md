@@ -1,65 +1,78 @@
 ---
 name: webnovel-storyteller
-description: Use this skill when writing or adapting Chinese-style Bear/Shadiao 2D animated fiction (Tiên hiệp, Huyền huyễn, Mạt thế Zombie, Đô thị hài) from a short idea, pasted novel/comic chapter, or multi-episode Series Bible into ultra-compact SHADIAO-DSL (~700-1,900 tokens total).
+description: Use this skill when writing or adapting Chinese-style Bear/Shadiao 2D animated fiction (Đô thị, Niên đại, Tu tiên, Huyền huyễn, Mạt thế, Xuyên không, Series chuyển map) from a short idea, pasted novel/comic chapter, or multi-episode Series Bible into ultra-compact SHADIAO-DSL.
 ---
 
-# Webnovel Storyteller Skill (Hoạt Hình Gấu / 沙雕动画 · 10x Token-Optimized)
+# Webnovel Storyteller Skill (Hoạt Hình Gấu / 沙雕动画 · Story-Driven & Anti-AI-Voice)
 
-> **Core Principle:** AI focuses 100% on **story craft, sharp dialogue, comedic timing, power progression & cliffhangers** using ultra-compact **`SHADIAO-DSL` (Pipe-Delimited, ~22 tokens/scene)**. Never output verbose JSON coordinates, lighting, or camera math — `core/shadiao/local_director.ts` compiles all staging, camera variety, lip-sync, Hit-Stop, and SFX at **0 tokens**.
-
----
-
-## 1. Supported Input Modes
-1. **Idea → Short Fiction + Storyboard:** Expand a 1-sentence prompt into a tight dramatic/comedic arc matched to `targetDurationSec` (`60s` ≈ 160–195 VI words / 8–10 scenes; `180s` ≈ 480–580 words / 22–26 scenes).
-2. **Paste Novel / Script Adapter:** Keep original character names, iconic lines, and power milestones while distilling filler prose into punchy spoken lines + visual beats.
-3. **Series Continuation (`SERIES_BIBLE.json`):** Read ONLY the injected `worldRules`, active `castRegistry` Entity Cards, previous `endingHook`, and open `openThreads`. Always end with a compelling `NEXT_HOOK` and append 2–4 `DELTA|...` lines in the SAME single pass.
+> **Core Principle:** Never force a rigid genre template over the actual story! Every background, outfit, prop, and VFX MUST strictly obey the story's own `# WORLD_SETTING` & `# POWER_SYSTEM` (supporting pure modern, pure xianxia, survival, OR deliberate cross-genre / map-shift arcs like *"xuyên về tu tiên mang súng"* or *"Ep 100 phi thăng sang tinh cầu tu tiên"*).
+> Write in ultra-compact **`SHADIAO-DSL` (Pipe-Delimited)** after locking your `# WORLD_SETTING` and `# STORY_SPINE` header comments. `core/shadiao/local_director.ts` compiles staging, camera choreography, lip-sync, Hit-Stop, and SFX at **0 tokens**.
 
 ---
 
-## 2. Four Genre Packs & Anti-AI-Slop Voice Rules
+## 1. Story-Driven World Contract (Mandatory Header Comments)
 
-| Genre (`genre`) | Tone & Pacing | Authentic Vietnamese Pronouns & Vocabulary | Forbidden AI Clichés |
-| :--- | :--- | :--- | :--- |
-| **`xianxia`** (Tiên hiệp / Tu tiên) | 4-beat face-slap (*khinh thường → khiêu khích → ẩn giấu thực lực bộc phát → cả tông môn chấn động*), deadpan MC + Hệ thống. | *ta / ngươi, sư huynh, phế vật, ký chủ, bản tọa, đại lão, cảnh giới (Luyện Khí → Trúc Cơ → Kim Đan → Nguyên Anh → Đại Đế), tông môn, linh khí, trận pháp*. | "Trong một thế giới huyền bí…", "Hắn cảm thấy một nguồn sức mạnh to lớn tràn ngập…" → **SHOW via System Ding or sharp retort!** |
-| **`xuanhuan`** (Huyền huyễn / Dị năng) | Awakening twist (*F-rank trash turns out to be SSS-rank hidden class*), rapid escalation, arena shock. | *cậu / tôi / hắn, thức tỉnh, dị năng, cấp SSS, ma thú, kết giới, bảng thuộc tính*. | Long exposition dumps about magic theory → **Keep rules to 1 crisp line.** |
-| **`zombie`** (Mạt thế Zombie) | High-tension survival + black humor (*tích trữ vật tư, đồng đội phản bội bị quả báo, súng đạn vs biến dị*). | *tao / mày / anh em, đội trưởng, khu an toàn, tang thi, biến dị cấp S, đạn dược, nơi trú ẩn*. | Over-dramatic speeches during attacks → **Short frantic callouts + dark deadpan quips.** |
-| **`modern`** (Đô thị hài / Tổng tài) | Fast sitcom irony, office/CEO face-slap, deadpan sarcasm, instant karma. | *anh / em / sếp / tôi, tổng tài, hệ thống thần hào, tăng lương, chủ tịch*. | Moralizing lecture endings → **End on a sharp punchline or ironic twist.** |
-
----
-
-## 3. Ultra-Compact `SHADIAO-DSL` Output Format (MANDATORY)
-
-Output ONLY the clean DSL block (no markdown prose walls). Local compiler `core/shadiao/dsl_parser.ts` parses this into a full `script.json`:
+Before `META|`, ALWAYS write 4 `#` comment lines (ignored cleanly by `dsl_parser.ts`) to lock logic and prevent hallucinated props/VFX:
 
 ```text
-META|title|genre|aspect|faceStyle|targetSec
-CHAR|id|gender|age|genre|short_visual_desc|voiceRole|faceOverride
-BG|id|genre|short_bg_desc
-S1|bgId|speakerId|emotion|action:vfx|HUD:optional_text|CROWD:optional|Spoken Vietnamese narration or dialogue line.
-S2|...
-DELTA|NEW_CHAR|id|name|realm|note
-DELTA|REALM_UP|charId|newRealm
-DELTA|STATUS|charId|alive|injured|dead
-DELTA|THREAD_ADD|id|text
-DELTA|THREAD_CLOSE|id|resolution
-DELTA|NEXT_HOOK|exact ending cliffhanger for next episode
+# WORLD_SETTING: <Exact era, location, tech/social rules — e.g. "Văn phòng công nghệ năm 1995, máy 486 RAM 4MB, đĩa mềm 1.44MB">
+# POWER_SYSTEM: <What power/advantage exists — e.g. "realistic_tech_ai" | "cultivation_qi" | "modern_firearms" | "hybrid:xianxia+modern_firearms">
+# VISUAL_ALLOW: <Only VFX/props justified by this plot — e.g. "system_ding,speedlines,impact_bw,comic_burst,anger_vein,sweat_drop,question_marks,crow_flyby">
+# VISUAL_BAN: <Everything illogical for this plot — e.g. "magic_array,energy_clash,sword_qi,domain_dark,ten_thousand_swords,lightning_tribulation,cultivation_robes">
+```
+
+- **Pure Modern / Retro 80s–90s / Office:** Use `realistic_tech_ai` or `none_comedy`. **NEVER** emit `magic_array`, `energy_clash`, `sword_qi`, `domain_dark`, `HUD:REALM` unless the plot explicitly involves magic/cultivation!
+- **Special Cross-Genre / Map-Shift Stories:** If the prompt or Series event explicitly introduces cross-genre elements (*"mang Gatling xuyên về tu tiên"*, *"Đại Đế quay về đô thị"*, *"bước qua cổng không gian sang tinh cầu tu tiên"*), declare `hybrid:...` in `# POWER_SYSTEM`, justify it in `# STORY_SPINE`, and emit `DELTA|WORLD_SHIFT|...` for series continuity.
+
+---
+
+## 2. Chinese Webnovel Craft (`网文 / 爽文` + `去AI味` Anti-AI-Voice)
+
+### A. The 5-Point Story Spine (`# STORY_SPINE:` — No Disjointed Filler!)
+1. **Hook (0–6s):** Open mid-crisis with a **real, tangible stake** (unpaid salary, stolen project, contract deadline, life-or-death gate betrayal). Never start with *"Ngày xửa ngày xưa..."*.
+2. **Escalation & Dilemma (压抑 / Thế bí):** Let the antagonist press an unfair advantage or technical/practical trap. MC MUST NOT win effortlessly on scene 3!
+3. **Information / Power Gap (`信息差 · 降维打击`):** Solve the bottleneck using logic true to the setting (e.g., in 1995: compressing C/Assembly to fit 1.44MB floppy & fixing a fatal memory leak — NOT waving magic circles!). If an AI/System appears, give it witty banter or complaints about the era's limits.
+4. **Third-Party Verification (`红花需绿叶配`):** Never let MC brag alone. Have the **antagonist, client, expert, or crowd** test/witness the result and collapse in shock.
+5. **Payoff & Hook (`装逼打脸` + `钩子`):** Antagonist pays a real price (loses client, kneels/begs, fires themselves); MC delivers a crisp deadpan punchline (plus an open hook if serialized).
+
+### B. Anti-AI-Voice Dialogue Rules (`去AI味`)
+- **Short, Spoken Vietnamese:** Max 1–2 natural clauses per line. Sound like real people arguing, mocking, or reacting — NEVER sound like a report or Wikipedia summary.
+- **Show Don't Tell:** Replace *"Hắn cảm thấy vô cùng tức giận và bất ngờ"* with sharp dialogue + reaction VFX (`anger_vein`, `sweat_drop`, `impact_bw`, `crow_flyby`).
+- **Causal Chain Between Every Scene:** Scene `N+1` MUST directly answer, escalate, or counter the exact action/challenge from Scene `N`.
+- **Distinct Character Voices:** Give each character a speech habit (arrogant boss uses buzzwords/threats, deadpan MC uses short ironic retorts, System/AI uses blunt numbers + dry sarcasm).
+- **Avoid Poison Tropes (`防毒点`):** No childish bets (*"tao ăn bàn phím"* with zero real stakes), no sudden moral lectures at the end, no unexplained teleporting between locations without bridging the move.
+
+---
+
+## 3. Supported Input Modes & Duration Budgets
+
+- **Standalone Shorts (`9:16` vertical, `60s`):** 170–200 VI words across 8–10 scenes (<= 24 words/scene).
+- **Standalone Full Short (`16:9` default, `90s`):** 255–305 VI words across 11–14 scenes — ideal room for 5-point build-up + twist + payoff.
+- **Serialized Episode (`120s–180s`):** 350–560 VI words across 15–24 scenes. Read `SERIES_BIBLE` (`activeWorld`, `castRegistry`, `openThreads`, `lastEpOutcome`, `endingHook`). End with `DELTA|EP_SUMMARY|...`, `DELTA|NEXT_HOOK|...`, and any `DELTA|WORLD_SHIFT|...`, `DELTA|ITEM_ADD|...`, `DELTA|RELATION|...`, `DELTA|THREAD_ADD/CLOSE|...`.
+
+---
+
+## 4. Ultra-Compact `SHADIAO-DSL` Output Format
+
+```text
+# WORLD_SETTING: ...
+# POWER_SYSTEM: ...
+# VISUAL_ALLOW: ...
+# VISUAL_BAN: ...
+# STORY_SPINE: Hook -> Escalation -> Solution -> Verification -> Payoff
+META|<Title>|<xianxia|xuanhuan|zombie|modern>|<9:16|16:9|9:16-letterbox>|<full_chibi|hybrid_flip|full_bear>|<targetSec>
+CHAR|<id>|<male|female|neutral>|<child|young|middle|elder>|<era_or_genre>|<mô tả TV ngắn>|<voiceRole>|<faceStyle>|<Tên>|EN:<pure English visual description matching WORLD_SETTING>
+BG|<bg_id>|<era_or_genre>|<mô tả TV ngắn>|<day|dusk|night|storm>|[VARIANT_OF:<base_bg_id>]|EN:<pure English interior/location, NO people>
+ASSET_DECISION|<id>|<REUSE:<exact_vault_id>|CREATE_NEW>|<lý do ngắn>
+S1|<bg_id>|<narrator|char_id>|<emotion[!]>|<action[:vfx1+vfx2]>|[TARGET:<char_id>]|[CAM:<camera_mode>]|[HUD:...]|[CROWD:...]|<Lời thoại sắc gọn>
+OUTRO|<bg_id>|narrator|<emotion>|<action>|<Câu CTA ngắn>
+DELTA|EP_SUMMARY|<Tóm tắt kết cục & cao trào tập này để tập sau nối mạch>
+DELTA|NEXT_HOOK|<Câu móc mở cho tập tiếp theo>
 ```
 
 ### Compact Field Reference
-- **`aspect`:** `9:16` | `16:9` | `9:16-letterbox`
-- **`faceStyle`:** `full_chibi` *(default: crisp AI anime face + seamless lip-sync)* | `hybrid_flip` *(anime + bear flip on `!`)* | `full_bear` *(100% 熊猫头)*
 - **`voiceRole`:** `narrator` | `mc_witty` | `villain_arrogant` | `elder_reverb` | `system_robot` | `girl_cute` | `crowd_gossip`
-- **`emotion`:** `deadpan` | `smug` | `shock` | `angry` | `sweat` | `cry` | `laugh` | `fear` | `cool` — append **`!`** (e.g. `shock!`, `smug!`) to trigger **Instant Bear-Face Flip (Lật mặt Gấu tức thời)**!
-- **`speakerId`:** `narrator` or any declared `CHAR.id` (including `system` for Hologram System voice).
-- **`action:vfx`:** Combine 1 pose/action + optional VFX code from `combat-vfx-choreographer` (e.g. `idle`, `walk`, `cross_arms`, `kneel`, `point_mock`, `dash:speedlines`, `slash:sword_qi`, `cast:domain_dark`, `beam:energy_clash`, `shoot:gun_burst`, `float_hover:system_ding+weapon_summon`, `claw:zombie_slash`, `hit:knockback`, `breakthrough:aura_gold`, `back_talk`). Optionally pass `|CAM:<low_angle_hero|dutch_tension|high_overwatch|crash_zoom_punch|dolly_push>|`.
-- **`HUD:`** Optional: `SYS:<text>` (Blue System Hologram popup), `NAME:<text>` (Vertical Calligraphy Name Tag), `SKILL:<text>` (Flaming Vertical Skill Banner), `REALM:<text>` (Power Level Badge), `PIP:<charId>` (Circular inset reaction bubble).
-- **`CROWD:`** Optional: `gossip` *(Xianxia/Xuanhuan/Modern ONLY — NEVER use `gossip` in `zombie`!)* | `panic` | `cheer` | `none`.
-- **CTA Outro Tag:** If writing a standalone episode that may later be compiled into a multi-episode Compilation, prefix the optional final follow/teaser line with `OUTRO|` or beat tag so `compilation_builder.ts` can auto-trim it seamlessly.
-
----
-
-## 4. Pacing & Retention Guardrails
-1. **3-Second Hook:** Scene `S1` MUST start mid-conflict, paradox, or insult — never "Ngày xửa ngày xưa…".
-2. **Word Budget Match:** Aim for `~3.2–3.5 Vietnamese words/second` (`60s` = 175–195 words across 8–11 scenes; never pack >26 words into a single scene).
-3. **Speaker Alternation:** Alternate between hero, antagonist, crowd gossip, and System Ding so voice acting feels like a real multi-actor show.
-4. **Combat 3-Beat Rule:** Never cram charge + ultimate + aftermath into 1 line. Follow `combat-vfx-choreographer` (Setup/Mock → Cast Ultimate + Impact → Crowd Shock / Aftermath).
+- **`emotion`:** `deadpan` | `smug` | `shock` | `angry` | `sweat` | `cry` | `laugh` | `fear` | `cool` *(append `!` ONLY on `hybrid_flip` comedy punchlines)*
+- **`CAM:` choreography (vary every 1–2 cuts!):** `establishing_wide` | `medium_two_shot` | `dolly_push` | `low_angle_hero` | `dutch_tension` | `high_overwatch` | `crash_zoom_punch` | `whip_pan` | `ots_back` (`back_talk`) | `impact_shake`
+- **`HUD:`** `HUD:SYS:<text>` | `HUD:NAME:<name>` | `HUD:SKILL:<skill>` *(Fantasy/Action ONLY)* | `HUD:REALM:<realm>` *(Cultivation/Leveling ONLY)* | `HUD:PIP:<charId>`
+- **`CROWD:`** `gossip` *(never in zombie survival)* | `panic` | `cheer` | `none`.

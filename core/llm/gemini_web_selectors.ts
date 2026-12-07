@@ -16,11 +16,11 @@ export const PROMPT_INPUT_SELECTORS = [
 ];
 
 export const SEND_BUTTON_SELECTORS = [
-  'button.send-button:not([disabled])',
-  'button[aria-label*="Send message" i]:not([disabled])',
-  'button[aria-label*="Send" i]:not([disabled])',
-  'button[aria-label*="Gửi" i]:not([disabled])',
-  'button[data-test-id="send-button"]:not([disabled])',
+  'button.send-button:not([disabled]):not([aria-disabled="true"])',
+  'button[aria-label*="Send message" i]:not([disabled]):not([aria-disabled="true"])',
+  'button[aria-label*="Send" i]:not([disabled]):not([aria-disabled="true"])',
+  'button[aria-label*="Gửi" i]:not([disabled]):not([aria-disabled="true"])',
+  'button[data-test-id="send-button"]:not([disabled]):not([aria-disabled="true"])',
 ];
 
 export const STOP_BUTTON_SELECTORS = [

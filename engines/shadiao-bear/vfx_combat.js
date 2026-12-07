@@ -1565,6 +1565,92 @@ export function createCombatVfxController(scene, renderer, genre = 'xianxia') {
       ctx.restore();
     }
 
+    // Helper: pick character temple/head screen position for anime reaction emotes (`anger_vein`, `sweat_drop`)
+    const pickEmoteTemplePos = (preferredEmotions) => {
+      const heads = Array.isArray(screenCombatCtx.actorHeads) ? screenCombatCtx.actorHeads : [];
+      const chosen =
+        heads.find((ah) => preferredEmotions.includes(ah.emotion)) ||
+        heads.find((ah) => ah.isSpeaking) ||
+        heads[0];
+      if (chosen && typeof chosen.ndcX === 'number' && typeof chosen.headNdcY === 'number') {
+        const hx = rx + ((chosen.ndcX + 1) * 0.5) * w;
+        const hy = ry + ((1 - chosen.headNdcY) * 0.5) * h;
+        const dir = (chosen.facing ?? 1) >= 0 ? 1 : -1;
+        return {
+          x: Math.max(rx + 40, Math.min(rx + w - 40, hx + dir * minDim * 0.068)),
+          y: Math.max(ry + 36, Math.min(ry + h - 60, hy + minDim * 0.032)),
+        };
+      }
+      return {
+        x: Math.max(rx + 40, Math.min(rx + w - 40, atkScreenX + minDim * 0.068)),
+        y: Math.max(ry + 36, Math.min(ry + h - 60, atkScreenY - minDim * 0.11)),
+      };
+    };
+
+    // 6B) Anime Pulsing Cross-Vein (`anger_vein` — 4-corner curved manga pop near temple!)
+    if (set.has('anger_vein')) {
+      const pos = pickEmoteTemplePos(['angry', 'smug']);
+      const pulse = 1.0 + Math.sin(t * 16) * 0.14;
+      const r = minDim * 0.034 * pulse;
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.rotate(-0.18 + Math.sin(t * 9) * 0.06);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const drawVeinArcs = () => {
+        const corners = [
+          [-1, -1],
+          [1, -1],
+          [1, 1],
+          [-1, 1],
+        ];
+        for (const [sx, sy] of corners) {
+          ctx.beginPath();
+          ctx.moveTo(sx * r * 0.28, sy * r * 0.96);
+          ctx.quadraticCurveTo(sx * r * 0.24, sy * r * 0.24, sx * r * 0.96, sy * r * 0.28);
+          ctx.stroke();
+        }
+      };
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = Math.max(6, minDim * 0.011);
+      drawVeinArcs();
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = Math.max(3, minDim * 0.006);
+      drawVeinArcs();
+      ctx.restore();
+    }
+
+    // 6C) Anime Temple Sweat Drop (`sweat_drop` — glossy blue-white manga drop with slide bob!)
+    if (set.has('sweat_drop')) {
+      const pos = pickEmoteTemplePos(['panicked', 'shocked', 'crying', 'deadpan']);
+      const cycle = (t * 1.35) % 1.0;
+      const slideY = cycle * minDim * 0.022;
+      const dropH = minDim * 0.056;
+      const dropW = dropH * 0.62;
+      ctx.save();
+      ctx.translate(pos.x + (set.has('anger_vein') ? minDim * 0.045 : 0), pos.y + slideY);
+      ctx.globalAlpha = cycle > 0.85 ? Math.max(0.25, (1 - cycle) / 0.15) : 0.95;
+      ctx.beginPath();
+      ctx.moveTo(0, -dropH * 0.55);
+      ctx.bezierCurveTo(dropW * 0.88, -dropH * 0.02, dropW * 0.82, dropH * 0.52, 0, dropH * 0.52);
+      ctx.bezierCurveTo(-dropW * 0.82, dropH * 0.52, -dropW * 0.88, -dropH * 0.02, 0, -dropH * 0.55);
+      ctx.closePath();
+      const grad = ctx.createLinearGradient(0, -dropH * 0.5, 0, dropH * 0.52);
+      grad.addColorStop(0, '#f0f9ff');
+      grad.addColorStop(0.5, '#7dd3fc');
+      grad.addColorStop(1, '#0284c7');
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.lineWidth = Math.max(2.5, minDim * 0.0042);
+      ctx.strokeStyle = '#0f172a';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(-dropW * 0.22, dropH * 0.12, dropW * 0.14, dropH * 0.16, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     // 7) REAL Illustrated Flapping Silhouette Crow + "..." Trail
     if (set.has('crow_flyby')) {
       const crowX = rx + w * (1.08 - p * 1.18);
@@ -1627,6 +1713,7 @@ export function createCombatVfxController(scene, renderer, genre = 'xianxia') {
         const specTex = shotSpec.customVfxTextures[i];
         const img = specTex?.url ? dynamicVaultImgs.get(specTex.url) : null;
         if (!img) continue;
+        const drawImg = specTex.tint ? getTintedVaultImg(specTex.url, img, specTex.tint) : img;
         const fade = Math.sin(Math.min(1, Math.max(0, p)) * Math.PI);
         if (fade < 0.04) continue;
         const baseScale = Number(specTex.scale || 0.44);
@@ -1639,7 +1726,7 @@ export function createCombatVfxController(scene, renderer, genre = 'xianxia') {
           ctx.rotate(t * (specTex.role === 'wind' ? 2.4 : 0.75));
         }
         ctx.globalAlpha = Math.min(0.86, fade * 0.85);
-        ctx.drawImage(img, -sz / 2, -sz / 2, sz, sz);
+        ctx.drawImage(drawImg, -sz / 2, -sz / 2, sz, sz);
         ctx.restore();
       }
       ctx.restore();
@@ -1665,6 +1752,23 @@ export function createCombatVfxController(scene, renderer, genre = 'xianxia') {
   }
 
   const dynamicVaultImgs = new Map();
+  const tintedVaultImgs = new Map();
+  function getTintedVaultImg(url, img, tint) {
+    const key = `${url}::${tint}`;
+    if (tintedVaultImgs.has(key)) return tintedVaultImgs.get(key);
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth || img.width || 256;
+    c.height = img.naturalHeight || img.height || 256;
+    const tctx = c.getContext('2d');
+    if (!tctx) return img;
+    tctx.drawImage(img, 0, 0, c.width, c.height);
+    tctx.globalCompositeOperation = 'source-atop';
+    tctx.globalAlpha = 0.65;
+    tctx.fillStyle = tint;
+    tctx.fillRect(0, 0, c.width, c.height);
+    tintedVaultImgs.set(key, c);
+    return c;
+  }
   function preloadDynamicUrls(urls) {
     const uniq = [...new Set((urls || []).filter(Boolean))];
     return Promise.all(

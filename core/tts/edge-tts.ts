@@ -40,6 +40,8 @@ export interface WordBoundary {
   text: string;
   start: number;
   end: number;
+  /** Speaker ID ('narrator' or castId) owning this word for strict per-speaker lip-sync */
+  speakerId?: string;
 }
 
 export interface EdgeSpeechResult {

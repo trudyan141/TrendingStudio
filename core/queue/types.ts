@@ -35,6 +35,16 @@ export type QueueJobKind =
   | 'recap_render'
   | 'ai_flow';
 
+export type MilestoneKey = 'story' | 'audio' | 'assets' | 'stills';
+export interface AutoMilestonesConfig {
+  story: boolean;
+  audio: boolean;
+  assets: boolean;
+  stills: boolean;
+  /** Independent Auto toggle for running QA auto-fix loop (default false: manual review & button trigger) */
+  qaFix?: boolean;
+}
+
 export interface QueueStep {
   id: string;
   label: string;
@@ -53,10 +63,12 @@ export interface QueueStep {
   callbackName?: string;
   /** Artifact paths (relative to projectDir or ROOT) that confirm this step is already complete */
   artifactChecks?: string[];
+  /** Optional milestone key for per-milestone Auto/Pause toggling */
+  milestoneKey?: MilestoneKey;
   /** Pause job with `awaiting_review` right after this step succeeds */
   pauseAfter?: boolean;
   /** Semantic review kind so UI can open the right review screen */
-  reviewKind?: 'content' | 'assets' | 'stills';
+  reviewKind?: 'content' | 'story' | 'audio' | 'assets' | 'stills';
   /** Custom Vietnamese prompt shown while paused for human review */
   pauseHint?: string;
   /** Eligible for smart auto-retry on transient network/browser errors */
@@ -92,6 +104,7 @@ export interface QueueJob {
   tempBytes: number;
   tempStaleDays: number;
   pauseAtStillsQa: boolean;
+  autoMilestones?: AutoMilestonesConfig;
   conversationId: string | null;
   payload: Record<string, unknown>;
   outputTail: string;
@@ -110,6 +123,7 @@ export interface QueueSettings {
   notifyOnDone: boolean;
   notifySound: boolean;
   pauseNewJobs: boolean;
+  autoMilestones: AutoMilestonesConfig;
 }
 
 export interface HardwareTelemetry {
@@ -156,6 +170,7 @@ export interface EnqueueRequest {
   projectDir?: string;
   pauseAtStillsQa?: boolean;
   guidedSteps?: boolean;
+  autoMilestones?: Partial<AutoMilestonesConfig>;
   conversationId?: string;
   payload?: Record<string, unknown>;
   steps?: QueueStep[];

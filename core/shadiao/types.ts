@@ -1,6 +1,6 @@
 export type ShadiaoGenre = 'xianxia' | 'xuanhuan' | 'zombie' | 'modern';
 export type ShadiaoAspectRatio = '9:16' | '16:9' | '9:16-letterbox';
-export type ShadiaoFaceStyle = 'hybrid_flip' | 'full_bear' | 'full_chibi';
+export type ShadiaoFaceStyle = 'hybrid_flip' | 'full_bear' | 'full_chibi' | 'stickman';
 export type ShadiaoMotionStyle = 'anime_cinematic' | 'comedy_bouncy';
 
 export type ShadiaoVoiceRole =
@@ -154,6 +154,14 @@ export interface ShadiaoCharacterSpec {
   actionBangsMaskPath?: string;
   /** Sampled cheek skin hex color (#rrggbb) for seamless Bear Face blending. */
   skinColor?: string;
+  /** Sampled lower-chin skin hex color directly around mouthAnchor for invisible Lip-Sync patch. */
+  mouthSkinColor?: string;
+  /** Sampled chin skin hex color (#rrggbb) for action pose lip-sync blending. */
+  actionSkinColor?: string;
+  /** Sampled lower-chin skin hex color around actionMouthAnchor. */
+  actionMouthSkinColor?: string;
+  /** True when the base character sprite already has a pre-baked open mouth / visible teeth. */
+  hasPrebakedOpenMouth?: boolean;
   /** Relative height scale (e.g. 0.72 for child/system fairy, 1.0 young, 1.12 tall rival). */
   heightScale?: number;
   /** Color palette fallback for procedural Paper-Doll rendering when offline. */
@@ -177,6 +185,8 @@ export interface ShadiaoBackgroundSpec {
   /** Pure English background setting prompt for AI image generation (0 Vietnamese mixing). */
   visualEn?: string;
   timeOfDay?: 'day' | 'dusk' | 'night' | 'storm';
+  /** Optional base background ID when this BG is a state/weather variant of the same physical location. */
+  variantOfBgId?: string;
   vaultAssetId?: string;
   imagePath?: string;
   /** Transparent foreground framing PNG (e.g. wooden pavilion pillars + draped curtains at Z=+1.65). */
@@ -248,6 +258,16 @@ export interface ShadiaoShotSpec {
   targetId?: string;
   isCombat?: boolean;
   isOutroCta?: boolean;
+  /** Manual review approval flag for Step 3 Scene Checklist. */
+  approved?: boolean;
+}
+
+export interface ShadiaoWorldRules {
+  worldSetting?: string;
+  powerSystem?: string;
+  visualAllow?: string[];
+  visualBan?: string[];
+  storySpine?: string;
 }
 
 export interface ShadiaoConfig {
@@ -256,6 +276,7 @@ export interface ShadiaoConfig {
   faceStyle: ShadiaoFaceStyle;
   /** 'anime_cinematic' (2B default: crisp easeOutExpo dashes, subtle neck pivot, dramatic combat) or 'comedy_bouncy'. */
   motionStyle?: ShadiaoMotionStyle;
+  worldRules?: ShadiaoWorldRules;
   seriesId?: string;
   episodeNumber?: number;
   inputMode?: 'idea' | 'paste_novel' | 'paste_script' | 'series_continue' | 'comic_ocr';
@@ -300,6 +321,10 @@ export interface VaultAssetItem {
     actionFaceBox?: ShadiaoFaceBox;
     actionMouthAnchor?: ShadiaoPointAnchor;
     skinColor?: string;
+    mouthSkinColor?: string;
+    actionSkinColor?: string;
+    actionMouthSkinColor?: string;
+    hasPrebakedOpenMouth?: boolean;
     hasBeard?: boolean;
     heightScale?: number;
     headFilePath?: string;
@@ -351,6 +376,11 @@ export interface CastingDeckSlot {
   voiceId?: string;
   voiceRole?: ShadiaoVoiceRole;
   lockedBySeries?: boolean;
+  variantOfBgId?: string;
+  approved?: boolean;
+  editNotes?: string;
+  vfxTint?: string;
+  vfxScale?: number;
   aiDecision?: AiAssetDecision;
 }
 
@@ -360,6 +390,8 @@ export interface CastingDeckManifest {
   aspectRatio: ShadiaoAspectRatio;
   faceStyle: ShadiaoFaceStyle;
   generatedAt: string;
+  /** Saved Gemini Web Story Bible conversation URL so all slots & later single-slot edits share story context. */
+  storyChatUrl?: string;
   summary: {
     totalSlots: number;
     reusedCount: number;
@@ -370,7 +402,18 @@ export interface CastingDeckManifest {
 }
 
 export interface SeriesDeltaOp {
-  op: 'NEW_CHAR' | 'REALM_UP' | 'STATUS' | 'THREAD_ADD' | 'THREAD_CLOSE' | 'NEXT_HOOK';
+  op:
+    | 'NEW_CHAR'
+    | 'REALM_UP'
+    | 'STATUS'
+    | 'THREAD_ADD'
+    | 'THREAD_CLOSE'
+    | 'NEXT_HOOK'
+    | 'EP_SUMMARY'
+    | 'WORLD_SHIFT'
+    | 'ITEM_ADD'
+    | 'RELATION'
+    | 'ARC_PROGRESS';
   args: string[];
 }
 
@@ -420,9 +463,17 @@ export interface SeriesBible {
   genre: ShadiaoGenre;
   aspectRatio: ShadiaoAspectRatio;
   defaultFaceStyle: ShadiaoFaceStyle;
+  /** Preferred duration (seconds) per episode in this series (recommended 120–180s). */
+  defaultDurationSec?: number;
+  /** Multi-episode overarching plot progression / arc goal. */
+  macroArc?: string;
   worldRules: {
     powerTiers: string[];
     corePremise: string;
+    currentMap?: string;
+    powerSystem?: string;
+    visualAllow?: string[];
+    visualBan?: string[];
   };
   castRegistry: Record<string, SeriesCastEntry>;
   openThreads: SeriesThread[];
@@ -453,6 +504,7 @@ export const SHADIAO_FACE_STYLES: ReadonlyArray<{ value: ShadiaoFaceStyle; label
   { value: 'hybrid_flip', labelVi: 'Hybrid Lật Mặt (Anime đẹp + Lật mặt Gấu khi twist)', labelEn: 'Hybrid Anime + Bear Flip' },
   { value: 'full_bear', labelVi: '100% Mặt Gấu / 熊猫头 (Tối đa độ bựa tấu hài)', labelEn: '100% Bear Meme Face' },
   { value: 'full_chibi', labelVi: '100% Chibi Anime (Dễ thương / Ngầu)', labelEn: '100% Chibi Anime' },
+  { value: 'stickman', labelVi: 'Người Que Pro / 火柴人 (Stickman hành động & hài)', labelEn: '2D Stickman Pro (Action & Comedy)' },
 ];
 
 export function resolveShadiaoDimensions(aspect: ShadiaoAspectRatio = '9:16'): { width: number; height: number } {
